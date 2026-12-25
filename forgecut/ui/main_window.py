@@ -2,11 +2,12 @@
 
 import base64
 import logging
+from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QSize, QStandardPaths, Qt, QUrl
+from PySide6.QtCore import QPointF, QRectF, QSize, QStandardPaths, Qt, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap
-from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar, QMessageBox, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import APP_NAME
 from ..analysis.analyzer import Analyzer
@@ -15,6 +16,8 @@ from ..auto.subtitles import tidy_words
 from ..core.paths import PROJECT_SUFFIX, log_dir
 from ..core.settings import Settings
 from ..downloader.queue import Download
+from ..live.run import INSTANT, Entry, Run
+from ..live.steps import Shape, Spot, Step
 from ..media.importer import Importer, media_in
 from ..media.probe import AUDIO_TYPES, MEDIA_TYPES, VIDEO_TYPES
 from ..plan.changes import changes
@@ -28,6 +31,7 @@ from ..project.editor import Editor
 from ..project.model import MediaItem, Project
 from ..project.store import ProjectError, open_project, save_project
 from ..render.copies import Copies
+from .activity import ActivityPanel, fill_options
 from .ai_settings import AISettings
 from .assistant import Assistant
 from .auto_edit import AutoEdit, Target
@@ -37,8 +41,11 @@ from .downloads import DownloadsWindow
 from .export import ExportWindow
 from .icons import logo
 from .library import Library, Row
+from .live import LiveView, is_look
+from .overlay import Overlay
 from .pc_check import Choices, PCCheck
 from .preview import Preview
+from .replay import Recording, ReplayWindow
 from .review import ReviewBar
 from .side import SidePanel
 from .timeline import Timeline
@@ -151,6 +158,22 @@ class MainWindow(QMainWindow):
         self.exports = ExportWindow(settings, self)
         self.exports.look_clicked.connect(self._show_problems)
 
+        self.overlay = Overlay(self)
+        self.live = LiveView(settings, self.editor, self.overlay, self._place_of, self._agents_home, canvas.light, self._go_to, lambda: self.preview.playing, self)
+        self.activity = ActivityPanel(self.live)
+        self.activity.closed.connect(self._show_library)
+        self.activity.entry_clicked.connect(self._open_entry)
+        self.activity.replay_clicked.connect(self.replay)
+        self.activity.review_clicked.connect(self.review_edits)
+        self.activity.again_clicked.connect(self._auto_edit_again)
+        self.library.notice.shown.connect(self._show_library)
+        self.side.chat.asking.connect(self.live.finish)
+        self.side.chat.thinking.connect(self._think)
+        edits.problems.checked.connect(self.live.look_at)
+        canvas.seek.connect(lambda _: self._stop_following())
+        self.live.moved.connect(self._agents_moved)
+        self._ran: Recording | None = None  # the last run, for the replay
+
         self._build_menus()
         self._build_layout()
         self.setAcceptDrops(True)
@@ -223,6 +246,9 @@ class MainWindow(QMainWindow):
         self._action(play, "&Mute", Qt.Key.Key_M, self.preview.toggle_mute)
         self._action(play, "Show the &original", Qt.Key.Key_B, lambda: self._show_before(not self.preview.before.isChecked()))
 
+        agents = self._menus.addMenu("A&gents")
+        agents.aboutToShow.connect(lambda: self._fill_agents(agents))
+
         tools = self._menus.addMenu("&Tools")
         self._action(tools, "Auto &Edit…", "Ctrl+E", self.open_auto_edit)
         self._action(tools, "&Review edits", "Ctrl+R", self.review_edits)
@@ -272,9 +298,12 @@ class MainWindow(QMainWindow):
             row.addWidget(button)
 
         self._columns = QSplitter(Qt.Orientation.Horizontal)
-        self.library.setMinimumWidth(230)
+        self._left = QStackedWidget()
+        self._left.addWidget(self.library)
+        self._left.addWidget(self.activity)
+        self._left.setMinimumWidth(230)
         self.side.setMinimumWidth(310)
-        for panel in (self.library, self.preview, self.side):
+        for panel in (self._left, self.preview, self.side):
             self._columns.addWidget(panel)
         self._columns.setStretchFactor(1, 1)
         self._columns.setSizes([290, 670, 340])
@@ -303,6 +332,7 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         for part, least in ((self._brand, 1180), (self._status, 1180), (self._name, 1080)):  # a small window needs the room for the menus
             part.setVisible(self.width() >= least)
+        self.overlay.setGeometry(self.rect())
 
     def _restore_view(self) -> None:
         self.resize(1280, 800)
@@ -345,6 +375,9 @@ class MainWindow(QMainWindow):
         self._use(project)
 
     def _use(self, project: Project) -> None:
+        self.live.forget()
+        self._ran, self.activity.result, self.activity.can_go_again = None, "", False
+        self._show_library()
         self.importer.start_over()
         self.analyzer.start_over()
         self.copies.start_over()
@@ -440,6 +473,7 @@ class MainWindow(QMainWindow):
 
     def _ok_to_leave(self) -> bool:
         """Ask about unsaved changes. False means: stay in this project."""
+        self.live.finish()
         if not self.project.dirty:
             return True
         self.preview.player.pause()
@@ -542,6 +576,7 @@ class MainWindow(QMainWindow):
         self._show_analysis()
 
     def remove_media(self, item: MediaItem) -> None:
+        self.live.finish()
         if item.id in used_by_clips(self.project.plan):
             self._tell("This file is used in your edit", "Delete its clips from the timeline first.")
             return
@@ -685,6 +720,7 @@ class MainWindow(QMainWindow):
 
     def open_auto_edit(self) -> None:
         """For the file on screen when it isn't in the edit yet, or else for the whole edit."""
+        self.live.finish()
         plan, media, item = self.project.plan, self._media(), self.preview.item
         fresh = item is not None and item.id not in {e.media_id for e in plan.video}
         if fresh and not (plan.video and self.preview.editing):
@@ -709,12 +745,19 @@ class MainWindow(QMainWindow):
     def _auto_edited(self, plan: EditPlan) -> None:
         if self.project.plan.video:
             self.editor.keep_version("Before Auto Edit", auto=True)
-        self.editor.apply(plan, "Auto Edit")
+        self.activity.result, self.activity.can_go_again = self.auto.told, True
+        if self.live.on and self.live.speed != INSTANT:
+            self.auto.hide()  # the agents are in the main window
+        self._carry_out(self.project.plan, plan, "Auto Edit", self._auto_done)
+
+    def _auto_done(self, run: Run) -> None:
         self.preview.show_mode(True)
         self.preview.go_to_start()
+        self._check_after(run)
 
     def _auto_edit_again(self) -> None:
         """Other settings for the same video, so take the last result back first."""
+        self.live.finish()
         if self.editor.undo_label == "Auto Edit":
             self.editor.undo()
         self._start_auto(self.auto.edited)
@@ -737,22 +780,125 @@ class MainWindow(QMainWindow):
 
     def _ai_edited(self, before: EditPlan, after: EditPlan) -> None:
         """The answer of the AI, as one step that can be undone."""
-        chat = self.side.chat
-        if self.project.plan != before:
-            chat.show_changes([], None, ("You changed the edit while the AI was thinking, so nothing was done. Ask it again.",))
-            return
+        now = self.project.plan
         self.editor.keep_version("Before AI edit", auto=True)
-        self.editor.apply(after, "AI edit")
-        done = changes(before, after, self._names())
+        self.activity.result, self.activity.can_go_again = "", False
+        self._carry_out(before, after, "AI edit", lambda run: self._ai_done(now, run))
+
+    def _ai_done(self, before: EditPlan, run: Run) -> None:
+        after = self.project.plan
+        done, notes = changes(before, after, self._names()), []
+        left = sum(entry.skipped for entry in run.log)
+        if left:
+            notes.append(f"{'1 edit was' if left == 1 else f'{left} edits were'} left out, because you changed that part yourself.")
+        if run.stopped:
+            notes.append("You stopped the agents. What was finished stays." if done else "You took this back.")
         self._glow({i for change in done for i in change.ids}, after)
         self.preview.show_mode(True)
         if done:
             self._go_to(done[0].at)
-        chat.show_changes(done, after)
+        self.side.chat.show_changes(done, after if done else None, tuple(notes))
+        self._check_after(run)
 
     def _undo_ai(self, result: EditPlan) -> None:
         if self.project.plan == result:
             self.editor.undo()
+
+    # The agents
+
+    def _carry_out(self, before: EditPlan, after: EditPlan, label: str, done) -> None:
+        if self.live.on:
+            self._left.setCurrentWidget(self.activity)
+        self.preview.pause()
+        self.preview.show_mode(True)
+        self.live.carry_out(before, after, label, done)
+        media = {m: item for m, item in self._media().items() if m in before.media_ids() | after.media_ids()}
+        self._ran = Recording(label, before, after, self.live.run.steps, media)
+
+    def _agents_moved(self) -> None:
+        """The first step of a new edit: now there is something to show."""
+        if self.live.busy and self.live.follow and not self.preview.editing:
+            self.preview.show_mode(True)
+
+    def _check_after(self, run: Run) -> None:
+        """The Checker looks at the finished edit."""
+        if self.live.on and not run.stopped and self.project.plan.video:
+            self.live.start_check()
+            self.side.edits.problems.check()
+
+    def _think(self, text: str) -> None:
+        self.live.think(text)
+        if text and self.live.on and not self.live.moving:
+            self._left.setCurrentWidget(self.activity)
+
+    def _show_library(self) -> None:
+        self._left.setCurrentWidget(self.library)
+
+    def _stop_following(self) -> None:
+        """The user looks somewhere else now."""
+        if self.live.busy:
+            self.live.follow = None
+            self.activity.refresh()
+
+    def _spot_on(self, widget: QWidget, box: QRectF | None = None) -> QRectF:
+        """A part of a widget, in the pixels of this window."""
+        return (box or QRectF(widget.rect())).translated(QPointF(widget.mapTo(self, widget.rect().topLeft())))
+
+    def _place_of(self, step: Step, spot: Spot) -> QRectF:
+        """Where a step happens in this window."""
+        canvas = self.timeline.canvas
+        if isinstance(step, Shape):
+            return self._spot_on(self.preview.screen_view)
+        if is_look(step):
+            panel = self.side.subtitles
+            return self._spot_on(panel.look if panel.look.isVisible() else self.timeline.heads.heads["subtitles"])
+        if not canvas.isVisible():  # the timeline is still empty
+            middle = self._spot_on(self.timeline).center()
+            return QRectF(middle.x() - 90, middle.y() - 30, 180, 60)
+        return self._spot_on(canvas.viewport(), canvas.place(spot.track, spot.start, spot.end))
+
+    def _agents_home(self) -> QPointF:
+        """Where the cursors come from: the chat when that is open, or else the Auto Edit button."""
+        chat = self.side.chat
+        if chat.isVisible():
+            return self._spot_on(chat).center() + QPointF(-120, -60)  # above its buttons
+        return self._spot_on(self._auto_button).center()
+
+    def _open_entry(self, entry: Entry) -> None:
+        """A line of the log: go to that edit. It is found by its content, because other edits may have changed it."""
+        if entry.step is None or not self.project.plan.video:
+            return
+        ids = [i for i in entry.step.ids(self.project.plan) if i in {e.id for e in (*self.project.plan.video, *self.project.plan.layers)}]
+        if ids:
+            self.live.follow = None
+            self.commands.jump(ids)
+        elif entry.at is not None:
+            self._go_to(min(entry.at, Arrangement(self.project.plan).length))
+
+    def _fill_agents(self, menu: QMenu) -> None:
+        menu.clear()
+        live = self.live
+        fill_options(menu, live)
+        menu.addSeparator()
+        for text, ready, do in (
+            ("Resume" if live.paused else "Pause", live.moving, lambda: live.pause(not live.paused)),
+            ("Stop", live.busy, live.stop),
+            ("Skip animation", live.moving, live.skip),
+        ):
+            menu.addAction(text, do).setEnabled(ready)
+        menu.addSeparator()
+        menu.addAction("Show what they did", lambda: self._left.setCurrentWidget(self.activity))
+        menu.addAction("Replay the last run…", self.replay).setEnabled(self._ran is not None and bool(self._ran.steps))
+
+    def replay(self) -> None:
+        """Watch the last run again, or save it as a video."""
+        if self._ran is None or not self._ran.steps:
+            return
+        self.live.finish()
+        self.preview.pause()
+        recording = replace(self._ran, files=dict(self.copies.files), waves=dict(self.copies.waves))
+        folder = Path(self.settings.get("export_folder") or self._projects_folder())
+        ReplayWindow(recording, folder, self, self.live.speed).open()
 
     # Looking at the edit: review, problems, versions, before and after
 
@@ -853,6 +999,7 @@ class MainWindow(QMainWindow):
         DictionaryWindow(self.settings, self.auto if self.auto.isVisible() else self).exec()
 
     def export(self) -> None:
+        self.live.finish()
         plan = self.project.plan
         if not Arrangement(plan).clips:
             self._say("Everything is removed, so there is nothing to export." if plan.video else "There is nothing to export yet. Select a video and press Auto Edit first.")

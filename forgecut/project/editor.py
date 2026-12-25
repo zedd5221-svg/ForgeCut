@@ -2,7 +2,7 @@
 window hears about it. It also knows what is selected."""
 
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
@@ -34,6 +34,8 @@ class Editor(QObject):
         self._undo: list[Step] = []
         self._redo: list[Step] = []
         self.selected: frozenset[str] = frozenset()  # ids of clips, cuts and captions
+        self._take_back: Callable[[], None] | None = None  # while the agents work: what undo does
+        self.goes_on = False  # the last change was more of the one before it, such as typing
 
     @property
     def plan(self) -> EditPlan:
@@ -41,6 +43,7 @@ class Editor(QObject):
 
     def use(self, project: Project) -> None:
         """Another project was opened; its history starts empty."""
+        self._take_back = None
         self.project = project
         self._undo.clear()
         self._redo.clear()
@@ -55,13 +58,36 @@ class Editor(QObject):
             return False
         now = time.monotonic()
         last = self._undo[-1] if self._undo else None
-        if kind and last and last.kind == kind and now - last.when < TOGETHER and not self._redo:
-            last.when = now
+        self.goes_on = bool(kind and last and last.kind == kind and now - last.when < TOGETHER and not self._redo)
+        if self.goes_on or self._take_back:
+            last.kind, last.when = kind, now
         else:
             self._undo.append(Step(label, self.plan, kind, now))
         self._redo.clear()
         self._set(plan)
         return True
+
+    # While the agents work, everything that happens is one step
+
+    def begin(self, label: str, take_back: Callable[[], None]) -> None:
+        """Until `end`, undo calls `take_back` instead."""
+        self._undo.append(Step(label, self.plan))
+        self._redo.clear()
+        self._take_back = take_back
+
+    def quietly(self, plan: EditPlan) -> None:
+        """A change by an agent. `tell` lets the window know, not for every one of them."""
+        self.project.plan = plan
+        self.project.dirty = True
+
+    def tell(self) -> None:
+        self._set(self.plan)
+
+    def end(self) -> None:
+        self._take_back = None
+        self._undo[-1].kind = ""
+        if self._undo[-1].plan == self.plan:
+            self._undo.pop()
 
     def keep_version(self, name: str, auto: bool = False) -> None:
         """A copy of the edit as it is now, to go back to."""
@@ -104,7 +130,9 @@ class Editor(QObject):
         self.versions_changed.emit()
 
     def undo(self) -> None:
-        if self._undo:
+        if self._take_back:
+            self._take_back()
+        elif self._undo:
             step = self._undo.pop()
             self._redo.append(Step(step.label, self.plan))
             self._set(step.plan)

@@ -3,7 +3,7 @@
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
@@ -101,6 +101,8 @@ class Empty(QWidget):
 class Notice(QFrame):
     """A message that stays until the user closes it, near the thing it is about."""
 
+    shown = Signal()
+
     def __init__(self):
         super().__init__()
         self.setObjectName("notice")
@@ -116,6 +118,7 @@ class Notice(QFrame):
     def show_text(self, text: str) -> None:
         self._text.setText(text)
         self.show()
+        self.shown.emit()
 
     def text(self) -> str:
         return self._text.text()

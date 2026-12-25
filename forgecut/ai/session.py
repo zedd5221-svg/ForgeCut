@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 
+from ..plan.schema import EditPlan
 from .apply import Applied, Rules, apply_edit
 from .choice import Choice
 from .pictures import take
@@ -29,6 +30,7 @@ class Question:
     instruction: str
     talk: tuple[tuple[str, str], ...] = ()
     pictures: tuple[float, ...] = ()
+    again: Callable[[EditPlan], View] | None = None  # the same view of a newer plan, for a team
 
     def message(self, images: tuple[bytes, ...] | None = None, times: tuple[float, ...] | None = None) -> Message:
         times = self.pictures if times is None else times
@@ -42,8 +44,9 @@ class Outcome:
     tokens: int
 
 
-def ask(choice: Choice, question: Question, usage: Usage, progress: Callable[[str, int], None] = lambda *_: None, stopped: Callable[[], bool] = lambda: False) -> Outcome:
-    """Waits for the answer. Raises AIError."""
+def ask(choice: Choice, question: Question, usage: Usage, progress: Callable[[str, int], None] = lambda *_: None, stopped: Callable[[], bool] = lambda: False,
+        only: frozenset[str] = frozenset()) -> Outcome:  # fmt: skip
+    """Waits for the answer. Raises AIError. Other edits than `only` are left out."""
     provider, shots = choice.open(), []
     if question.pictures:
         progress("Taking pictures from your edit", 0)
@@ -66,6 +69,8 @@ def ask(choice: Choice, question: Question, usage: Usage, progress: Callable[[st
         progress(text, len(reply.text))
         try:
             answer = read_answer(reply.text)
+            if only:
+                answer = answer.model_copy(update={"edits": [edit for edit in answer.edits if edit.op in only]})
             applied = apply_edit(question.view, answer, question.rules)
             if not applied.errors:
                 return Outcome(answer, applied, tokens)
@@ -96,18 +101,20 @@ class Session(QObject):
         self._round, self.busy = 0, False
         self._news.connect(self._arrived)
 
-    def start(self, choice: Choice, question: Question) -> None:
+    def start(self, choice: Choice, question: Question, team: bool = False) -> None:
         self._round += 1
         self.busy = True
-        threading.Thread(target=self._run, args=(self._round, choice, question), daemon=True, name="ai").start()
+        threading.Thread(target=self._run, args=(self._round, choice, question, team), daemon=True, name="ai").start()
 
     def stop(self) -> None:
         self._round += 1
         self.busy = False
 
-    def _run(self, this: int, choice: Choice, question: Question) -> None:
+    def _run(self, this: int, choice: Choice, question: Question, team: bool) -> None:
+        from .team import ask_team
+
         try:
-            outcome = ask(choice, question, self.usage, lambda text, size: self._tell(this, "progress", (text, size)), lambda: this != self._round)
+            outcome = (ask_team if team else ask)(choice, question, self.usage, lambda text, size: self._tell(this, "progress", (text, size)), lambda: this != self._round)
             self._tell(this, "done", outcome)
         except AIError as e:
             self._tell(this, "failed", (e.kind, e.text))

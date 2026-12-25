@@ -56,6 +56,10 @@ _SHAPES = {
     "frame": '<path d="M8 3.5H4.5V7M16 3.5h3.5V7M8 20.5H4.5V17M16 20.5h3.5V17"/><circle cx="12" cy="10.5" r="2.2"/><path d="M8.5 16.5a3.5 3.5 0 0 1 7 0"/>',
     "sound": '<path d="M4 12h2.5M8.5 7v10M12 4v16M15.5 8v8M19 10.5v3"/>',
     "history": '<path d="M4.5 12a7.5 7.5 0 1 0 2.5-5.6M4.5 4v4h4M12 8v4.5l3 2"/>',
+    "stop": '<rect x="6" y="6" width="12" height="12" rx="1.5" fill="{c}"/>',
+    "skip": '<path d="M5 5.5v13l8-6.5zM13 5.5v13l8-6.5z"/>',
+    "follow": '<circle cx="12" cy="12" r="6.5"/><path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5"/>',
+    "agents": '<path d="M4 4l6 14 2-6 6-2z"/><path d="M14.5 14.5l5 5"/>',
     "chat": '<path d="M4 5h16v11.5h-9L7 20v-3.5H4z"/>',
     "timeline": '<path d="M3 6.5h9M15 6.5h6M3 12h5M11 12h10M3 17.5h12"/>',
 }

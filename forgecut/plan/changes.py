@@ -53,12 +53,12 @@ def _clips(old: Arrangement, new: Arrangement) -> list[Change]:
         if clip.settings != home.settings:
             text = clip_text(clip.settings)
             done.append(Change("clip", "Back to a normal clip" if text == "Clip" else text, (clip.id,), clip.at))
-    stay = _longest_rise([at for at, _ in homes])
+    stay = longest_rise([at for at, _ in homes])
     done += [Change("move", f"Moved from {_clock(at)}", (clip.id,), clip.at) for n, (at, clip) in enumerate(homes) if n not in stay]
     return done
 
 
-def _longest_rise(values: list[float]) -> set[int]:
+def longest_rise(values: list[float]) -> set[int]:
     """The places of the most values that are still in order. The other ones were moved."""
     ends: list[float] = []
     where: list[int] = []

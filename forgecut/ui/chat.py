@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, Q
 
 from ..ai.prompt import SYSTEM
 from ..ai.session import Outcome, Question, Session
+from ..ai.team import TEAM, told
 from ..ai.view import summary
 from ..plan.changes import Change
 from ..plan.schema import EditPlan
@@ -83,6 +84,8 @@ class ChatPanel(QWidget):
     settings_wanted = Signal()
     analyze_wanted = Signal()
     answered = Signal(object, object)  # EditPlan that was asked about, EditPlan with the edits of the AI
+    asking = Signal()  # a question is about to be made from the edit
+    thinking = Signal(str)  # what the AI is doing. Empty when it is done
     undo_wanted = Signal(object)  # the plan that must be there for it
 
     NONE, TALKING = range(2)
@@ -293,7 +296,8 @@ class ChatPanel(QWidget):
             return
         question = self._ask_about(self.input.toPlainText())
         self.hear.setVisible(not question.view.lines and any(self._do.media()[m].has_audio for m in plan.media_ids() if m in self._do.media()))
-        self.cost.setText(f"Sends about {self._assistant.estimate(question):,} tokens")
+        team = f", {len(TEAM)} requests" if self._assistant.team else ""
+        self.cost.setText(f"Sends about {self._assistant.estimate(question):,} tokens{team}")
         self.cost.setToolTip(f"This goes to {self._assistant.choice.provider.name if self._assistant.choice else 'the AI'}: {summary(question.view, len(question.pictures))}. Your video file is never sent.")
 
     def show_sent(self) -> None:
@@ -306,7 +310,11 @@ class ChatPanel(QWidget):
         name = self._assistant.choice.provider.name if self._assistant.choice else "the AI"
         column.addWidget(label(f"This text goes to {name}: {summary(question.view, len(question.pictures))}, about {self._assistant.estimate(question):,} tokens. Nothing else, and never your video file.", "muted", wrap=True))
         text = QPlainTextEdit(readOnly=True)
-        text.setPlainText(f"{SYSTEM}\n\n{'=' * 40}\n\n{question.message().text}")
+        line = "=" * 40
+        asked = [question.message().text]
+        if self._assistant.team:
+            asked = [f"Request {n + 1}, for the {role.name}" + (" (it gets the edit as the one before left it)" if n else "") + f"\n\n{told(question, role).message().text}" for n, role in enumerate(TEAM)]
+        text.setPlainText(f"\n\n{line}\n\n".join([SYSTEM, *asked]))
         column.addWidget(text, 1)
         done = Button("Close", primary=True)
         done.clicked.connect(window.accept)
@@ -324,22 +332,25 @@ class ChatPanel(QWidget):
             self.settings_wanted.emit()
             return
         self.notice.hide()
+        self.asking.emit()
         self._question = self._ask_about(text)
         self._say("user", text)
         self._keep("user", text)
         self.input.clear()
-        self.session.start(choice, self._question)
+        self.session.start(choice, self._question, self._assistant.team)
         self.busy.show()
         self._doing.setText(f"Asking {choice.provider.name}…")
         self._changed()
 
     def cancel(self) -> None:
+        self.thinking.emit("")
         if self.session.busy:
             self.session.stop()
             self.busy.hide()
             self._changed()
 
     def _show_progress(self, text: str, letters: int) -> None:
+        self.thinking.emit(text)
         self._doing.setText(f"{text}…" + (f" {letters:,} letters written" if letters else ""))
 
     def _keep(self, who: str, text: str, changes: list[str] = ()) -> None:
@@ -347,6 +358,7 @@ class ChatPanel(QWidget):
         self._do.editor.remember("chat", [*self._history(), said][-KEPT:])
 
     def _failed(self, kind: str, text: str) -> None:
+        self.thinking.emit("")
         self.busy.hide()
         self._assistant.changed.emit()
         bubble = self._say("ai", text)
@@ -359,6 +371,7 @@ class ChatPanel(QWidget):
         self._changed()
 
     def _finished(self, outcome: Outcome) -> None:
+        self.thinking.emit("")
         self.busy.hide()
         self._assistant.count(outcome.tokens)
         before, after = self._question.view.plan, outcome.applied.plan

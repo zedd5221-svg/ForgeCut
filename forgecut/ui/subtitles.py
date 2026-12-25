@@ -198,6 +198,7 @@ class LineBox(QWidget):
         self._do = commands
         self.line: Shown | None = None
         self._base: tuple[EditPlan, tuple[str, ...]] | None = None  # the plan before the user began to type
+        self._last: EditPlan | None = None  # the plan after it. The agents may have changed it since then
         self._typing = self._showing = False
         self.text = TextBox()
         self.text.textChanged.connect(self._typed)
@@ -226,6 +227,7 @@ class LineBox(QWidget):
         self.end.setValue(line.end if line else 0)
         if not self._typing:
             self._base = (self._do.plan, line.ids) if line else None
+            self._last = self._do.plan
             if self.text.toPlainText() != (line.text if line else ""):
                 self.text.setPlainText(line.text if line else "")
                 self.text.moveCursor(QTextCursor.MoveOperation.End)
@@ -236,8 +238,11 @@ class LineBox(QWidget):
         if self._showing or self._base is None:
             return
         self._typing = True
+        if self._do.plan is not self._last:
+            self._base = (self._do.plan, self._base[1])
         plan, ids = self._base
         self._do.type_text(plan, ids, self.text.toPlainText())
+        self._last = self._do.plan
         self._typing = False
 
     def _retimed(self, box: TimeBox) -> None:

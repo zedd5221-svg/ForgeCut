@@ -5,12 +5,13 @@ import threading
 
 from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QComboBox, QDialog, QFrame, QHBoxLayout, QLineEdit, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QDialog, QFrame, QHBoxLayout, QLineEdit, QProgressBar, QRadioButton, QVBoxLayout, QWidget
 
 from ..ai.choice import save_choice
 from ..ai.keys import load_key, save_key
 from ..ai.provider import AIError, AIModel
 from ..ai.providers import all_providers
+from ..ai.team import TEAM
 from .assistant import Assistant
 from .fields import NumberBox
 from .widgets import Button, Notice, label
@@ -82,6 +83,16 @@ class AISettings(QDialog):
         column.addWidget(label("Model"))
         column.addWidget(self.model)
 
+        self.saver = QRadioButton("Saver: one request makes the whole plan")
+        self.team = QRadioButton(f"Team: every agent asks the AI itself, so {len(TEAM)} requests")
+        self.team.setToolTip("More detail for difficult instructions in the chat")
+        self._warn = label(f"Team uses about {len(TEAM)} times as many tokens. The chat shows how many before you send.", "warningText", wrap=True)
+        self.team.toggled.connect(lambda on: (self._warn.setVisible(on), self._fit()))
+        column.addWidget(label("How the agents use the AI"))
+        column.addWidget(self.saver)
+        column.addWidget(self.team)
+        column.addWidget(self._warn)
+
         card = QFrame()
         card.setObjectName("card")
         inside = QVBoxLayout(card)
@@ -128,6 +139,8 @@ class AISettings(QDialog):
         self.url.setText(saved.get("url", "") or all_providers()["custom"].base_url)
         self._chosen = {name: AIModel(**model) for name, model in saved.get("models", {}).items()}
         self.service.setCurrentIndex(max(0, self.service.findData(saved.get("provider", ""))))
+        (self.team if self._assistant.team else self.saver).setChecked(True)
+        self._warn.setVisible(self._assistant.team)
         usage = self._assistant.usage
         self.limit.setValue(usage.limit)
         self.limit.setSpecialValueText("No limit")
@@ -157,7 +170,12 @@ class AISettings(QDialog):
         self._result.clear()
         self.test.setEnabled(True)
         self._fill_models()
-        self.adjustSize()
+        self._fit()
+
+    def _fit(self) -> None:
+        """As tall as what is in it. Qt's own way stops at two thirds of the screen, and squeezes the rest."""
+        self.layout().activate()
+        self.resize(self.width(), max(self.layout().heightForWidth(self.width()), self.layout().minimumSize().height()))
 
     def _fill_models(self) -> None:
         found, chosen = self._models.get(self._id, []), self._chosen.get(self._id)
@@ -225,6 +243,7 @@ class AISettings(QDialog):
             return
         save_choice(self._assistant.settings, self._id, model, self.url.text().strip() if self._provider.has_url else "")
         self._assistant.usage.set_limit(round(self.limit.value()))
+        self._assistant.set_team(self.team.isChecked())
         self._assistant.refresh()
         self._round += 1
         super().accept()

@@ -128,6 +128,19 @@ class Canvas(QAbstractScrollArea):
         self.glow = dict.fromkeys(ids, color)
         self.viewport().update()
 
+    def light(self, glow: dict[str, str]) -> None:
+        """What the agents changed a moment ago, each with the color of its agent."""
+        self.glow = glow
+        self.viewport().update()
+
+    def place(self, track: str, start: float, end: float) -> QRectF:
+        """Where this is on the canvas. What is out of view is put at the edge."""
+        row, width = self.rows.get(track) or self.rows["video"], self.viewport().width()
+        a, b = (min(max(4.0, self._x(at)), width - 4.0) for at in (start, end))
+        if b - a < 8:
+            a, b = (a + b) / 2 - 4, (a + b) / 2 + 4
+        return QRectF(a, row.top() + 1, b - a, row.height() - 2)
+
     def _glow_of(self, ids: Iterable[str]) -> str | None:
         return next((self.glow[i] for i in ids if i in self.glow), None) if self.glow else None
 

@@ -423,13 +423,18 @@ class AutoEdit(QDialog):
         self._details.setText(" · ".join(parts))
         self._ai_told.setText(f"The AI could not help, so this is the edit without it. {self._ai_problem}" if self._ai_problem else "")
         self._ai_told.setVisible(bool(self._ai_problem))
-        self.finished_edit.emit(plan)
         self.edited = self._target
         self.pages.setCurrentIndex(self.DONE)
+        self.finished_edit.emit(plan)
+
+    @property
+    def told(self) -> str:
+        """What came out of it, in a line or two."""
+        return "\n".join(part for part in (f"{self._result.text()}  ({self._details.text()})", self._ai_told.text()) if part)
 
     def _show_asking(self, this: int, text: str, letters: int) -> None:
         if this == self._try and self.pages.currentIndex() == self.WORKING:
-            self._show_step("The AI chooses the best parts", 1, text + (f". {letters:,} letters written." if letters else "…"))
+            self._show_step("Director is thinking", 1, f"The AI chooses the best parts. {text}" + (f", {letters:,} letters written." if letters else "…"))
 
     def _ai_done(self, this: int, tokens: int, problem: str) -> None:
         if tokens:

@@ -10,6 +10,7 @@ from ..ai.choice import Choice, load_choice
 from ..ai.pictures import moments
 from ..ai.prompt import SYSTEM
 from ..ai.session import Question
+from ..ai.team import TEAM, told
 from ..ai.usage import Usage
 from ..ai.view import View, make_view
 from ..captions.layout import fits
@@ -54,8 +55,19 @@ class Assistant(QObject):
 
     def question(self, plan: EditPlan, text: str, chosen: Iterable[str] = (), talk: tuple = (), allow_locked: bool = False, pictures: bool = False) -> Question:
         times = tuple(moments(plan)) if pictures and self.sees() and any(m.kind == "video" for m in self.media().values()) else ()
-        return Question(self.view(plan, chosen), self.rules(plan, allow_locked), text, talk, times)
+        chosen = tuple(chosen)
+        return Question(self.view(plan, chosen), self.rules(plan, allow_locked), text, talk, times, lambda newer: self.view(newer, chosen))
 
     def estimate(self, question: Question) -> int:
-        """About how many tokens this sends."""
-        return self.usage.estimate(self.choice.provider.id if self.choice else "", SYSTEM, [question.message()])
+        """About how many tokens this sends. A team sends the edit once for every agent."""
+        name, asked = self.choice.provider.id if self.choice else "", [told(question, role) for role in TEAM] if self.team else [question]
+        return sum(self.usage.estimate(name, SYSTEM, [one.message()]) for one in asked)
+
+    @property
+    def team(self) -> bool:
+        """Every agent asks the AI itself. Without it, one request makes the whole plan."""
+        return self.settings.get("ai_team", False)
+
+    def set_team(self, on: bool) -> None:
+        self.settings.set("ai_team", on)
+        self.changed.emit()

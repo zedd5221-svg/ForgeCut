@@ -1,0 +1,300 @@
+"""The agents: from one plan to another in real steps, in any order and at any speed, with the user in between."""
+
+import random
+
+import pytest
+
+from forgecut.analysis.result import Analysis, Line, Transcript, Word
+from forgecut.auto.subtitles import make_captions
+from forgecut.captions.edits import restyle, set_text
+from forgecut.captions.look import look_for
+from forgecut.live.queue import Queue
+from forgecut.live.run import INSTANT, Run
+from forgecut.live.steps import ALL, Layers, Move, Put, _Whole, conflict, find_steps, same_edit
+from forgecut.plan.edits import bring_back, move, remove_parts, set_clips, split, take_away
+from forgecut.plan.schema import Agent, Clip, EditPlan, Format, MadeBy, Music, MusicSettings, Zoom
+from forgecut.plan.timing import Arrangement, plays
+
+from .test_edits import WIDE, fits
+
+pytestmark = pytest.mark.usefixtures("app")
+KINDS = ("silence", "filler", "boring", "mistake")
+
+
+def talk(length=60, start=0.0, name="w"):
+    """Somebody says a word every half second, in sentences of 5 words."""
+    words = [Word(text=f" {name}{n}" + ("." if n % 5 == 4 else ""), start=start + n * 0.5 + 0.1, end=start + n * 0.5 + 0.45, sure=1) for n in range(int((length - start) * 2))]
+    return Analysis(transcript=Transcript(language="en", asked="auto", model="base", lines=tuple(Line(words=tuple(words[n : n + 5])) for n in range(0, len(words), 5))))
+
+
+FOUND = {"m": talk(), "n": talk(20, name="other")}
+
+
+def whole(length=60, media_id="m"):
+    return Clip(media_id=media_id, start=0, end=length, made_by=MadeBy.AUTO)
+
+
+def titled(plan, style="simple"):
+    return plan.changed(layers=tuple(make_captions(plan.video, FOUND, look_for(style, False), lambda texts: len(texts) <= 9, 9)))
+
+
+def cut_up(plan, dice, count=6):
+    for _ in range(count):
+        clip = dice.choice([e for e in plan.video if plays(e)])
+        at = dice.uniform(clip.start, clip.end)
+        plan = remove_parts(plan, [(clip.id, at, at + dice.uniform(0.2, 3))], "x", kind=dice.choice(KINDS), made_by=MadeBy.AI, agent=Agent.CUTTER)
+    return plan
+
+
+def changed(plan, dice):
+    """What an AI could make of it."""
+    playing = [e for e in plan.video if plays(e)]
+    for what in dice.sample(["cut", "back", "move", "speed", "look", "text", "zoom", "music", "shape", "again", "style"], dice.randint(1, 5)):
+        playing = [e for e in plan.video if plays(e)]
+        if what == "cut":
+            plan = cut_up(plan, dice, 3)
+        elif what == "back" and (cuts := [e for e in plan.video if not plays(e)]):
+            cut = dice.choice(cuts)
+            plan = bring_back(plan, [(cut.id, cut.start, cut.start + dice.uniform(0.3, 2))])
+        elif what == "move" and len(playing) > 2:
+            plan = move(plan, [dice.choice(playing).id], dice.randrange(len(playing)))
+        elif what == "speed":
+            plan = set_clips(plan, [dice.choice(playing).id], {dice.choice(["speed", "volume"]): 1.5})
+        elif what == "look":
+            plan = restyle(plan, {"color": "#00FF00"}, WIDE, fits)
+        elif what == "style":
+            plan = restyle(plan, {"style": "bold_reel"}, WIDE, fits)
+        elif what == "text" and plan.layers:
+            line = dice.choice([l for l in plan.layers if l.type == "caption"])
+            plan = set_text(plan, [line.id], "something else entirely")
+        elif what == "zoom":
+            clip = dice.choice(playing)
+            plan = plan.changed(layers=(*plan.layers, Zoom(clip_id=clip.id, start=clip.start, end=min(clip.end, clip.start + 1))))
+        elif what == "music":
+            plan = plan.changed(layers=(*plan.layers, Music(start=0, end=10, settings=MusicSettings(media_id="song"))))
+        elif what == "shape":
+            plan = plan.changed(format=Format(width=1080, height=1920, fps=30))
+        elif what == "again":
+            plan = titled(plan)
+    return plan
+
+
+def pairs(count=60):
+    for seed in range(count):
+        dice = random.Random(seed)
+        fresh = EditPlan(video=(whole(),))
+        first = titled(cut_up(fresh, dice))
+        kind = seed % 4
+        if kind == 0:
+            yield seed, EditPlan(), first  # Auto Edit of a new file
+        elif kind == 1:
+            yield seed, fresh, first
+        elif kind == 2:
+            yield seed, first, changed(first, dice)
+        else:
+            both = first.changed(video=(*first.video, whole(20, "n")))
+            yield seed, first, titled(cut_up(both, dice, 2))
+
+
+def carried_out(before, after, order=None):
+    plan = before
+    steps = find_steps(before, after)
+    for number in order or range(len(steps)):
+        plan = steps[number].do(plan)
+        assert plan is not None, steps[number]
+    return plan
+
+
+def finish(run, dice=None, frame=1 / 60, most=40000):
+    for _ in range(most):
+        if run.finished:
+            return run
+        run.tick(frame if dice is None else dice.choice([0.001, 0.02, 0.3, 2.0]))
+        busy = [run.steps[n] for n in run.queue.busy.values()]
+        assert not any(conflict(a, b) for i, a in enumerate(busy) for b in busy[i + 1 :])  # two agents never change the same item
+    raise AssertionError("it never ended")
+
+
+def make_run(before, after, **more):
+    box = [before]
+    run = Run(before, after, lambda: box[0], lambda plan: box.__setitem__(0, plan), **more)
+    run.box = box
+    return run
+
+
+# The steps
+
+
+def test_steps_lead_from_every_plan_to_every_other():
+    whole_ones = 0
+    for seed, before, after in pairs(80):
+        steps = find_steps(before, after)
+        whole_ones += any(isinstance(s, _Whole) for s in steps)
+        assert same_edit(carried_out(before, after), after), seed
+        assert find_steps(after, after) == []
+    assert whole_ones <= 2  # nearly always in real pieces
+
+
+def test_the_order_does_not_matter():
+    """Any order the queue allows gives the same video."""
+    for seed, before, after in pairs(40):
+        dice, steps = random.Random(seed), find_steps(before, after)
+        queue, plan = Queue(steps), before
+        while queue.open:
+            free = [n for n in queue.open if queue.blocked_by(n) is None]
+            number = dice.choice(free)
+            plan = steps[number].do(plan)
+            assert plan is not None
+            queue.finish(number)
+        assert same_edit(plan, after), seed
+
+
+def test_the_agents_say_what_they_do():
+    before = EditPlan(video=(whole(),))
+    after = titled(remove_parts(before, [(before.video[0].id, 5, 6.8)], "x", kind="silence"))
+    steps = find_steps(before, after)
+    assert steps[0].text == "Removing 1.8 s of silence" and steps[0].agent == Agent.CUTTER and isinstance(steps[0], Put)
+    assert steps[1].text == "Typing “w0 w1 w2 w3 w4.”" and all(isinstance(s, Layers) and s.agent == Agent.SUBTITLE for s in steps[1:])
+    spot = steps[0].spot(before)
+    assert (spot.track, spot.start, spot.end) == ("video", 5, pytest.approx(6.8)) and steps[1].spot(before).track == "subtitles"
+    fixed = set_text(after, [after.layers[0].id], "w0 word w2 w3 w4.")
+    assert [s.text for s in find_steps(after, fixed)] == ["Correcting “w0 word w2 w3 w4.”"]
+    assert [s.text for s in find_steps(after, restyle(after, {"y": 0.3}, WIDE, lambda *_: True))] == [f"Changing the look of {len(after.layers)} subtitles"]
+    cut = next(e for e in after.video if e.type == "cut")
+    assert find_steps(after, take_away(after, [cut.id]))[0].text == "Bringing back 1.8 s"
+    playing = [e.id for e in after.video if plays(e)]
+    moves = find_steps(after, move(after, [playing[1]], 0))
+    assert len(moves) == 1 and isinstance(moves[0], Move)
+
+
+# Carrying them out
+
+
+def test_every_speed_gives_the_same_plan():
+    for seed, before, after in pairs(24):
+        assert finish(make_run(before, after)).box[0] == after
+        assert finish(make_run(before, after, speed=5)).box[0] == after
+        assert finish(make_run(before, after, speed=INSTANT)).box[0] == after
+        dice = random.Random(seed)
+        run = make_run(before, after)
+        for _ in range(dice.randint(0, 60)):
+            run.tick(dice.uniform(0, 0.3))
+        run.skip()
+        assert run.finished and run.box[0] == after, seed
+        assert len(run.log) == len(run.steps)
+
+
+def test_agents_work_at_the_same_time():
+    before = EditPlan(video=(whole(),))
+    run = make_run(before, titled(cut_up(before, random.Random(1), 12)))
+    together = 0
+    while not run.finished:
+        run.tick(1 / 60)
+        together += len(run.queue.busy) > 1
+    assert together > 60
+
+
+def test_a_long_edit_does_not_take_forever():
+    before = EditPlan(video=(whole(600),))
+    after = cut_up(before, random.Random(2), 150)
+    run = make_run(before, after)
+    seconds = 0
+    while not run.finished:
+        run.tick(1 / 30)
+        seconds += 1 / 30
+    assert 20 < seconds < 60 and run.box[0] == after
+
+
+def test_pause_and_stop():
+    before = EditPlan(video=(whole(),))
+    after = titled(cut_up(before, random.Random(3), 8))
+    run = make_run(before, after)
+    while run.progress < 0.4:
+        run.tick(1 / 60)
+    run.paused, now = True, run.box[0]
+    run.tick(5)
+    assert run.box[0] == now
+    run.paused = False
+    run.stop()
+    run.tick(5)
+    assert run.box[0] == now != after and run.finished and run.stopped
+    assert 0 < len(run.log) < len(run.steps)
+
+
+# The user works at the same time
+
+
+def test_what_the_user_changes_is_left_alone():
+    before = titled(EditPlan(video=(whole(),)))
+    clip = before.video[0].id
+    after = restyle(remove_parts(before, [(clip, 10, 12), (clip, 30, 33)], "x"), {"y": 0.2}, WIDE, lambda *_: True)
+    run = make_run(before, after)
+    run.tick(0.2)
+    line = next(l for l in before.layers if l.start >= 30)
+    run.box[0] = set_text(run.box[0], [line.id], "my own words here now")
+    locked = run.user_changed()
+    assert next(l for l in locked.layers if l.id == line.id).locked
+    run.box[0] = locked
+    assert run.user_changed() is None
+    finish(run)
+    done = run.box[0]
+    mine = next(l for l in done.layers if l.id == line.id)
+    assert " ".join(w.text for w in mine.settings.words) == "my own words here now" and mine.locked
+    cuts = [(e.start, e.end) for e in done.video if e.type == "cut"]
+    assert (10, 12) in cuts and (30, 33) not in cuts  # that cut would take the user's subtitle away
+    assert any(entry.skipped and "You changed this part" in entry.text for entry in run.log) and done != after
+
+
+def test_a_changed_clip_is_locked_and_the_rest_goes_on():
+    before = EditPlan(video=(Clip(id="a", media_id="m", start=0, end=30), Clip(id="b", media_id="m", start=30, end=60)))
+    after = remove_parts(before, [("a", 10, 12), ("b", 40, 42)], "x")
+    run = make_run(before, after)
+    run.box[0] = set_clips(before, ["b"], {"volume": 0.2})
+    run.box[0] = run.user_changed()
+    run.skip()
+    done = run.box[0]
+    assert [(e.start, e.end) for e in done.video if e.type == "cut"] == [(10, 12)]
+    assert next(e for e in done.video if e.id == "b").locked and not next(e for e in done.video if e.id == "a").locked
+
+
+def test_changes_before_the_run_started_count_too():
+    """The user can edit while the AI is thinking."""
+    before = EditPlan(video=(whole(),))
+    clip = before.video[0].id
+    after = remove_parts(before, [(clip, 10, 12), (clip, 20, 22)], "x")
+    now = split(remove_parts(before, [(clip, 9, 11)], "mine"), clip, 5)
+    box = [now]
+    run = Run(before, after, lambda: box[0], lambda plan: box.__setitem__(0, plan))
+    run.skip()
+    cuts = [(e.start, e.end) for e in box[0].video if e.type == "cut"]
+    assert cuts == [(9, 11), (20, 22)]
+
+
+def test_random_work_in_between_never_breaks_anything():
+    for seed, before, after in pairs(48):
+        dice, run = random.Random(seed), make_run(before, after)
+        for _ in range(4):
+            for _ in range(dice.randint(1, 80)):
+                run.tick(1 / 20)
+            plan = run.box[0]
+            playing = [e for e in plan.video if plays(e)]
+            if not playing:
+                continue
+            clip = dice.choice(playing)
+            run.box[0] = dice.choice([
+                lambda: split(plan, clip.id, (clip.start + clip.end) / 2),
+                lambda: remove_parts(plan, [(clip.id, clip.start, clip.start + 0.5)], "mine"),
+                lambda: set_clips(plan, [clip.id], {"speed": 2}),
+                lambda: move(plan, [clip.id], 0),
+            ])()  # fmt: skip
+            mine = run.user_changed()
+            run.box[0] = mine or run.box[0]
+        finish(run, dice)
+        assert run.box[0].changed() == run.box[0] and Arrangement(run.box[0]).length > 0
+
+
+def test_things_that_need_the_whole_video_wait_for_the_cuts():
+    music = Layers(Agent.SOUND, "Adding the music", (), ((Music(start=0, end=5, settings=MusicSettings(media_id="s")), None),))
+    before = EditPlan(video=(whole(),))
+    cut = find_steps(before, remove_parts(before, [(before.video[0].id, 1, 2)], "x"))[0]
+    assert conflict(cut, music) and music.reads[0][0] == ALL

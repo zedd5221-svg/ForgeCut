@@ -2,6 +2,7 @@
 
 import json
 import logging
+from dataclasses import replace
 
 import pytest
 
@@ -14,6 +15,7 @@ from forgecut.ai.providers import all_providers
 from forgecut.ai.providers.custom import tidy_url
 from forgecut.ai.schema import AIEdit, WrongAnswer, answer_schema, read_answer
 from forgecut.ai.session import Question, ask
+from forgecut.ai.team import TEAM, ask_team
 from forgecut.ai.usage import LIMIT, Usage
 from forgecut.ai.view import make_view, summary
 from forgecut.captions.layout import fits
@@ -372,3 +374,28 @@ def test_the_guess_gets_better(tmp_path):
     for _ in range(6):
         usage.learn("claude", SYSTEM, message, round(first * 1.3))
     assert usage.estimate("claude", SYSTEM, message) == pytest.approx(first * 1.3, rel=0.02) and usage.estimate("gemini", SYSTEM, message) == first
+
+
+def test_a_team_asks_once_for_every_agent(ai, tmp_path):
+    """Each agent does only its own part, and sees what the one before did."""
+    usage = Usage(Settings(tmp_path / "s.db"))
+    look = {"op": "look", "lines": [], "setting": "color", "value": "#FF0000"}
+    ai.answers = [{"say": "Shorter now.", "edits": [cut(1), look]}, {"say": "And red.", "edits": [look, cut(1)]}]
+    asked = replace(question(), again=view)
+    outcome = ask_team(chosen(ai), asked, usage)
+    assert len(ai.asked) == len(TEAM) == 2 and outcome.answer.say == "Shorter now. And red."
+    first, second = (json.dumps(body) for body in ai.asked)
+    assert "you are the Cutter" in first and "you are the Subtitle agent" in second
+    before, after = text(base()), text(outcome.applied.plan)
+    assert len(after) < len(before) and [e.op for e in outcome.answer.edits] == ["cut", "look"]  # nobody did the work of another
+    assert {l.settings.color for l in outcome.applied.plan.layers} == {"#FF0000"}
+    assert usage.used == outcome.tokens == 2000
+
+
+def test_a_team_keeps_what_is_ready_when_one_fails(ai, tmp_path):
+    ai.answers = [{"say": "Shorter now.", "edits": [cut(1)]}, (401, "bad key")]
+    outcome = ask_team(chosen(ai), replace(question(), again=view), Usage(Settings(tmp_path / "s.db")))
+    assert outcome.applied.plan != base() and "Subtitle agent could not" in outcome.applied.skipped[-1]
+    ai.answers = [(401, "bad key")]
+    with pytest.raises(AIError):
+        ask_team(chosen(ai), replace(question(), again=view), Usage(Settings(tmp_path / "s.db")))

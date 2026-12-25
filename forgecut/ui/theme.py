@@ -24,6 +24,17 @@ DANGER = "#FF7B6E"
 QUIET = "#8FB8A8"  # silences
 AI = "#B7A6FF"  # what the AI just changed
 
+# The agents of the live view. Their names are always there too, so the color is never the only sign.
+AGENTS = {
+    "director": "#B7A6FF",
+    "cutter": "#FF8577",
+    "subtitle": "#D7A3FF",
+    "effects": "#F2B35E",
+    "color": "#8BD67F",
+    "sound": "#5FC6D6",
+    "checker": "#8FB8FF",
+}
+
 # The tracks of the timeline: a clear color for the edge, and a dark one behind the text.
 TRACKS = {
     "video": ("#6FA3F2", "#24374F"),
@@ -94,6 +105,7 @@ QPlainTextEdit:focus {{ border: 2px solid {ACCENT}; padding: 3px; }}
 QTextEdit {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 6px;
   selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
 QTextEdit:focus {{ border: 2px solid {ACCENT}; padding: 5px; }}
+#agent {{ background: {RAISED}; border: 1px solid {BORDER}; border-radius: 6px; }}
 #reviewBar {{ background: {RAISED}; border: 1px solid {BORDER_STRONG}; border-radius: 8px; }}
 QComboBox {{ background: {RAISED}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 0 10px; min-height: 32px; }}
 QComboBox:hover {{ background: {HOVER}; }}
