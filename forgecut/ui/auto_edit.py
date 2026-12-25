@@ -13,6 +13,9 @@ from PySide6.QtWidgets import (
 from ..analysis.analyzer import Analyzer
 from ..analysis.models import SpeechModel
 from ..analysis.result import Analysis
+from ..ai.prompt import SYSTEM, best_parts
+from ..ai.provider import AIError
+from ..auto.best_parts import with_ai
 from ..auto.edit import TARGETS, Options, Report, auto_edit, playing_clips, report
 from ..captions.layout import fits, lay_out, paint
 from ..captions.look import STYLES, Style, look_for
@@ -21,6 +24,7 @@ from ..plan.schema import CaptionSettings, EditPlan
 from ..project.model import MediaItem
 from . import theme
 from .analysis import STEPS, LanguageBox, language_name
+from .assistant import Assistant
 from .widgets import Button, Notice, OneLine, clock, file_size, label
 
 log = logging.getLogger(__name__)
@@ -92,20 +96,26 @@ class AutoEdit(QDialog):
     export_clicked = Signal()
     dictionary_clicked = Signal()
     try_again_clicked = Signal()  # with other settings, instead of this result
+    settings_clicked = Signal()  # of the AI
 
     _planned = Signal(int, object, object, str)  # try, EditPlan or None, Report or None, problem
+    _asking = Signal(int, str, int)  # try, what the AI does, letters
+    _asked_ai = Signal(int, int, str)  # try, tokens, why the AI could not help
 
     OPTIONS, WORKING, DONE = range(3)
 
-    def __init__(self, settings: Settings, analyzer: Analyzer, model, card, parent: QWidget | None = None):
+    def __init__(self, settings: Settings, analyzer: Analyzer, model, card, assistant: Assistant, parent: QWidget | None = None):
         """`model` and `card` are asked when an analysis starts, because the user can change them."""
         super().__init__(parent)
         self.setWindowTitle("Auto Edit")
         self.setFixedWidth(480)
-        self._settings, self._analyzer, self._model, self._card = settings, analyzer, model, card
+        self._settings, self._analyzer, self._model, self._card, self._assistant = settings, analyzer, model, card, assistant
         self._target: Target | None = None
         self._try = 0  # a cancelled one must not finish later
         self._planned.connect(self._plan_ready)
+        self._asking.connect(self._show_asking)
+        self._asked_ai.connect(self._ai_done)
+        self._ai_problem = ""
         analyzer.changed.connect(self._analysis_changed)
         analyzer.failed.connect(self._analysis_failed)
         self.pages = QStackedWidget()
@@ -158,7 +168,18 @@ class AutoEdit(QDialog):
         inside.addLayout(row)
         inside.addWidget(self._cut_about)
         inside.addWidget(self.length)
-        self._cut_parts = [*self.strengths.buttons(), self.length, self._cut_about]
+        self.best = QCheckBox("Let the AI keep the best parts")
+        self.best.toggled.connect(self._show_ai)
+        self._best_about = label(name="hint", wrap=True)
+        self._connect = Button("Connect an AI")
+        self._connect.clicked.connect(self.settings_clicked)
+        row = QHBoxLayout()
+        row.addWidget(self._best_about, 1)
+        row.addWidget(self._connect, 0, Qt.AlignmentFlag.AlignTop)
+        inside.addWidget(self.best)
+        inside.addLayout(row)
+        self._assistant.changed.connect(self._show_ai)
+        self._cut_parts = [*self.strengths.buttons(), self.length, self._cut_about, self.best, self._best_about]
         self.cut.toggled.connect(self._show_choices)
         column.addWidget(card)
 
@@ -244,6 +265,9 @@ class AutoEdit(QDialog):
         column.addWidget(label("Your edit is ready", "emptyTitle"), 0, Qt.AlignmentFlag.AlignCenter)
         column.addWidget(self._result)
         column.addWidget(self._details)
+        self._ai_told = label(name="warningText", wrap=True)
+        self._ai_told.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        column.addWidget(self._ai_told)
         column.addSpacing(10)
         for button in (review, export, again):
             column.addWidget(button)
@@ -255,6 +279,7 @@ class AutoEdit(QDialog):
     def _load(self) -> None:
         saved = self._settings.get("auto_edit", {})
         self.cut.setChecked(saved.get("cut", True))
+        self.best.setChecked(saved.get("best", False))
         self.subtitles.setChecked(saved.get("subtitles", True))
         ids = [s[0] for s in STRENGTH_NAMES]
         self.strengths.button(ids.index(saved["strength"]) if saved.get("strength") in ids else 1).setChecked(True)
@@ -275,6 +300,34 @@ class AutoEdit(QDialog):
         for part in self._subtitle_parts:
             part.setEnabled(self.subtitles.isChecked())
         self.start.setEnabled(self.cut.isChecked() or self.subtitles.isChecked())
+        self._show_ai()
+
+    @property
+    def asks_ai(self) -> bool:
+        return self.cut.isChecked() and self.best.isChecked() and self._assistant.choice is not None
+
+    def _show_hint(self) -> None:
+        listens = self._target is not None and any(i.has_audio for i in self._target.media.values())
+        model: SpeechModel = self._model()
+        first = f"The first time, this downloads the speech model ({file_size(model.size)})." if listens and not model.ready else ""
+        self._hint.setText(first or ("Only the AI step leaves this PC." if self.asks_ai else "Everything happens on this PC."))
+
+    def _show_ai(self, *_) -> None:
+        """Also what is sent, and about how much, before anything is sent."""
+        choice = self._assistant.choice
+        self.best.setEnabled(self.cut.isChecked() and choice is not None)
+        self._connect.setVisible(choice is None)
+        if choice is None:
+            self._best_about.setText("It removes boring and off-topic parts. This needs an AI service.")
+        elif not self.best.isChecked() or not self._target:
+            self._best_about.setText(f"{choice.name} reads what is said, and removes boring and off-topic parts.")
+        else:
+            words = sum(len(f.transcript.words) for m in self._target.media if (f := self._analyzer.result(m)) and f.transcript)
+            guess = words * 6 if words else sum(i.duration for i in self._target.media.values()) * 15  # letters
+            tokens = round(guess / 3.5 + (len(SYSTEM) + len(best_parts(60)) + 4500) / 3.5, -2)
+            self._best_about.setText(f"Sends the words and times of your video to {choice.name}: about {tokens:,.0f} tokens. The video itself is not sent.")
+        self._show_hint()
+        self.adjustSize()
 
     def show_for(self, target: Target) -> None:
         if self.pages.currentIndex() == self.WORKING:  # still busy with the last one
@@ -287,12 +340,11 @@ class AutoEdit(QDialog):
         self.keep.setText("Add it after my edit" if target.base else "Keep my manual edits")
         self.over.setText("Replace my edit with it" if target.base else "Start over from the original")
         self.keep.setChecked(True)
+        self._show_ai()
         found = [self._analyzer.result(m) for m in target.media]
         asked = next((f.transcript.asked for f in found if f and f.transcript), None)
         self.language.choose(asked or self._settings.get("speech_language", "auto"))
-        listens = any(i.has_audio for i in target.media.values())
-        model: SpeechModel = self._model()
-        self._hint.setText(f"The first time, this downloads the speech model ({file_size(model.size)})." if listens and not model.ready else "Everything happens on this PC.")
+        self._show_hint()
         self.notice.hide()
         self.pages.setCurrentIndex(self.OPTIONS)
         self.show()
@@ -302,7 +354,7 @@ class AutoEdit(QDialog):
 
     def begin(self) -> None:
         choice = self.options()
-        self._settings.set("auto_edit", {"cut": choice.cut, "strength": choice.strength, "subtitles": choice.subtitles, "style": choice.style})
+        self._settings.set("auto_edit", {"best": self.best.isChecked(), "cut": choice.cut, "strength": choice.strength, "subtitles": choice.subtitles, "style": choice.style})
         self._settings.set("speech_language", self.language.currentData())
         self.notice.hide()
         self._try += 1
@@ -329,14 +381,20 @@ class AutoEdit(QDialog):
                 self._analyzer.analyze(item, self._model().id, language, self._card())
             return
         self._show_step("Making the edits", 1, "")
+        self._ai_problem = ""
         target, choice, this = self._target, self.options(), self._try
         found = {m: self._analyzer.result(m) for m in target.media}
         dictionary = self._settings.get("dictionary", {})
-        threading.Thread(target=self._plan, args=(this, target, found, choice, dictionary), daemon=True).start()
+        threading.Thread(target=self._plan, args=(this, target, found, choice, dictionary, self._assistant.choice if self.asks_ai else None), daemon=True).start()
 
-    def _plan(self, this: int, target: Target, found: dict[str, Analysis], choice: Options, dictionary: dict[str, str]) -> None:
+    def _plan(self, this: int, target: Target, found: dict[str, Analysis], choice: Options, dictionary: dict[str, str], ai) -> None:
         try:
-            plan = auto_edit(target.plan, target.media, found, choice, fits, dictionary)
+            if ai:
+                plan, tokens, problem = with_ai(target.plan, target.media, found, choice, fits, dictionary, ai, self._assistant.usage, self._assistant.question,
+                                                lambda text, size: self._asking.emit(this, text, size), lambda: this != self._try)  # fmt: skip
+                self._asked_ai.emit(this, tokens, problem)
+            else:
+                plan = auto_edit(target.plan, target.media, found, choice, fits, dictionary)
             if playing_clips(plan):
                 told = report(plan, target.media)
                 if target.base and choice.keep_manual:
@@ -344,6 +402,8 @@ class AutoEdit(QDialog):
                 self._planned.emit(this, plan, told, "")
             else:
                 self._planned.emit(this, None, None, "Nothing would be left with these settings. Try Light, or switch Auto Cut off.")
+        except AIError:
+            pass  # the user pressed Cancel
         except Exception:
             log.exception("Auto Edit failed")
             self._planned.emit(this, None, None, "Something went wrong. The log has details (Help > Open log folder).")
@@ -361,9 +421,21 @@ class AutoEdit(QDialog):
             languages = {f.transcript.language for m in self._target.media if (f := self._analyzer.result(m)) and f.transcript and f.transcript.lines}
             parts += [language_name(code) for code in sorted(languages)]
         self._details.setText(" · ".join(parts))
+        self._ai_told.setText(f"The AI could not help, so this is the edit without it. {self._ai_problem}" if self._ai_problem else "")
+        self._ai_told.setVisible(bool(self._ai_problem))
         self.finished_edit.emit(plan)
         self.edited = self._target
         self.pages.setCurrentIndex(self.DONE)
+
+    def _show_asking(self, this: int, text: str, letters: int) -> None:
+        if this == self._try and self.pages.currentIndex() == self.WORKING:
+            self._show_step("The AI chooses the best parts", 1, text + (f". {letters:,} letters written." if letters else "…"))
+
+    def _ai_done(self, this: int, tokens: int, problem: str) -> None:
+        if tokens:
+            self._assistant.count(tokens)
+        if this == self._try:
+            self._ai_problem = problem
 
     def _show_step(self, text: str, done: float, note: str) -> None:
         self._step.setText(text)

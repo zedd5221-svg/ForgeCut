@@ -4,7 +4,7 @@
 thousands of cuts stays quick. It never changes the plan; it asks `Commands` for that.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from itertools import islice, takewhile
 
@@ -85,6 +85,7 @@ class Canvas(QAbstractScrollArea):
         self._snapped: float | None = None  # where the snap line is, in seconds of the finished video
         self._hover = Hit("empty")
         self._drop: int | None = None
+        self.glow: dict[str, str] = {}  # ids of edits, with a color
         self.rows: dict[str, QRectF] = {}
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -121,6 +122,21 @@ class Canvas(QAbstractScrollArea):
         x = self._x(seconds)
         if not 20 <= x <= self.viewport().width() - 20:
             self.horizontalScrollBar().setValue(round(x + self._scrolled - self.viewport().width() * 0.3))
+
+    def mark(self, ids: Iterable[str], color: str = theme.AI) -> None:
+        """These edits glow until something else changes."""
+        self.glow = dict.fromkeys(ids, color)
+        self.viewport().update()
+
+    def _glow_of(self, ids: Iterable[str]) -> str | None:
+        return next((self.glow[i] for i in ids if i in self.glow), None) if self.glow else None
+
+    def _paint_glow(self, painter: QPainter, box: QRectF, color: str) -> None:
+        soft = QColor(color)
+        soft.setAlpha(46)
+        painter.setBrush(soft)
+        painter.setPen(QPen(QColor(color), 2))
+        painter.drawRoundedRect(box.adjusted(1, 1, -1, -1), 4, 4)
 
     @property
     def _scrolled(self) -> int:
@@ -213,11 +229,17 @@ class Canvas(QAbstractScrollArea):
         chosen = self._do.editor.selected
         for clip in shown:
             self._paint_clip(painter, clip, clip.id in chosen, low, high)
+            if color := self._glow_of((clip.id,)):
+                self._paint_glow(painter, self._clip_box(clip, "video"), color)
         for line in takewhile(lambda line: self._x(line.start) < high, self.lines):
             if self._x(line.end) > low:
                 self._paint_line(painter, line, bool(chosen & set(line.ids)))
+                if color := self._glow_of(line.ids):
+                    self._paint_glow(painter, self._line_box(line.start, line.end), color)
         for gap in self._gaps_near(first, first + len(shown)):
             self._paint_gap(painter, gap, bool(chosen & set(gap.ids)))
+            if color := self._glow_of(gap.ids):
+                self._paint_glow(painter, self._gap_box(gap, "video"), color)
         for name, row in self.rows.items():
             if getattr(self.plan.tracks, name).hidden:
                 painter.fillRect(row, QColor(11, 11, 11, 165))

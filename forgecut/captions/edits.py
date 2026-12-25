@@ -20,9 +20,9 @@ NEW_LINE = 2.0
 Fits = Callable[[list[str], CaptionSettings, int, int], bool]  # captions.layout.fits
 
 
-def restyle(plan: EditPlan, changes: dict, shape: Format, fits: Fits, ids: set[str] | None = None) -> EditPlan:
+def restyle(plan: EditPlan, changes: dict, shape: Format, fits: Fits, ids: set[str] | None = None, spare_locked: bool = False) -> EditPlan:
     """Another look for these captions, or for all of them. Lines that no longer fit are divided."""
-    chosen = {l.id for l in plan.layers if l.type == "caption" and (ids is None or l.id in ids)}
+    chosen = {l.id for l in plan.layers if l.type == "caption" and (ids is None or l.id in ids) and not (spare_locked and l.locked)}
     first = next((l for l in plan.layers if l.id in chosen), None)
     if first is None:
         return plan
@@ -260,7 +260,7 @@ def merge_lines(plan: EditPlan, ids: Iterable[str], shape: Format, fits: Fits) -
 
 
 def _joined(caption: Caption, joined: bool) -> Caption:
-    return caption.model_copy(update={"settings": caption.settings.model_copy(update={"joined": joined})})
+    return caption.model_copy(update={"settings": caption.settings.model_copy(update={"joined": joined, "after": ""})})
 
 
 def add_line(plan: EditPlan, at: float, text: str, look: dict) -> tuple[EditPlan, str] | None:

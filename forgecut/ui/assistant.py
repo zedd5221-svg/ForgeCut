@@ -1,0 +1,61 @@
+"""What the chat, Auto Edit and the settings need to know to use the AI."""
+
+from collections.abc import Callable, Iterable
+
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QFontDatabase
+
+from ..ai.apply import Rules
+from ..ai.choice import Choice, load_choice
+from ..ai.pictures import moments
+from ..ai.prompt import SYSTEM
+from ..ai.session import Question
+from ..ai.usage import Usage
+from ..ai.view import View, make_view
+from ..captions.layout import fits
+from ..core.settings import Settings
+from ..plan.schema import EditPlan
+from ..project.editor import Editor
+from ..project.model import MediaItem
+
+
+class Assistant(QObject):
+    changed = Signal()  # another AI, another limit, or more tokens used
+
+    def __init__(self, settings: Settings, editor: Editor, media: Callable[[], dict[str, MediaItem]], words: Callable[[str], list], found: Callable, parent: QObject | None = None):
+        """`words` gives the spoken words of a media file, `found` its analysis."""
+        super().__init__(parent)
+        self.settings, self.usage = settings, Usage(settings)
+        self._editor, self.media, self._words, self._found = editor, media, words, found
+        self.choice: Choice | None = None
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.choice = load_choice(self.settings)
+        self.changed.emit()
+
+    @property
+    def project_tokens(self) -> int:
+        return self._editor.project.extra.get("tokens", 0)
+
+    def count(self, tokens: int) -> None:
+        self._editor.remember("tokens", self.project_tokens + tokens)
+        self.changed.emit()
+
+    def view(self, plan: EditPlan, chosen: Iterable[str] = ()) -> View:
+        return make_view(plan, self.media(), self._words, {m: self._found(m) for m in plan.media_ids()}, chosen)
+
+    def rules(self, plan: EditPlan, allow_locked: bool = False) -> Rules:
+        return Rules(self.media(), {m: self._found(m) for m in plan.media_ids()}, fits, frozenset(QFontDatabase.families()), self.settings.get("dictionary", {}), allow_locked)
+
+    def sees(self) -> bool:
+        """Whether the chosen model may be able to look at pictures."""
+        return bool(self.choice and self.choice.model.images is not False)
+
+    def question(self, plan: EditPlan, text: str, chosen: Iterable[str] = (), talk: tuple = (), allow_locked: bool = False, pictures: bool = False) -> Question:
+        times = tuple(moments(plan)) if pictures and self.sees() and any(m.kind == "video" for m in self.media().values()) else ()
+        return Question(self.view(plan, chosen), self.rules(plan, allow_locked), text, talk, times)
+
+    def estimate(self, question: Question) -> int:
+        """About how many tokens this sends."""
+        return self.usage.estimate(self.choice.provider.id if self.choice else "", SYSTEM, [question.message()])

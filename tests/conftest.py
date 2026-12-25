@@ -49,3 +49,22 @@ def app():
     app = QApplication.instance() or QApplication([])
     apply_theme(app)
     return app
+
+
+@pytest.fixture(autouse=True)
+def own_keys():
+    """No test may ever read or change the real password store of the user."""
+    import keyring
+
+    from .fake_ai import MemoryKeys
+
+    keyring.set_keyring(MemoryKeys())
+
+
+@pytest.fixture
+def ai():
+    from .fake_ai import FakeAI
+
+    fake = FakeAI()
+    yield fake
+    fake.close()

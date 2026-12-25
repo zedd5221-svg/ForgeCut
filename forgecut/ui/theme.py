@@ -22,6 +22,7 @@ ON_ACCENT = "#1B0E04"
 WARNING = "#F2B84B"
 DANGER = "#FF7B6E"
 QUIET = "#8FB8A8"  # silences
+AI = "#B7A6FF"  # what the AI just changed
 
 # The tracks of the timeline: a clear color for the edge, and a dark one behind the text.
 TRACKS = {
@@ -116,6 +117,10 @@ QProgressBar::chunk {{ background: {ACCENT}; border-radius: 3px; }}
 #card {{ background: {RAISED}; border: 1px solid {BORDER}; border-radius: 8px; }}
 #card QPushButton {{ background: {HOVER}; }}
 #cardTitle {{ font-weight: 600; }}
+#mine {{ background: {ACCENT_SOFT}; border: 1px solid {BORDER}; border-radius: 8px; }}
+QPushButton[row="true"] {{ min-height: 24px; min-width: 0; text-align: left; background: transparent; }}
+#card QPushButton[row="true"] {{ background: transparent; }}
+#card QPushButton[row="true"]:hover {{ background: {HOVER}; }}
 #error {{ color: {DANGER}; font-size: {SMALL}px; }}
 #warningText {{ color: {WARNING}; font-size: {SMALL}px; }}
 

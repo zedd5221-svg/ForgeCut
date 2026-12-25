@@ -485,3 +485,12 @@ def test_unsaved_work_comes_back_after_a_crash(app, talk, tmp_path, monkeypatch)
 
 def test_a_ended_program_is_not_alive():
     assert autosave._alive(autosave._session()) and not autosave._alive([os.getpid(), 1.0]) and not autosave._alive(None)
+
+
+def test_the_rest_of_a_line_never_joins_the_sentence_before():
+    """When the first words of a line are cut out, the other words are still their own line."""
+    clip = Clip(id="c1", media_id="m", start=0, end=10, made_by=MadeBy.AUTO)
+    plan = EditPlan(video=(clip,), layers=(caption(clip, "first line", 0), caption(clip, "um second line", 3)))
+    first_word = plan.layers[1].settings.words[0]
+    done = remove_parts(plan, [("c1", first_word.start - 0.1, first_word.end)], "x")
+    assert [line.text for line in shown_captions(Arrangement(done))] == ["first line", "second line"]

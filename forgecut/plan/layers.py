@@ -82,8 +82,9 @@ def _divide(caption: Caption, owner_of) -> list[Caption]:
     for number, (owner, words) in enumerate(groups):
         start = caption.start if number == 0 else words[0].start
         end = caption.end if number == len(groups) - 1 else groups[number + 1][1][0].start
-        parts.append(caption_with(caption, words, start, max(end, words[-1].end), clip_id=owner, id=caption.id if number == 0 else new_id(),
-                                  joined=caption.settings.joined if number == 0 else True))  # fmt: skip
+        part = caption_with(caption, words, start, max(end, words[-1].end), clip_id=owner, id=caption.id if number == 0 else new_id(),
+                            joined=caption.settings.joined if number == 0 else True)  # fmt: skip
+        parts.append(part if number == 0 else part.model_copy(update={"settings": part.settings.model_copy(update={"after": parts[-1].id})}))
     return parts
 
 

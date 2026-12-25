@@ -190,6 +190,7 @@ class CaptionSettings(Model):
     x: Fraction = Field(default=0.5, description="The middle of the text")
     y: Fraction = 0.85
     joined: bool = Field(default=False, description="Shown as one line with the caption before it, when nothing plays between them")
+    after: str = Field(default="", description="The id of the caption with the words before these, when a cut divided the line")
 
 
 class Caption(Layer):

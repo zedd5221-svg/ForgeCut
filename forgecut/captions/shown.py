@@ -58,9 +58,11 @@ def shown_captions(arrangement: Arrangement, all_tracks: bool = False) -> list[S
     if arrangement.plan.tracks.subtitles.hidden and not all_tracks:
         return []
     owned: dict[str | None, list[Caption]] = defaultdict(list)
+    by_id: dict[str, Caption] = {}
     for layer in arrangement.plan.layers:
         if layer.type == "caption" and layer.enabled:
             owned[layer.clip_id].append(layer)
+            by_id[layer.id] = layer
     lines: list[Shown] = []
     last: tuple[Placed, Caption] | None = None
     for clip in arrangement.clips:
@@ -68,7 +70,7 @@ def shown_captions(arrangement: Arrangement, all_tracks: bool = False) -> list[S
             part = in_clip(clip, caption)
             if part is None:
                 continue
-            if caption.settings.joined and lines and _goes_on(last, (clip, caption), lines[-1], part):
+            if caption.settings.joined and lines and _goes_on(last, (clip, caption), lines[-1], part) and not _lost_its_start(caption, by_id, arrangement):
                 lines[-1] = replace(lines[-1], end=part.end, words=lines[-1].words + part.words)
             else:
                 lines.append(part)
@@ -79,6 +81,18 @@ def shown_captions(arrangement: Arrangement, all_tracks: bool = False) -> list[S
     lines = [line for line in lines if line.end > line.start]
     lines.sort(key=lambda line: line.start)
     return [replace(a, end=min(a.end, b.start)) if b.start > a.start else a for a, b in zip(lines, lines[1:])] + lines[-1:]
+
+
+def _lost_its_start(caption: Caption, by_id: dict[str, Caption], arrangement: Arrangement) -> bool:
+    """The first words of this line were cut out. What is left is still its own line."""
+    for _ in range(50):
+        before = by_id.get(caption.settings.after)
+        if before is None or arrangement.clip(before.clip_id):
+            return False
+        if not before.settings.joined:
+            return True
+        caption = before
+    return False
 
 
 def _goes_on(last: tuple[Placed, Caption], now: tuple[Placed, Caption], before: Shown, after: Shown) -> bool:

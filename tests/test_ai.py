@@ -1,0 +1,374 @@
+"""The AI without a window: the services, the form of an answer, and turning answers into edits. No internet."""
+
+import json
+import logging
+
+import pytest
+
+from forgecut.ai import keys
+from forgecut.ai.apply import Rules, apply_edit
+from forgecut.ai.choice import Choice, load_choice, save_choice
+from forgecut.ai.prompt import SYSTEM
+from forgecut.ai.provider import AIError, AIModel, Message
+from forgecut.ai.providers import all_providers
+from forgecut.ai.providers.custom import tidy_url
+from forgecut.ai.schema import AIEdit, WrongAnswer, answer_schema, read_answer
+from forgecut.ai.session import Question, ask
+from forgecut.ai.usage import LIMIT, Usage
+from forgecut.ai.view import make_view, summary
+from forgecut.captions.layout import fits
+from forgecut.captions.look import look_for
+from forgecut.captions.shown import shown_captions
+from forgecut.captions.transcript import spoken_words
+from forgecut.core.log import _Safe
+from forgecut.core.settings import Settings
+from forgecut.plan.changes import changes
+from forgecut.plan.edits import lock, remove_parts, set_clips
+from forgecut.plan.schema import Agent, Caption, CaptionSettings, Clip, Cut, EditPlan, Kept, MadeBy, Track, Tracks, Word
+from forgecut.plan.timing import Arrangement
+
+from .fake_ai import KEY
+from .test_check import heard, item
+from .test_check import said as spoken
+
+pytestmark = pytest.mark.usefixtures("app")
+
+SAYING = "Hello there. This is boring stuff. Um the best part. Thank you all."  # 13 words, one every second
+
+
+def words(_media_id=None):
+    return spoken(SAYING)
+
+
+def base(**more):
+    """All of the talk with a subtitle for every sentence, and one part that was removed."""
+    said, layers, first = words(), [], 0
+    for n, word in enumerate(said):
+        if word.text.endswith("."):
+            part = said[first : n + 1]
+            layers.append(Caption(id=f"t{len(layers) + 1}", clip_id="a", start=part[0].start, end=part[-1].end, made_by=MadeBy.AUTO,
+                                  settings=CaptionSettings(words=tuple(Word(text=w.text.strip(), start=w.start, end=w.end) for w in part), **look_for("simple", False))))  # fmt: skip
+            first = n + 1
+    return EditPlan(video=(Clip(id="a", media_id="m", start=0, end=15, made_by=MadeBy.AUTO),), layers=tuple(layers), **more)
+
+
+MEDIA = {"m": item(duration=15)}
+
+
+def view(plan, chosen=()):
+    return make_view(plan, MEDIA, words, {"m": heard()}, chosen)
+
+
+def apply(plan, *edits, chosen=(), **rules):
+    answer = AIEdit.model_validate({"say": "ok", "edits": list(edits)})
+    return apply_edit(view(plan, chosen), answer, Rules(MEDIA, {"m": heard()}, fits, **rules))
+
+
+def text(plan):
+    return " ".join(w.text for w in spoken_words(plan, words) if w.on)
+
+
+def subtitles(plan):
+    return [line.text for line in shown_captions(Arrangement(plan))]
+
+
+def cut(first, last=None, words="", **more):
+    return {"op": "cut", "first": first, "last": last or first, "words": words, "kind": "boring", "reason": "Slow"} | more
+
+
+# What the AI sees
+
+
+def test_the_view_has_numbered_lines_and_no_private_things():
+    seen = view(base())
+    assert [seen.said(line) for line in seen.lines] == ["Hello there.", "This is boring stuff.", "Um the best part.", "Thank you all."]
+    assert "2 (2.0-5.6) This is boring stuff." in seen.text and "1: 0.0-15.0, file 1" in seen.text and "SUBTITLES: on. Style simple" in seen.text
+    assert "talk" not in seen.text and "videos" not in seen.text  # not the name of the file or its folder
+    assert summary(seen, 3) == "4 lines of speech, 1 clips with their times, 3 small pictures"
+    less = view(apply(base(), cut(2)).plan)
+    assert "2 (x) This is boring stuff." in less.text and len(less.clips) == 2
+
+
+def test_the_selection_is_marked():
+    seen = view(base(), {"t3"})
+    assert seen.chosen_lines == {3} and seen.limited and "3 (6.0-9.6) [selected] Um the best part." in seen.text
+
+
+def test_the_schema_is_plain_enough_for_every_service():
+    whole = json.dumps(answer_schema())
+    assert not any(f'"{word}"' in whole for word in ("$ref", "$defs", "oneOf", "const", "default", "title", "discriminator", "minimum"))
+
+    def check(part):
+        if isinstance(part, dict):
+            if part.get("type") == "object":
+                assert part["additionalProperties"] is False and part["required"] == list(part["properties"])
+            for value in part.values():
+                check(value)
+        elif isinstance(part, list):
+            for value in part:
+                check(value)
+
+    check(answer_schema())
+
+
+# Its answers
+
+
+def test_answers_are_read_strictly():
+    good = read_answer('Sure!\n```json\n{"say": "Done", "edits": [{"op": "subtitles", "show": "on"}]}\n```')
+    assert good.say == "Done" and good.edits[0].show == "on"
+    for bad, why in (
+        ("I can't do that", "no JSON"), ('{"say": "x", "edits": [', "no JSON"), ('{"say": "x" "edits": []}', "not valid JSON"),
+        ('{"say": "x", "edits": [{"op": "run", "code": "import os"}]}', "op"), ('{"say": "x", "edits": [{"op": "cut", "first": 1}]}', "last"),
+        ('{"say": "x", "edits": [], "shell": "del"}', "shell"),
+    ):  # fmt: skip
+        with pytest.raises(WrongAnswer, match=why):
+            read_answer(bad)
+
+
+def test_cut_lines_and_words():
+    done = apply(base(), cut(2, reason="Not needed"), cut(3, words="um"))
+    assert not done.errors and text(done.plan) == "Hello there. the best part. Thank you all."
+    new = [e for e in done.plan.video if e.type == "cut"]
+    assert all(c.made_by == MadeBy.AI and c.agent == Agent.CUTTER and not c.locked and c.settings.kind == "boring" for c in new) and new[0].reason == "Not needed"
+    assert subtitles(done.plan)[0] == "Hello there." and "boring" not in " ".join(subtitles(done.plan))
+
+
+def test_mistakes_of_the_ai_are_told():
+    done = apply(base(), cut(9), cut(1, words="good bye"), cut(3, 1), {"op": "clip", "clips": [4], "setting": "speed", "value": 2}, {"op": "clip", "clips": [], "setting": "speed", "value": 90},
+                 {"op": "look", "lines": [], "setting": "color", "value": "red"}, {"op": "bring_back", "first": 1, "last": 1, "words": ""}, cut(4))  # fmt: skip
+    assert len(done.errors) == 7 and "no line 9" in done.errors[0] and 'It says: "Hello there."' in done.errors[1]
+    assert text(done.plan) == "Hello there. This is boring stuff. Um the best part."  # the good one is done
+    everything = apply(base(), cut(1, 4))
+    assert "whole video" in everything.errors[0] and everything.plan == base()
+
+
+def test_bring_lines_back():
+    plan = apply(base(), cut(2, 3)).plan
+    done = apply(plan, {"op": "bring_back", "first": 3, "last": 3, "words": ""})
+    assert not done.errors and text(done.plan) == "Hello there. Um the best part. Thank you all."
+
+
+def test_move_the_best_line_to_the_start():
+    done = apply(base(), {"op": "move", "first": 3, "last": 3, "before": 1, "reason": "Strong start"}, cut(3, words="um"))
+    assert not done.errors and text(done.plan) == "the best part. Hello there. This is boring stuff. Thank you all."
+    assert Arrangement(done.plan).clips[0].edit.reason == "Strong start"
+    assert " ".join(subtitles(done.plan)).startswith("the best part. Hello there.")
+    end = apply(base(), {"op": "move", "first": 1, "last": 2, "before": 0, "reason": ""})
+    assert text(end.plan) == "Um the best part. Thank you all. Hello there. This is boring stuff."
+    assert apply(base(), {"op": "move", "first": 1, "last": 3, "before": 2, "reason": ""}).errors
+
+
+def test_settings_of_clips():
+    plan = apply(base(), cut(2)).plan
+    done = apply(plan, {"op": "clip", "clips": [2], "setting": "speed", "value": 1.25}, {"op": "clip", "clips": [], "setting": "volume", "value": 0.5})
+    clips = Arrangement(done.plan).clips
+    assert [c.settings.speed for c in clips] == [1, 1.25] and [c.settings.volume for c in clips] == [0.5, 0.5] and clips[0].edit.made_by == MadeBy.AI
+
+
+def test_subtitles_text_and_look():
+    done = apply(base(), {"op": "fix_text", "line": 2, "old": "boring stuff", "new": "Boracay stuff"}, {"op": "look", "lines": [], "setting": "size", "value": "0.07"},
+                 {"op": "look", "lines": [4], "setting": "highlight", "value": "#ff0000"})  # fmt: skip
+    assert not done.errors and "This is Boracay stuff" in " ".join(subtitles(done.plan)) and {l.settings.size for l in done.plan.layers} == {0.07}
+    fixed = next(l for l in done.plan.layers if "Boracay" in " ".join(w.text for w in l.settings.words))
+    assert fixed.made_by == MadeBy.AI and not fixed.locked and done.plan.layers[-1].settings.highlight == "#FF0000"
+    everywhere = apply(base(), {"op": "fix_text", "line": 0, "old": "Um", "new": "And"})
+    assert "And the best part." in " ".join(subtitles(everywhere.plan))
+    assert "do not have the words" in apply(base(), {"op": "fix_text", "line": 1, "old": "stuff", "new": "x"}).errors[0]
+    off = apply(base(), {"op": "subtitles", "show": "off"})
+    assert not off.plan.layers
+    on = apply(off.plan, {"op": "subtitles", "show": "on"}, {"op": "look", "lines": [], "setting": "style", "value": "bold_reel"})
+    assert subtitles(on.plan) and all(l.made_by == MadeBy.AI and l.settings.style == "bold_reel" for l in on.plan.layers)
+
+
+def test_locked_things_are_left_alone():
+    locked = lock(base(), ["t2"], True)
+    done = apply(locked, cut(2), cut(3, words="um"), {"op": "look", "lines": [], "setting": "y", "value": "0.2"})
+    assert "boring" in text(done.plan) and "Um" not in text(done.plan) and "left alone" in done.skipped[0]
+    assert [l.settings.y for l in done.plan.layers if l.id == "t2"] == [0.89]
+    assert "boring" not in text(apply(locked, cut(2), allow_locked=True).plan)
+    clip = lock(base(), ["a"], True)
+    assert apply(clip, cut(2)).plan == clip and apply(clip, {"op": "clip", "clips": [1], "setting": "speed", "value": 2}).plan == clip
+    by_hand = set_clips(base(), ["a"], {"speed": 1.1})
+    assert Arrangement(apply(by_hand, {"op": "clip", "clips": [], "setting": "speed", "value": 2}).plan).clips[0].settings.speed == 1.1
+    back = base(kept=(Kept(media_id="m", start=2, end=5.6),))
+    assert "boring" in text(apply(back, cut(2)).plan)  # the user brought this back before
+    mine = remove_parts(base(), [("a", 2, 5.9)], "Mine")
+    assert "boring" not in text(apply(mine, {"op": "bring_back", "first": 2, "last": 2, "words": ""}).plan)
+    track = base(tracks=Tracks(video=Track(locked=True)))
+    done = apply(track, cut(2), allow_locked=True)
+    assert done.plan == track and "Video track is locked" in done.skipped[0]
+
+
+def test_only_the_selection_changes():
+    done = apply(base(), cut(2, 3), {"op": "look", "lines": [], "setting": "y", "value": "0.3"}, {"op": "subtitles", "show": "off"}, chosen={"t2"})
+    assert text(done.plan) == "Hello there. Um the best part. Thank you all." and any("outside of what you selected" in s for s in done.skipped)
+    assert {l.settings.y for l in done.plan.layers if l.id != "t2"} == {0.89}
+    done = apply(base(), {"op": "look", "lines": [], "setting": "y", "value": "0.3"}, chosen={"t2"})
+    assert [l.settings.y for l in done.plan.layers] == [0.89, 0.3, 0.89, 0.89]
+
+
+def test_changes_are_told_in_words():
+    before = base()
+    after = apply(before, cut(2, reason="Not needed"), {"op": "move", "first": 4, "last": 4, "before": 1, "reason": ""}, {"op": "clip", "clips": [1], "setting": "speed", "value": 1.5},
+                  {"op": "fix_text", "line": 3, "old": "best", "new": "greatest"}).plan  # fmt: skip
+    told = [c.text for c in changes(before, after, {})]
+    assert any(t.startswith("Slow part, ") and t.endswith(": Not needed") for t in told) and sum(t.startswith("Moved from") for t in told) == 1
+    assert "“Um the best part.” is now “Um the greatest part.”" in told and any("Speed 1.5x" in t for t in told)
+    ids = {e.id for e in (*after.video, *after.layers)}
+    assert all(set(c.ids) <= ids and c.ids for c in changes(before, after, {})) and changes(after, after, {}) == []
+    assert [c.text for c in changes(before, before.changed(layers=()), {})] == ["Deleted the subtitles"]
+
+
+# The services
+
+
+SERVICES = ("claude", "openai", "gemini", "openrouter", "custom")
+
+
+def service(ai, name, key=KEY):
+    kind = type("Test", (all_providers()[name],), {})
+    kind.base_url = f"{ai.url}/{name}" + ("" if name == "claude" else "/v1")
+    return kind(key, kind.base_url)
+
+
+def test_every_service_is_found_by_itself():
+    assert tuple(all_providers()) == SERVICES
+
+
+@pytest.mark.parametrize("name", SERVICES)
+def test_a_question_and_its_answer(ai, name):
+    provider = service(ai, name)
+    models = provider.models()
+    assert models and not any("embedding" in m.id for m in models if name != "custom" and name != "openrouter")
+    ai.answers = ['{"say": "Héllo ✓", "edits": []}']
+    sizes = []
+    reply = provider.ask(models[0], "Be good", [Message("user", "Hi", (b"\xff\xd8jpeg",)), Message("assistant", "{}"), Message("user", "Again")], answer_schema(), sizes.append)
+    assert read_answer(reply.text).say == "Héllo ✓" and (reply.tokens_in, reply.tokens_out) == (900, 100) and sizes[-1] == len(reply.text)
+    sent = json.dumps(ai.asked[-1])
+    assert "Be good" in sent and "/9hqcGVn" in sent and '"bring_back"' in sent and KEY not in sent
+    assert not any(word in str(ai.seen_headers).lower() for word in ("sarco", "mldummy", "@"))  # nothing about the user
+
+
+@pytest.mark.parametrize("name", SERVICES)
+def test_a_service_without_a_promised_form_gets_it_in_words(ai, name):
+    ai.strict, ai.answers = False, ['{"say": "ok", "edits": []}']
+    reply = service(ai, name).ask(AIModel("model-a"), "Be good", [Message("user", "Hi")], answer_schema())
+    assert read_answer(reply.text).say == "ok" and len(ai.asked) == 2 and "JSON schema" in json.dumps(ai.asked[1])
+
+
+@pytest.mark.parametrize("name", SERVICES)
+def test_problems_are_told_in_plain_words(ai, name):
+    provider = service(ai, name)
+    for status, body, kind, words_ in (
+        (401, {"error": {"message": "bad key"}}, "key", "does not accept this API key"),
+        (429, {"error": {"message": "You exceeded your quota", "code": "credit_balance_exhausted", "type": "insufficient_quota"}}, "credits", "no credits left"),
+        (402, {"error": {"message": "Insufficient credits", "code": 402}}, "credits", "no credits left"),
+        (400, {"error": {"message": "Your credit balance is too low", "type": "invalid_request_error"}}, "credits", "no credits left"),
+        (429, {"error": {"message": "Rate limit reached"}}, "rate", "Too many requests"),
+        (404, {"error": {"message": "model not found"}}, "model", "does not have this model"),
+        (400, {"error": {"message": "Something odd"}}, "other", "Something odd"),
+    ):  # fmt: skip
+        ai.answers = [(status, body)]
+        with pytest.raises(AIError, match=words_) as e:
+            provider.ask(AIModel("model-a"), "s", [Message("user", "Hi")], answer_schema())
+        assert e.value.kind == kind
+    with pytest.raises(AIError) as e:
+        service(ai, name, "wrong-key-1").models()
+    assert e.value.kind == "key"
+    ai.close()
+    with pytest.raises(AIError) as e:
+        provider.ask(AIModel("model-a"), "s", [Message("user", "Hi")], answer_schema())
+    assert e.value.kind == "internet"
+
+
+def test_errors_inside_an_answer(ai):
+    ai.answers = [(200, b'data: {"error": {"code": 502, "message": "Provider down"}}\n\n')]
+    with pytest.raises(AIError) as e:
+        service(ai, "openrouter").ask(AIModel("model-a"), "s", [Message("user", "Hi")], answer_schema())
+    assert e.value.kind == "busy"
+    for finish, kind in (("length", "cut"), ("content_filter", "refused")):
+        ai.answers = [(200, f'data: {{"choices": [{{"delta": {{"content": "x"}}, "finish_reason": "{finish}"}}]}}\n\n'.encode())]
+        with pytest.raises(AIError) as e:
+            service(ai, "openai").ask(AIModel("model-a"), "s", [Message("user", "Hi")], answer_schema())
+        assert e.value.kind == kind
+
+
+def test_the_address_of_an_own_service():
+    assert tidy_url("localhost:11434") == "http://localhost:11434/v1" and tidy_url("http://192.168.1.5:1234/v1/") == "http://192.168.1.5:1234/v1"
+    assert tidy_url("https://api.example.com/openai/v1/chat/completions") == "https://api.example.com/openai/v1"
+    for bad in ("file:///C:/x", "ftp://x.com", "https://", "https://me:pw@example.com"):
+        with pytest.raises(AIError):
+            tidy_url(bad)
+    with pytest.raises(AIError, match="http"):  # the key would travel unprotected
+        all_providers()["custom"]("a-secret-key", "http://api.example.com/v1")
+
+
+# Keys, limits and retries
+
+
+def test_keys_stay_in_the_password_store_and_out_of_the_log(tmp_path):
+    settings = Settings(tmp_path / "s.db")
+    save_choice(settings, "claude", AIModel("claude-test-1", "Claude Test 1", True))
+    assert load_choice(settings) is None  # no key yet
+    keys.save_key("claude", f" {KEY} ")
+    choice = load_choice(settings)
+    assert choice.model.id == "claude-test-1" and choice.open().key == KEY
+    assert KEY.encode() not in (tmp_path / "s.db").read_bytes()
+    record = logging.LogRecord("x", 40, "f", 1, f"sent {KEY} and sk-ant-abcdefghijklmnop", (), None)
+    assert _Safe("%(message)s").format(record) == "sent [key] and [key]"
+    keys.save_key("claude", "")
+    assert keys.load_key("claude") == "" and load_choice(settings) is None
+
+
+def question(plan=None):
+    return Question(view(plan or base()), Rules(MEDIA, {"m": heard()}, fits), "Make it shorter")
+
+
+def chosen(ai, name="openai"):
+    provider = service(ai, name)
+    choice = Choice(type(provider), AIModel("model-a"), provider.url)
+    keys.save_key(name, KEY)
+    return choice
+
+
+def test_wrong_answers_go_back_twice_at_most(ai, tmp_path):
+    usage = Usage(Settings(tmp_path / "s.db"))
+    ai.answers = ["no json here", {"say": "x", "edits": [cut(77)]}, {"say": "Shorter now", "edits": [cut(2)]}]
+    done = ask(chosen(ai), question(), usage)
+    assert done.answer.say == "Shorter now" and "boring" not in text(done.applied.plan) and len(ai.asked) == 3
+    assert "no JSON" in ai.asked[1]["messages"][-1]["content"] and "no line 77" in ai.asked[2]["messages"][-1]["content"]
+    assert done.tokens == usage.used == 3000
+    ai.answers = ["still nothing"]
+    with pytest.raises(AIError) as e:
+        ask(chosen(ai), question(), usage)
+    assert e.value.kind == "answer" and len(ai.asked) == 6
+    ai.answers = [{"say": "Done", "edits": [cut(2), cut(77)]}]  # the good edits are used, and the user hears about the other one
+    done = ask(chosen(ai), question(), usage)
+    assert "boring" not in text(done.applied.plan) and done.applied.skipped == ("One edit of the AI could not be done.",)
+
+
+def test_the_monthly_limit(ai, tmp_path):
+    usage = Usage(Settings(tmp_path / "s.db"))
+    assert usage.limit == LIMIT and usage.warning == ""
+    usage.set_limit(10_000)
+    usage.add(7000, 1500)
+    assert "85%" in usage.warning
+    guess = usage.estimate("openai", SYSTEM, [question().message()])
+    assert 1000 < guess < 4000
+    ai.answers = [{"say": "x", "edits": []}]
+    with pytest.raises(AIError, match="only 1,500 are left") as e:
+        ask(chosen(ai), question(), usage)
+    assert e.value.kind == "limit" and not ai.asked  # nothing was sent
+    usage.add(1500, 0)
+    assert "reached your AI limit" in usage.warning
+    usage.set_limit(0)
+    assert usage.warning == "" and ask(chosen(ai), question(), usage).answer.say == "x"
+
+
+def test_the_guess_gets_better(tmp_path):
+    usage, message = Usage(Settings(tmp_path / "s.db")), [question().message()]
+    first = usage.estimate("claude", SYSTEM, message)
+    for _ in range(6):
+        usage.learn("claude", SYSTEM, message, round(first * 1.3))
+    assert usage.estimate("claude", SYSTEM, message) == pytest.approx(first * 1.3, rel=0.02) and usage.estimate("gemini", SYSTEM, message) == first

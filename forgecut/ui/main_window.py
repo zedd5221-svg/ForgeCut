@@ -17,6 +17,7 @@ from ..core.settings import Settings
 from ..downloader.queue import Download
 from ..media.importer import Importer, media_in
 from ..media.probe import AUDIO_TYPES, MEDIA_TYPES, VIDEO_TYPES
+from ..plan.changes import changes
 from ..plan.edits import Gap, drop_media, used_by_clips
 from ..plan.schema import Clip, EditPlan, MadeBy
 from ..plan.timing import Arrangement, format_of
@@ -27,6 +28,8 @@ from ..project.editor import Editor
 from ..project.model import MediaItem, Project
 from ..project.store import ProjectError, open_project, save_project
 from ..render.copies import Copies
+from .ai_settings import AISettings
+from .assistant import Assistant
 from .auto_edit import AutoEdit, Target
 from .commands import Commands
 from .dictionary import DictionaryWindow
@@ -86,7 +89,13 @@ class MainWindow(QMainWindow):
         self.commands.said.connect(self._say)
         self.commands.go_to.connect(self._go_to)
         self._word_cache: dict[str, tuple] = {}
-        self.side = SidePanel(self.commands, self._words_of, self._check_facts)
+        self.assistant = Assistant(settings, self.editor, self._media, self._words_of, self.analyzer.result, self)
+        self.side = SidePanel(self.commands, self._words_of, self._check_facts, self.assistant)
+        self.side.chat.settings_wanted.connect(self.open_ai_settings)
+        self.side.chat.analyze_wanted.connect(self._analyze_edit)
+        self.side.chat.answered.connect(self._ai_edited)
+        self.side.chat.undo_wanted.connect(self._undo_ai)
+        self._glowing: EditPlan | None = None  # the plan whose changes glow
         self.timeline = Timeline(self.commands, self._media, self._snap_points)
         self.timeline.add_clicked.connect(lambda: self._add_to_timeline(self.preview.item))
         canvas = self.timeline.canvas
@@ -132,7 +141,8 @@ class MainWindow(QMainWindow):
         self.downloads.queue.changed.connect(self._show_downloads)
         self.downloads.queue.failed.connect(self._download_failed)
 
-        self.auto = AutoEdit(settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, self)
+        self.auto = AutoEdit(settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, self.assistant, self)
+        self.auto.settings_clicked.connect(self.open_ai_settings)
         self.auto.finished_edit.connect(self._auto_edited)
         self.auto.review_clicked.connect(self.review_edits)
         self.auto.export_clicked.connect(self.export)
@@ -219,6 +229,8 @@ class MainWindow(QMainWindow):
         self._action(tools, "&Check for problems", "Ctrl+K", self.check_edit)
         self._action(tools, "&Analyze", "Ctrl+T", self.analyze_selected)
         self._action(tools, "&Names and words…", None, self.open_dictionary)
+        self._action(tools, "Ask the A&I", "Ctrl+J", self.open_chat)
+        self._action(tools, "AI &settings…", None, self.open_ai_settings)
         self._action(tools, "&PC check…", None, self.open_pc_check)
 
         help_menu = self._menus.addMenu("&Help")
@@ -588,6 +600,8 @@ class MainWindow(QMainWindow):
             action.setText(f"{name} {what}".strip())
             action.setEnabled(bool(what))
         self._export_button.setEnabled(bool(self.project.plan.video))
+        if self._glowing is not None and self._glowing != self.project.plan:
+            self._glow((), None)
         self.timeline.show_plan(self.project.plan)
         self.side.subtitles.show_plan(self.project.plan, format_of(self.project.plan, media.get))
         self.side.inspector.refresh()
@@ -704,6 +718,41 @@ class MainWindow(QMainWindow):
         if self.editor.undo_label == "Auto Edit":
             self.editor.undo()
         self._start_auto(self.auto.edited)
+
+    # The AI
+
+    def open_ai_settings(self) -> None:
+        AISettings(self.assistant, self.auto if self.auto.isVisible() else self).open()
+
+    def open_chat(self) -> None:
+        self.side.tabs.setCurrentWidget(self.side.chat)
+        self.side.chat.input.setFocus()
+
+    def _names(self) -> dict[str, str]:
+        return {item.id: item.path.stem for item in self.project.media}
+
+    def _glow(self, ids, plan: EditPlan | None) -> None:
+        self._glowing = plan
+        self.timeline.canvas.mark(ids)
+
+    def _ai_edited(self, before: EditPlan, after: EditPlan) -> None:
+        """The answer of the AI, as one step that can be undone."""
+        chat = self.side.chat
+        if self.project.plan != before:
+            chat.show_changes([], None, ("You changed the edit while the AI was thinking, so nothing was done. Ask it again.",))
+            return
+        self.editor.keep_version("Before AI edit", auto=True)
+        self.editor.apply(after, "AI edit")
+        done = changes(before, after, self._names())
+        self._glow({i for change in done for i in change.ids}, after)
+        self.preview.show_mode(True)
+        if done:
+            self._go_to(done[0].at)
+        chat.show_changes(done, after)
+
+    def _undo_ai(self, result: EditPlan) -> None:
+        if self.project.plan == result:
+            self.editor.undo()
 
     # Looking at the edit: review, problems, versions, before and after
 

@@ -60,8 +60,9 @@ def label(text: str = "", name: str = "", wrap: bool = False) -> QLabel:
 class OneLine(QLabel):
     """Text that ends in "…" when there is no room, with the full text as a tooltip."""
 
-    def __init__(self, name: str = ""):
+    def __init__(self, name: str = "", cut: Qt.TextElideMode = Qt.TextElideMode.ElideMiddle):
         super().__init__()
+        self._cut = cut
         self.setObjectName(name)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -72,7 +73,7 @@ class OneLine(QLabel):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideMiddle, self.width())
+        text = self.fontMetrics().elidedText(self.text(), self._cut, self.width())
         painter.setPen(self.palette().color(self.foregroundRole()))
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter, text)
 

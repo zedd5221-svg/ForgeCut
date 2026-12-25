@@ -208,16 +208,16 @@ def lock(plan: EditPlan, ids: Iterable[str], locked: bool) -> EditPlan:
     return plan.changed(video=tuple(map(changed, plan.video)), layers=tuple(map(changed, plan.layers)))
 
 
-def set_clips(plan: EditPlan, ids: Iterable[str], changes: dict) -> EditPlan:
-    """Speed, volume, crop, place, size and turn of these clips."""
-    ids = set(ids)
+def set_clips(plan: EditPlan, ids: Iterable[str], changes: dict, **maker) -> EditPlan:
+    """Speed, volume, crop, place, size and turn of these clips. `maker` as in `remove_parts`."""
+    ids, maker = set(ids), {"made_by": MadeBy.MANUAL, "agent": None} | maker
     video = []
     for edit in plan.video:
         if edit.id in ids and plays(edit):
             clip = _clip_from(edit)
             settings = ClipSettings.model_validate(clip.settings.model_dump() | changes)
             if settings != clip.settings:
-                edit = clip.model_copy(update={"settings": settings, "made_by": MadeBy.MANUAL, "agent": None})
+                edit = clip.model_copy(update={"settings": settings, **maker})
         video.append(edit)
     return _use(plan, video)
 
