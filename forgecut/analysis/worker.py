@@ -1,0 +1,117 @@
+"""The analysis as its own program: python -m forgecut.analysis.worker <job>
+
+A separate program can be stopped at any moment, gives all its memory back, and can't
+take the window down with it if a graphics driver crashes. It prints one line of JSON
+for each step, and saves every part as soon as it is done.
+"""
+
+import json
+import logging
+import os
+import sys
+import time
+
+from pydantic import BaseModel
+
+from ..core.ffmpeg import FFmpegError
+from ..project.model import MediaItem
+from . import result
+from .models import AnalysisError, download, find_model
+from .result import Analysis
+
+log = logging.getLogger(__name__)
+
+
+class Job(BaseModel):
+    item: MediaItem
+    model: str
+    language: str
+    card: bool  # whether the graphics card may be used
+
+
+class Reporter:
+    """Sends the progress, but not more often than anyone can see."""
+
+    def __init__(self, out):
+        self._out, self._stage, self._last = out, "", 0.0
+
+    def stage(self, name: str):
+        self._stage, self._last = name, 0.0
+        return self.progress
+
+    def progress(self, done: float) -> None:
+        now = time.monotonic()
+        if now - self._last >= 0.15:
+            self._last = now
+            self.send(stage=self._stage, done=round(done, 4))
+
+    def send(self, **what) -> None:
+        print(json.dumps(what), file=self._out, flush=True)
+
+
+def needed(job: Job, found: Analysis) -> list[str]:
+    """Only what isn't known yet. Another model or language means listening again."""
+    item, parts = job.item, []
+    text = found.transcript
+    listen = item.has_audio and (text is None or (text.model, text.asked) != (job.model, job.language))
+    if listen or (item.has_audio and found.sound is None):
+        parts.append("sound")  # listening needs the samples too
+    if item.kind == "video" and found.cuts is None:
+        parts.append("scenes")
+    if listen:
+        parts += ["speech"] if find_model(job.model).ready else ["model", "speech"]
+    return parts
+
+
+def analyze(job: Job, report: Reporter) -> None:
+    key = result.file_key(job.item.path)
+    found, samples = result.load(key), None
+
+    def keep(**part) -> None:
+        nonlocal found
+        found = found.model_copy(update=part)
+        result.save(key, found)
+
+    model, parts = find_model(job.model), needed(job, found)
+    report.send(steps=parts)
+    for part in parts:
+        progress = report.stage(part)
+        progress(0)
+        if part == "sound":
+            from .sound import read_sound
+
+            samples, sound = read_sound(job.item.path, job.item.duration, progress)
+            keep(sound=sound)
+        elif part == "scenes":
+            from .scenes import find_cuts
+
+            keep(cuts=find_cuts(job.item, progress))
+        elif part == "model":
+            download(model, progress)
+        elif part == "speech":
+            from .speech import write_down
+
+            keep(transcript=write_down(samples, model, job.language, job.card, progress))
+
+
+def main() -> int:
+    out = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)  # whatever the libraries print must not mix with our lines
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
+    report = Reporter(out)
+    try:
+        analyze(Job.model_validate_json(sys.argv[1]), report)
+        return 0
+    except AnalysisError as e:
+        report.send(error=str(e))
+    except FFmpegError as e:
+        log.error("FFmpeg: %s", e)
+        report.send(error="This file could not be read to the end. It may be damaged.")
+    except OSError as e:
+        log.exception("Analysis stopped")
+        report.send(error="The file could not be read, or the drive is full." if e.errno else "Something went wrong. The log has details.")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

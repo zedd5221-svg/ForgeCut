@@ -47,6 +47,7 @@ def main() -> int:
 
     window = MainWindow(Settings(settings_file()))
     window.show()
+    window.first_run_check()
     if len(sys.argv) > 1:
         window.open_path(Path(sys.argv[1]))
     return app.exec()

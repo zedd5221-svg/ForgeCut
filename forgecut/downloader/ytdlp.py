@@ -8,12 +8,12 @@ only public videos work.
 import importlib
 import json
 import re
-import sys
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from ..core.ffmpeg import find_tool
+from ..core.process import python_exe
 
 BEST, AUDIO = "best", "audio"
 
@@ -44,8 +44,7 @@ class VideoInfo:
 
 def _yt_dlp(*args: str) -> list[str]:
     # "-I" keeps Python from loading files that happen to be in the download folder.
-    python = str(Path(sys.executable).with_name("python.exe"))
-    return [python, "-I", "-X", "utf8", "-u", "-m", "yt_dlp", "--ignore-config", "--no-cache-dir", "--no-playlist",
+    return [python_exe(), "-I", "-X", "utf8", "-u", "-m", "yt_dlp", "--ignore-config", "--no-cache-dir", "--no-playlist",
             "--no-colors", "--socket-timeout", "20", *args]
 
 
@@ -75,8 +74,7 @@ def download_command(url: str, quality: str) -> list[str]:
 
 
 def update_command() -> list[str]:
-    python = str(Path(sys.executable).with_name("python.exe"))
-    return [python, "-I", "-m", "pip", "install", "--quiet", "--upgrade", "--no-cache-dir", "--disable-pip-version-check", "yt-dlp[default,deno]"]
+    return [python_exe(), "-I", "-m", "pip", "install", "--quiet", "--upgrade", "--no-cache-dir", "--disable-pip-version-check", "yt-dlp[default,deno]"]
 
 
 def installed_version() -> str:

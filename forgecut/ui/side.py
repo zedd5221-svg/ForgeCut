@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFormLayout, QScrollArea, QStackedWidget, QTabWidget, QWidget
 
 from ..project.model import MediaItem
+from .analysis import AnalysisPanel
 from .widgets import Empty, Panel, clock, file_size, label
 
 
@@ -51,11 +52,13 @@ class SidePanel(Panel):
     def __init__(self):
         super().__init__()
         self.inspector = Inspector()
+        self.analysis = AnalysisPanel()
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.tabBar().setDrawBase(False)
         self.tabs.tabBar().setExpanding(False)
         self.tabs.addTab(self.inspector, "Inspector")
+        self.tabs.addTab(self.analysis, "Analysis")
         self.tabs.addTab(Empty("list", "No edits yet", "Every cut, subtitle and effect will be listed here. Coming in Phase 6."), "Edit List")
         self.tabs.addTab(Empty("chat", "AI Chat", "Ask for changes in your own words. Coming in Phase 7."), "AI Chat")
         self.body.setContentsMargins(8, 4, 8, 8)

@@ -21,12 +21,15 @@ class Row:
     item: MediaItem | None = None  # None while the file is still being read
     thumb: QPixmap | None = None
     missing: bool = False
+    note: str = ""  # what is happening to it now, shown instead of the details
 
     def details(self) -> str:
         if self.missing:
             return "File not found"
         if self.item is None:
             return "Reading file…"
+        if self.note:
+            return self.note
         parts = [clock(self.item.duration)]
         if self.item.kind == "video":
             parts.append(f"{self.item.width}×{self.item.height}")
@@ -141,6 +144,7 @@ class Library(Panel):
     selected = Signal(object)  # MediaItem, or None when nothing is selected
     locate_clicked = Signal(object)  # MediaItem
     show_clicked = Signal(object)  # MediaItem
+    analyze_clicked = Signal(object)  # MediaItem
     remove_clicked = Signal(object)  # MediaItem
 
     def __init__(self):
@@ -234,7 +238,10 @@ class Library(Panel):
         if not row or not row.item:
             return
         menu = QMenu(self)
-        choices = {menu.addAction("Locate file…"): self.locate_clicked} if row.missing else {menu.addAction("Show in folder"): self.show_clicked}
+        if row.missing:
+            choices = {menu.addAction("Locate file…"): self.locate_clicked}
+        else:
+            choices = {menu.addAction("Analyze"): self.analyze_clicked, menu.addAction("Show in folder"): self.show_clicked}
         menu.addSeparator()
         choices[menu.addAction("Remove from project")] = self.remove_clicked
         chosen = menu.exec(self.view.viewport().mapToGlobal(at))

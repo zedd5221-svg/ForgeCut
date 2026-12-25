@@ -1,9 +1,10 @@
 """The download queue. It lives in the window's thread; the slow work happens in
-background threads (see run.py) that report back through Qt signals."""
+background threads (see core/process.py) that report back through Qt signals."""
 
 import logging
 import shutil
 import threading
+import urllib.request
 from enum import Enum, auto
 from pathlib import Path
 from uuid import uuid4
@@ -11,12 +12,13 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..core.paths import temp_dir
+from ..core.process import Run
 from . import ytdlp
-from .run import Run, fetch_picture
 from .ytdlp import DownloadError, Progress, VideoInfo
 
 MAX_LOOKUPS = 3
 MAX_DOWNLOADS = 2
+MAX_PICTURE = 5 * 1024**2
 
 log = logging.getLogger(__name__)
 
@@ -293,3 +295,15 @@ def free_name(path: Path) -> Path:
         number += 1
         new = path.with_name(f"{path.stem} ({number}){path.suffix}")
     return new
+
+def fetch_picture(url: str) -> bytes | None:
+    """A thumbnail, or None. Only for a background thread."""
+    if not url.startswith("https://"):
+        return None
+    try:
+        with urllib.request.urlopen(url, timeout=10) as answer:
+            data = answer.read(MAX_PICTURE + 1)
+        return data if len(data) <= MAX_PICTURE else None
+    except (OSError, ValueError) as e:
+        log.info("No thumbnail: %s", e)
+        return None

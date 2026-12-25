@@ -2,9 +2,11 @@
 
 import shutil
 import subprocess
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
-from .paths import app_dir
+from .paths import app_dir, temp_dir
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -43,3 +45,31 @@ def run_tool(name: str, args: list[str | Path], timeout: float = 60) -> bytes:
         detail = done.stderr.decode("utf-8", "replace").strip()
         raise FFmpegError(detail[-600:] or f"{name} failed with code {done.returncode}")
     return done.stdout
+
+
+def stream_tool(name: str, args: list[str | Path], size: int, messages: list[str] | None = None) -> Iterator[bytes]:
+    """The output in pieces of `size` bytes, for output too big to hold at once. The last
+    piece can be shorter. What the tool wrote about its work is added to `messages`."""
+    exe = find_tool(name)
+    if exe is None:
+        raise FFmpegError(f"{name} is not installed")
+    with tempfile.TemporaryFile(dir=temp_dir()) as errors:
+        try:
+            process = subprocess.Popen(
+                [exe, *map(str, args)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, creationflags=_NO_WINDOW, bufsize=max(size, 65536)
+            )
+        except OSError as e:
+            raise FFmpegError(f"{name} could not start: {e}") from e
+        try:
+            while piece := process.stdout.read(size):
+                yield piece
+            code = process.wait()
+        finally:
+            process.kill()  # when the reader stopped early; does nothing after a normal end
+            process.stdout.close()
+        errors.seek(0)
+        said = errors.read().decode("utf-8", "replace").strip()
+        if code != 0:
+            raise FFmpegError(said[-600:] or f"{name} failed with code {code}")
+        if messages is not None:
+            messages.append(said)

@@ -1,0 +1,111 @@
+"""What the analysis found, and where it is kept.
+
+Results are saved per file content, not per file name, so a video that was moved or
+renamed is not analyzed again. All times are seconds in the source file.
+"""
+
+import hashlib
+import logging
+import os
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from ..core.paths import analysis_dir
+
+VERSION = 1  # raise it when old results must be made again
+SAMPLE = 1024**2
+
+log = logging.getLogger(__name__)
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class Span(_Model):
+    start: float
+    end: float
+
+    @property
+    def length(self) -> float:
+        return self.end - self.start
+
+
+class Sound(_Model):
+    silences: tuple[Span, ...]
+    loudness: float | None  # LUFS over the whole file; None when it is silent
+    peak: float | None  # dB, the loudest moment
+
+
+class Word(_Model):
+    text: str  # as spoken, with the space before it
+    start: float
+    end: float
+    sure: float  # 0 to 1
+
+
+class Line(_Model):
+    words: tuple[Word, ...]
+
+    @property
+    def start(self) -> float:
+        return self.words[0].start
+
+    @property
+    def end(self) -> float:
+        return self.words[-1].end
+
+    @property
+    def text(self) -> str:
+        return "".join(w.text for w in self.words).strip()
+
+
+class Transcript(_Model):
+    language: str  # such as "en" or "tl"
+    asked: str  # the language the user chose, or "auto"
+    model: str
+    lines: tuple[Line, ...]
+
+    @property
+    def words(self) -> list[Word]:
+        return [word for line in self.lines for word in line.words]
+
+
+class Analysis(_Model):
+    """A part is None until it was looked at. A file without sound never gets the sound parts."""
+
+    version: int = VERSION
+    sound: Sound | None = None
+    cuts: tuple[float, ...] | None = None  # where a new scene starts; the first scene starts at 0
+    transcript: Transcript | None = None
+
+
+def file_key(path: Path) -> str:
+    """Tells files apart by their size and three samples, which is quick for huge files too."""
+    size = path.stat().st_size
+    key = hashlib.sha256(str(size).encode())
+    with path.open("rb") as file:
+        for at in (0, size // 2, max(0, size - SAMPLE)):
+            file.seek(at)
+            key.update(file.read(SAMPLE))
+    return key.hexdigest()[:40]
+
+
+def load(key: str) -> Analysis:
+    file = analysis_dir() / f"{key}.json"
+    try:
+        found = Analysis.model_validate_json(file.read_bytes())
+        return found if found.version == VERSION else Analysis()
+    except FileNotFoundError:
+        return Analysis()
+    except (OSError, ValidationError) as e:
+        log.warning("Can't read the saved analysis %s: %s", file.name, e)
+        return Analysis()
+
+
+def save(key: str, found: Analysis) -> None:
+    file = analysis_dir() / f"{key}.json"
+    draft = file.with_suffix(f".{os.getpid()}.part")
+    draft.write_text(found.model_dump_json(), encoding="utf-8")
+    draft.replace(file)

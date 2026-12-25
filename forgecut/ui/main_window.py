@@ -9,6 +9,8 @@ from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar, QMessageBox, QSplitter, QVBoxLayout, QWidget
 
 from .. import APP_NAME
+from ..analysis.analyzer import Analyzer
+from ..analysis.result import Analysis
 from ..core.paths import PROJECT_SUFFIX, log_dir
 from ..core.settings import Settings
 from ..downloader.queue import Download
@@ -19,6 +21,7 @@ from ..project.store import ProjectError, open_project, save_project
 from .downloads import DownloadsWindow
 from .icons import logo
 from .library import Library, Row
+from .pc_check import Choices, PCCheck
 from .preview import Preview
 from .side import SidePanel, TimelinePlace
 from .widgets import Button, label, show_in_folder
@@ -44,6 +47,12 @@ class MainWindow(QMainWindow):
         self.importer.failed.connect(self._import_failed)
         self.importer.thumb_ready.connect(self._thumb_ready)
 
+        self.choices = Choices(settings)
+        self.pc_check: PCCheck | None = None  # made when it is first opened
+        self.analyzer = Analyzer(self)
+        self.analyzer.changed.connect(self._analysis_changed)
+        self.analyzer.failed.connect(self._analysis_failed)
+
         self.library = Library()
         self.preview = Preview()
         self.side = SidePanel()
@@ -51,8 +60,14 @@ class MainWindow(QMainWindow):
         self.library.selected.connect(self._select)
         self.library.locate_clicked.connect(self.locate_media)
         self.library.show_clicked.connect(lambda item: show_in_folder(item.path))
+        self.library.analyze_clicked.connect(self.analyze)
         self.library.remove_clicked.connect(self.remove_media)
         self.preview.locate_clicked.connect(self.locate_media)
+
+        self.side.analysis.analyze_clicked.connect(self._analyze_shown)
+        self.side.analysis.cancel_clicked.connect(lambda: self.analyzer.cancel(self.preview.item.id))
+        self.side.analysis.jump.connect(lambda seconds: self.preview.seek(round(seconds * 1000)))
+        self.preview.moved.connect(self.side.analysis.follow)
 
         self.downloads = DownloadsWindow(settings, self)
         self.downloads.file_ready.connect(lambda file: self.import_media([file]))
@@ -101,6 +116,10 @@ class MainWindow(QMainWindow):
         play.addSeparator()
         self._action(play, "&Mute", Qt.Key.Key_M, self.preview.toggle_mute)
 
+        tools = self._menus.addMenu("&Tools")
+        self._action(tools, "&Analyze", "Ctrl+T", self.analyze_selected)
+        self._action(tools, "&PC check…", None, self.open_pc_check)
+
         help_menu = self._menus.addMenu("&Help")
         self._action(help_menu, "Open &log folder", None, lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_dir()))))
 
@@ -122,7 +141,8 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(12, 8, 12, 8)
         row.setSpacing(8)
         row.addWidget(mark)
-        row.addWidget(label(APP_NAME, "brand"))
+        self._brand = label(APP_NAME, "brand")
+        row.addWidget(self._brand)
         row.addSpacing(8)
         row.addWidget(self._menus)
         row.addStretch()
@@ -136,11 +156,11 @@ class MainWindow(QMainWindow):
 
         self._columns = QSplitter(Qt.Orientation.Horizontal)
         self.library.setMinimumWidth(230)
-        self.side.setMinimumWidth(250)
+        self.side.setMinimumWidth(310)
         for panel in (self.library, self.preview, self.side):
             self._columns.addWidget(panel)
         self._columns.setStretchFactor(1, 1)
-        self._columns.setSizes([290, 700, 310])
+        self._columns.setSizes([290, 670, 340])
         self._rows = QSplitter(Qt.Orientation.Vertical)
         self._rows.addWidget(self._columns)
         self._rows.addWidget(TimelinePlace())
@@ -161,6 +181,11 @@ class MainWindow(QMainWindow):
         column.addWidget(header)
         column.addWidget(middle, 1)
         self.setCentralWidget(page)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        for part in (self._brand, self._status):  # a small window needs the room for the menus
+            part.setVisible(self.width() >= 1120)
 
     def _restore_view(self) -> None:
         self.resize(1280, 800)
@@ -202,6 +227,7 @@ class MainWindow(QMainWindow):
 
     def _use(self, project: Project) -> None:
         self.importer.start_over()
+        self.analyzer.start_over()
         self._relinking.clear()
         self.library.notice.hide()
         self.library.search.clear()
@@ -360,6 +386,9 @@ class MainWindow(QMainWindow):
             self.library.model.changed(row)
         self.preview.show_item(item, row.thumb if row else None, missing=bool(row and row.missing))
         self.side.inspector.show_item(item)
+        if item and not (row and row.missing):
+            self.analyzer.look(item)
+        self._show_analysis()
 
     def remove_media(self, item: MediaItem) -> None:
         try:
@@ -367,6 +396,7 @@ class MainWindow(QMainWindow):
         except MediaInUse:
             self._tell("This file is used in your edit", "Remove its clips from the timeline first.")
             return
+        self.analyzer.forget(item.id)
         self.library.model.remove(self.library.model.find(item.id))
         self._show_project_name()
 
@@ -389,6 +419,7 @@ class MainWindow(QMainWindow):
             return
         item = found.model_copy(update={"id": media_id})
         self.project.replace_media(item)
+        self.analyzer.forget(media_id)
         row.item, row.path, row.missing, row.thumb = item, item.path, False, None
         self.library.model.changed(row)
         self.library.notice.hide()
@@ -396,6 +427,74 @@ class MainWindow(QMainWindow):
         self.library.select(media_id)
         self.library.refresh_current()
         self._show_project_name()
+
+    # Analysis
+
+    def analyze_selected(self) -> None:
+        if self.preview.item:
+            self.analyze(self.preview.item)
+        else:
+            self.library.notice.show_text("Select a video or sound file first, then analyze it.")
+
+    def analyze(self, item: MediaItem) -> None:
+        """Find what isn't known yet about this file, in the language that was used last."""
+        self.library.select(item.id)
+        self.side.tabs.setCurrentWidget(self.side.analysis)
+        found = self.analyzer.result(item.id)
+        self._start_analysis(item, found.transcript.asked if found and found.transcript else self.settings.get("speech_language", "auto"))
+
+    def _analyze_shown(self, language: str) -> None:
+        self.settings.set("speech_language", language)
+        self._start_analysis(self.preview.item, language)
+
+    def _start_analysis(self, item: MediaItem, language: str) -> None:
+        if item.path.is_file():
+            self.analyzer.analyze(item, self.choices.model.id, language, self.choices.card)
+        else:
+            self._select(item)  # shows that the file is gone
+
+    def _show_analysis(self) -> None:
+        item = self.preview.item
+        row = self.library.model.find(item.id) if item else None
+        found = self.analyzer.result(item.id) if item else None
+        missing = bool(row and row.missing)
+        if missing and found is None:
+            found = Analysis()
+        work = self.analyzer.work(item.id) if item else None
+        self.side.analysis.show_file(item, missing, found, work, self.choices.model, self.settings.get("speech_language", "auto"))
+        silences = found.sound.silences if found and found.sound else ()
+        self.preview.seek_bar.set_marks(list(found.cuts or ()) if found else [], [(s.start, s.end) for s in silences])
+
+    def _analysis_changed(self, media_id: str) -> None:
+        row = self.library.model.find(media_id)
+        if not row:
+            return
+        work = self.analyzer.work(media_id)
+        note = "" if not work else f"Analyzing… {work.done:.0%}" if work.step else "Waiting to analyze"
+        if note != row.note:
+            row.note = note
+            self.library.model.changed(row)
+        if self.preview.item and self.preview.item.id == media_id:
+            self._show_analysis()
+
+    def _analysis_failed(self, media_id: str, message: str) -> None:
+        row = self.library.model.find(media_id)
+        if self.preview.item and self.preview.item.id == media_id:
+            self._show_analysis()
+            self.side.analysis.notice.show_text(message)
+        elif row:
+            self.library.notice.show_text(f"Could not finish analyzing {row.path.name}. {message}")
+
+    def open_pc_check(self) -> None:
+        self.settings.set("pc_checked", True)
+        if self.pc_check is None:
+            self.pc_check = PCCheck(self.choices, self)
+            self.pc_check.changed.connect(self._show_analysis)
+        self.pc_check.open()
+
+    def first_run_check(self) -> None:
+        if not self.settings.get("pc_checked"):
+            self.open_pc_check()
 
     # Drag and drop
 
@@ -469,6 +568,7 @@ class MainWindow(QMainWindow):
             self.settings.set(name, base64.b64encode(save().data()).decode())
         self.downloads.close()
         self.downloads.queue.close()
+        self.analyzer.close()
         self.preview.show_item(None)
         self.importer.close()
         event.accept()

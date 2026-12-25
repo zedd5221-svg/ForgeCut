@@ -4,5 +4,10 @@ pydantic>=2.9,<3
 # Phase 2: downloads. "deno" is the JavaScript engine yt-dlp needs for YouTube.
 yt-dlp[default,deno]>=2026.12.12
 
+# Phase 3: analysis. Speech to text, scene changes, and the PC check.
+faster-whisper>=1.2.1,<2
+scenedetect>=0.7,<0.8
+psutil>=7,<8
+
 # Tests
 pytest>=8,<10

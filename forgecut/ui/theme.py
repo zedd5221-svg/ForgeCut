@@ -21,6 +21,7 @@ ACCENT_SOFT = "#3A2A1F"
 ON_ACCENT = "#1B0E04"
 WARNING = "#F2B84B"
 DANGER = "#FF7B6E"
+QUIET = "#8FB8A8"  # silences
 
 BODY = 14
 SMALL = 12
@@ -56,6 +57,11 @@ QPushButton[flat="true"] {{ background: transparent; border: 1px solid transpare
 QPushButton[flat="true"]:hover {{ background: {HOVER}; }}
 QPushButton[flat="true"]:pressed {{ background: {BORDER}; }}
 QPushButton[flat="true"]:focus {{ border: 2px solid {ACCENT}; min-width: 32px; min-height: 32px; }}
+
+QPushButton[segment="true"] {{ background: transparent; border: 1px solid {BORDER}; padding: 0 8px; min-height: 28px; font-size: {SMALL}px; color: {MUTED}; }}
+QPushButton[segment="true"]:hover {{ background: {HOVER}; color: {TEXT}; }}
+QPushButton[segment="true"]:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; }}
+QPushButton[segment="true"]:focus {{ border: 2px solid {ACCENT}; padding: 0 7px; min-height: 26px; }}
 
 QLineEdit {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 0 8px; min-height: 32px;
   selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
@@ -97,7 +103,7 @@ QListView:focus {{ border-color: {BORDER_STRONG}; }}
 
 QTabWidget::pane {{ border: none; }}
 QTabBar {{ background: transparent; }}
-QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 9px 12px; border-bottom: 2px solid transparent; }}
+QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 9px 9px; border-bottom: 2px solid transparent; }}
 QTabBar::tab:hover {{ color: {TEXT}; }}
 QTabBar::tab:selected {{ color: {TEXT}; font-weight: 600; border-bottom-color: {ACCENT}; }}
 QTabBar::tab:focus {{ background: {HOVER}; }}

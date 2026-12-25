@@ -34,6 +34,14 @@ def icons_dir() -> Path:
     return _made(data_dir() / "cache" / "icons")
 
 
+def analysis_dir() -> Path:
+    return _made(data_dir() / "analysis")
+
+
+def models_dir() -> Path:
+    return _made(data_dir() / "models")
+
+
 def temp_dir() -> Path:
     return _made(data_dir() / "cache" / "temp")
 

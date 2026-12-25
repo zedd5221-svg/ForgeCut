@@ -1,0 +1,37 @@
+"""Stands in for the analysis program in tests: fake_worker.py <mode> <note file> <job>"""
+
+import json
+import sys
+import time
+from pathlib import Path
+
+from forgecut.analysis import result
+from forgecut.analysis.result import Analysis, Line, Sound, Span, Transcript, Word
+from forgecut.analysis.worker import Job
+
+mode, note, job = sys.argv[1], Path(sys.argv[2]), Job.model_validate_json(sys.argv[3])
+
+
+def say(**what):
+    print(json.dumps(what), flush=True)
+
+
+with note.open("a", encoding="utf-8") as file:
+    file.write(f"{job.item.path.name}|{job.model}|{job.language}|{job.card}\n")
+key = result.file_key(job.item.path)
+found = Analysis(sound=Sound(silences=(Span(start=0.5, end=1.1),), loudness=-20, peak=-3), cuts=(1.0,))
+say(steps=["sound", "scenes", "speech"])
+say(stage="scenes", done=0.5)
+print("a library says something that is not JSON", flush=True)
+result.save(key, found)
+if mode == "slow":
+    time.sleep(30)
+if mode == "error":
+    say(error="The speech model could not be downloaded.")
+    sys.exit(2)
+if mode == "crash" and job.card or mode == "always crash":
+    sys.exit(3221225477 - 2**32)
+words = [Word(text=" Hello", start=0.1, end=0.4, sure=0.9), Word(text=" there.", start=0.4, end=0.5, sure=0.8)]
+later = [Word(text=" Bye", start=1.2, end=1.5, sure=0.9)]
+text = Transcript(language="en", asked=job.language, model=job.model, lines=(Line(words=tuple(words)), Line(words=tuple(later))))
+result.save(key, found.model_copy(update={"transcript": text}))

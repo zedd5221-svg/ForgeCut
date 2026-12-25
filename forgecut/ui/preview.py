@@ -2,7 +2,7 @@
 
 import logging
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtMultimedia import QAudio, QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QHBoxLayout, QSlider, QStackedWidget, QStyle, QWidget
@@ -58,13 +58,36 @@ class Screen(QWidget):
 
 
 class SeekBar(QSlider):
-    """Jumps to where it is clicked, instead of moving one step toward it."""
+    """Jumps to where it is clicked, instead of moving one step toward it.
+    Also shows the scenes and silences the analysis found."""
+
+    HANDLE = 14
 
     def __init__(self):
         super().__init__(Qt.Orientation.Horizontal)
         self.setAccessibleName("Position in the video")
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cuts: list[float] = []
+        self._silences: list[tuple[float, float]] = []
+
+    def set_marks(self, cuts: list[float], silences: list[tuple[float, float]]) -> None:
+        """In seconds."""
+        self._cuts, self._silences = cuts, silences
+        self.setToolTip("Lines: new scenes. Green: silences." if cuts or silences else "")
+        self.update()
+
+    def paintEvent(self, event):
+        if self.maximum() > 0 and (self._cuts or self._silences):
+            painter = QPainter(self)
+            left, scale = self.HANDLE / 2, (self.width() - self.HANDLE) * 1000 / self.maximum()
+            middle = self.height() / 2
+            for start, end in self._silences:
+                painter.fillRect(QRectF(left + start * scale, middle + 5, max(1.0, (end - start) * scale), 3), QColor(theme.QUIET))
+            for cut in self._cuts:
+                painter.fillRect(QRectF(left + cut * scale - 0.5, middle - 9, 1.5, 6), QColor(theme.MUTED))
+            painter.end()
+        super().paintEvent(event)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -79,9 +102,8 @@ class SeekBar(QSlider):
         self.setSliderDown(False)
 
     def _go_to(self, event) -> None:
-        handle = 14
         value = QStyle.sliderValueFromPosition(
-            self.minimum(), self.maximum(), round(event.position().x() - handle / 2), self.width() - handle
+            self.minimum(), self.maximum(), round(event.position().x() - self.HANDLE / 2), self.width() - self.HANDLE
         )
         self.setValue(value)
         self.sliderMoved.emit(value)
@@ -90,6 +112,7 @@ class SeekBar(QSlider):
 class Preview(Panel):
     locate_clicked = Signal(object)  # MediaItem
     volume_changed = Signal(int, bool)  # 0-100, muted
+    moved = Signal(int)  # to this time, in milliseconds
 
     def __init__(self):
         super().__init__()
@@ -184,6 +207,7 @@ class Preview(Panel):
         self._pages.setCurrentIndex(0 if not item else 2 if missing else 1)
         self.seek_bar.setRange(0, round(item.duration * 1000) if ready else 0)
         self.seek_bar.setValue(0)
+        self.seek_bar.set_marks([], [])
         self._enable(ready)
         self._show_time(0)
 
@@ -292,6 +316,7 @@ class Preview(Panel):
     def _show_position(self, ms: int) -> None:
         self.seek_bar.setValue(ms)
         self._show_time(ms / 1000)
+        self.moved.emit(ms)
 
     def _show_time(self, seconds: float) -> None:
         self._time.setText(f"{clock(seconds)} / {clock(self.item.duration)}" if self.item else "")

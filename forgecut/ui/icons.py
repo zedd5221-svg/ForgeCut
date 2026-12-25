@@ -28,6 +28,7 @@ _SHAPES = {
     "close": '<path d="M6 6l12 12M18 6L6 18"/>',
     "sliders": '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h7M15 17h5"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="13" cy="17" r="2"/>',
     "list": '<path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.5M4.5 12h.5M4.5 17.5h.5"/>',
+    "words": '<path d="M4 6.5h16M4 11h10M4 15.5h13M4 20h7"/>',
     "chat": '<path d="M4 5h16v11.5h-9L7 20v-3.5H4z"/>',
     "timeline": '<path d="M3 6.5h9M15 6.5h6M3 12h5M11 12h10M3 17.5h12"/>',
 }
