@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QHBoxLayout, QSlider, QStackedWidget, QStyle, QWid
 from ..project.model import MediaItem
 from . import theme
 from .icons import icon
-from .widgets import Button, Empty, Panel, clock, label
+from .widgets import Button, Empty, OneLine, Panel, clock, label
 
 log = logging.getLogger(__name__)
 
@@ -115,7 +115,7 @@ class Preview(Panel):
         self._seek_timer = QTimer(self, interval=40, singleShot=True)
         self._seek_timer.timeout.connect(self._seek_now)
 
-        self._title = label("Preview", "panelTitle")
+        self._title = OneLine("panelTitle")
         self.body.addWidget(self._title)
         self.screen_view = Screen()
         self._locate = Button("Locate file", "open", primary=True)

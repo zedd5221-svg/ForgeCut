@@ -1,6 +1,8 @@
-# Phase 1. Later phases add their own libraries when they are built.
 PySide6==6.12.1
 pydantic>=2.9,<3
+
+# Phase 2: downloads. "deno" is the JavaScript engine yt-dlp needs for YouTube.
+yt-dlp[default,deno]>=2026.12.12
 
 # Tests
 pytest>=8,<10

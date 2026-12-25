@@ -6,6 +6,7 @@ from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
+from ..core.paths import icons_dir
 from . import theme
 
 _SHAPES = {
@@ -15,12 +16,15 @@ _SHAPES = {
     "frame_forward": '<path d="M7 6l8 6-8 6z"/><path d="M18 6v12"/>',
     "volume": '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/>',
     "muted": '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
+    "download": '<path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5M4.5 19.5h15"/>',
     "add": '<path d="M12 5v14M5 12h14"/>',
     "open": '<path d="M3.5 18.5v-13h6l2 2.5h9v10.5z"/>',
     "save": '<path d="M4.5 4.5h12l3 3v12h-15z"/><path d="M8 4.5v5h7v-5M8 19.5v-6h8v6"/>',
     "film": '<path d="M4 5h16v14H4zM8 5v14M16 5v14M4 9.7h4M4 14.3h4M16 9.7h4M16 14.3h4"/>',
     "music": '<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>',
     "warning": '<path d="M12 4l9 15.5H3z"/><path d="M12 10v4.5M12 17v.2"/>',
+    "down": '<path d="M6 9.5l6 6 6-6" stroke-width="2.4"/>',
+    "check": '<path d="M5 12.5l4.5 4.5L19 7.5" stroke-width="3.4"/>',
     "close": '<path d="M6 6l12 12M18 6L6 18"/>',
     "sliders": '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h7M15 17h5"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="13" cy="17" r="2"/>',
     "list": '<path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.5M4.5 12h.5M4.5 17.5h.5"/>',
@@ -61,6 +65,13 @@ def icon(name: str, color: str = theme.TEXT) -> QIcon:
         result.addPixmap(_draw(_line_svg(name, color), size))
         result.addPixmap(_draw(_line_svg(name, theme.DISABLED), size), QIcon.Mode.Disabled)
     return result
+
+
+def icon_file(name: str, color: str) -> str:
+    """Stylesheets can only use pictures that are files."""
+    file = icons_dir() / f"{name}-{color[1:]}.svg"
+    file.write_bytes(_line_svg(name, color).data())
+    return file.as_posix()
 
 
 @cache

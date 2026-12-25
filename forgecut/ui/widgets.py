@@ -1,7 +1,11 @@
 """Small parts shared by the panels."""
 
+import subprocess
+from pathlib import Path
+
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from . import theme
 from .icons import icon
@@ -50,6 +54,26 @@ def label(text: str = "", name: str = "", wrap: bool = False) -> QLabel:
     return made
 
 
+class OneLine(QLabel):
+    """Text that ends in "…" when there is no room, with the full text as a tooltip."""
+
+    def __init__(self, name: str = ""):
+        super().__init__()
+        self.setObjectName(name)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setToolTip(text)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideMiddle, self.width())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter, text)
+
+
 class Empty(QWidget):
     """What a panel shows when there is nothing in it yet."""
 
@@ -91,6 +115,11 @@ class Notice(QFrame):
 
     def text(self) -> str:
         return self._text.text()
+
+
+def show_in_folder(file: Path) -> None:
+    # Explorer has its own rules for quotes, so this one is written out by hand.
+    subprocess.Popen(f'explorer /select,"{file}"')
 
 
 def clock(seconds: float) -> str:

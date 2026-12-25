@@ -215,7 +215,10 @@ class Library(Panel):
         total = len(self.model.rows)
         self._count.setText(str(total) if total else "")
         self.search.setVisible(total > 0)
+        first = self._pages.currentIndex() == 0 and total > 0
         self._pages.setCurrentIndex(0 if not total else 1 if self._shown.rowCount() else 2)
+        if first:
+            self.view.setFocus()
 
     def _current_changed(self, index: QModelIndex, _old=None) -> None:
         row = self.row_of(index)

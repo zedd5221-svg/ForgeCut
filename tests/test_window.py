@@ -53,6 +53,14 @@ def add(window, *files):
     wait(lambda: all(row.item for row in window.library.model.rows))
 
 
+def moved(old, new):
+    try:
+        old.rename(new)
+        return True
+    except PermissionError:
+        return False
+
+
 def names(window):
     return sorted(row.path.name for row in window.library.model.rows)
 
@@ -138,7 +146,7 @@ def test_missing_file_can_be_located(window, clips, tmp_path):
     add(window, tmp_path / "a.mp4")
     window._save_to(tmp_path / "p.forgecut")
     window.new_project()
-    (tmp_path / "a.mp4").rename(tmp_path / "b.mp4")
+    wait(lambda: moved(tmp_path / "a.mp4", tmp_path / "b.mp4"))  # the player needs a moment to let go of it
     window.open_path(tmp_path / "p.forgecut")
     row = window.library.model.rows[0]
     assert row.missing and "not found" in window.library.notice.text()

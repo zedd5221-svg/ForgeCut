@@ -2,7 +2,6 @@
 
 import base64
 import logging
-import subprocess
 from pathlib import Path
 
 from PySide6.QtCore import QSize, QStandardPaths, Qt, QUrl
@@ -12,15 +11,17 @@ from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWin
 from .. import APP_NAME
 from ..core.paths import PROJECT_SUFFIX, log_dir
 from ..core.settings import Settings
+from ..downloader.queue import Download
 from ..media.importer import Importer, media_in
 from ..media.probe import AUDIO_TYPES, MEDIA_TYPES, VIDEO_TYPES
 from ..project.model import MediaInUse, MediaItem, Project
 from ..project.store import ProjectError, open_project, save_project
+from .downloads import DownloadsWindow
 from .icons import logo
 from .library import Library, Row
 from .preview import Preview
 from .side import SidePanel, TimelinePlace
-from .widgets import Button, label
+from .widgets import Button, label, show_in_folder
 
 PROJECT_FILTER = f"ForgeCut projects (*{PROJECT_SUFFIX})"
 
@@ -49,9 +50,14 @@ class MainWindow(QMainWindow):
         self.library.import_clicked.connect(self.choose_media)
         self.library.selected.connect(self._select)
         self.library.locate_clicked.connect(self.locate_media)
-        self.library.show_clicked.connect(self._show_in_folder)
+        self.library.show_clicked.connect(lambda item: show_in_folder(item.path))
         self.library.remove_clicked.connect(self.remove_media)
         self.preview.locate_clicked.connect(self.locate_media)
+
+        self.downloads = DownloadsWindow(settings, self)
+        self.downloads.file_ready.connect(lambda file: self.import_media([file]))
+        self.downloads.queue.changed.connect(self._show_downloads)
+        self.downloads.queue.failed.connect(self._download_failed)
 
         self._build_menus()
         self._build_layout()
@@ -82,6 +88,7 @@ class MainWindow(QMainWindow):
         self._action(file, "Save &as…", "Ctrl+Shift+S", self.save_as)
         file.addSeparator()
         self._action(file, "&Import media…", "Ctrl+I", self.choose_media)
+        self._action(file, "&Download videos…", "Ctrl+D", self.open_downloads)
         file.addSeparator()
         self._action(file, "E&xit", None, self.close)
 
@@ -122,7 +129,9 @@ class MainWindow(QMainWindow):
         row.addWidget(self._name)
         row.addWidget(self._status)
         row.addStretch()
-        for button in (open_button, save_button, import_button):
+        self._download_button = Button("Download", "download", tip="Download from YouTube or TikTok (Ctrl+D)")
+        self._download_button.clicked.connect(self.open_downloads)
+        for button in (open_button, save_button, self._download_button, import_button):
             row.addWidget(button)
 
         self._columns = QSplitter(Qt.Orientation.Horizontal)
@@ -388,10 +397,6 @@ class MainWindow(QMainWindow):
         self.library.refresh_current()
         self._show_project_name()
 
-    def _show_in_folder(self, item: MediaItem) -> None:
-        # Explorer has its own rules for quotes, so this one is written out by hand.
-        subprocess.Popen(f'explorer /select,"{item.path}"')
-
     # Drag and drop
 
     def _dropped(self, event) -> list[Path]:
@@ -420,6 +425,35 @@ class MainWindow(QMainWindow):
         self.library.style().unpolish(self.library)
         self.library.style().polish(self.library)
 
+    # Downloads
+
+    def open_downloads(self) -> None:
+        self.downloads.show()
+        self.downloads.raise_()
+        self.downloads.activateWindow()
+
+    def _show_downloads(self) -> None:
+        active = len(self.downloads.queue.active)
+        self._download_button.setText(f"Download ({active})" if active else "Download")
+
+    def _download_failed(self, item: Download) -> None:
+        if not self.downloads.isVisible():
+            name = item.info.title if item.info else item.url
+            self.library.notice.show_text(f"Could not download {name}. Open Download to see why.")
+
+    def _ok_to_stop_downloads(self) -> bool:
+        active = len(self.downloads.queue.active)
+        if not active:
+            return True
+        what = "A video is" if active == 1 else f"{active} videos are"
+        box = QMessageBox(QMessageBox.Icon.NoIcon, APP_NAME, f"{what} still downloading. Stop and close?", parent=self)
+        stop = box.addButton("Stop and close", QMessageBox.ButtonRole.DestructiveRole)
+        stay = box.addButton("Keep downloading", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(stay)
+        box.setEscapeButton(stay)
+        box.exec()
+        return box.clickedButton() is stop
+
     # Messages and closing
 
     def _tell(self, title: str, text: str) -> None:
@@ -428,11 +462,13 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def closeEvent(self, event):
-        if not self._ok_to_leave():
+        if not self._ok_to_stop_downloads() or not self._ok_to_leave():
             event.ignore()
             return
         for name, save in self._view_parts(restoring=False):
             self.settings.set(name, base64.b64encode(save().data()).decode())
+        self.downloads.close()
+        self.downloads.queue.close()
         self.preview.show_item(None)
         self.importer.close()
         event.accept()

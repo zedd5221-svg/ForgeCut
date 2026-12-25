@@ -51,6 +51,7 @@ QPushButton:disabled {{ color: {DISABLED}; background: {PANEL}; }}
 QPushButton[primary="true"] {{ background: {ACCENT}; border-color: {ACCENT}; color: {ON_ACCENT}; font-weight: 600; }}
 QPushButton[primary="true"]:hover {{ background: {ACCENT_HOVER}; }}
 QPushButton[primary="true"]:focus {{ border-color: {TEXT}; }}
+QPushButton[primary="true"]:disabled {{ background: {RAISED}; border-color: {BORDER}; color: {DISABLED}; }}
 QPushButton[flat="true"] {{ background: transparent; border: 1px solid transparent; padding: 0; min-width: 34px; min-height: 34px; }}
 QPushButton[flat="true"]:hover {{ background: {HOVER}; }}
 QPushButton[flat="true"]:pressed {{ background: {BORDER}; }}
@@ -59,6 +60,28 @@ QPushButton[flat="true"]:focus {{ border: 2px solid {ACCENT}; min-width: 32px; m
 QLineEdit {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 0 8px; min-height: 32px;
   selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
 QLineEdit:focus {{ border: 2px solid {ACCENT}; padding: 0 7px; min-height: 30px; }}
+
+QPlainTextEdit {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 4px;
+  selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
+QPlainTextEdit:focus {{ border: 2px solid {ACCENT}; padding: 3px; }}
+QComboBox {{ background: {RAISED}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 0 10px; min-height: 32px; }}
+QComboBox:hover {{ background: {HOVER}; }}
+QComboBox:focus {{ border: 2px solid {ACCENT}; padding: 0 9px; min-height: 30px; }}
+QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox::down-arrow {{ image: url("{{arrow}}"); width: 14px; height: 14px; }}
+QComboBox QAbstractItemView {{ background: {RAISED}; border: 1px solid {BORDER_STRONG}; padding: 4px;
+  selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
+QCheckBox {{ spacing: 8px; min-height: 28px; }}
+QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {BORDER_STRONG}; border-radius: 4px; background: {WINDOW}; }}
+QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border: 2px solid {ACCENT}; width: 14px; height: 14px; }}
+QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{{check}}"); }}
+QProgressBar {{ background: {BORDER}; border: none; border-radius: 3px; max-height: 6px; min-height: 6px; }}
+QProgressBar::chunk {{ background: {ACCENT}; border-radius: 3px; }}
+#card {{ background: {RAISED}; border: 1px solid {BORDER}; border-radius: 8px; }}
+#card QPushButton {{ background: {HOVER}; }}
+#cardTitle {{ font-weight: 600; }}
+#error {{ color: {DANGER}; font-size: {SMALL}px; }}
+#warningText {{ color: {WARNING}; font-size: {SMALL}px; }}
 
 QMenuBar {{ background: transparent; spacing: 2px; }}
 QMenuBar::item {{ padding: 6px 10px; border-radius: 6px; background: transparent; }}
@@ -98,6 +121,8 @@ QSplitter::handle:hover {{ background: {BORDER_STRONG}; border-radius: 3px; }}
 
 
 def apply_theme(app: QApplication) -> None:
+    from .icons import icon_file  # it uses the colors above
+
     app.setStyle("Fusion")
     app.styleHints().setColorScheme(Qt.ColorScheme.Dark)  # also darkens the Windows title bar
     palette = app.palette()
@@ -112,4 +137,4 @@ def apply_theme(app: QApplication) -> None:
     }.items():
         palette.setColor(role, QColor(color))
     app.setPalette(palette)
-    app.setStyleSheet(STYLE)
+    app.setStyleSheet(STYLE.replace("{arrow}", icon_file("down", MUTED)).replace("{check}", icon_file("check", ON_ACCENT)))

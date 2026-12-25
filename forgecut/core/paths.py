@@ -30,6 +30,14 @@ def thumbs_dir() -> Path:
     return _made(data_dir() / "cache" / "thumbs")
 
 
+def icons_dir() -> Path:
+    return _made(data_dir() / "cache" / "icons")
+
+
+def temp_dir() -> Path:
+    return _made(data_dir() / "cache" / "temp")
+
+
 def settings_file() -> Path:
     return data_dir() / "settings.db"
 
