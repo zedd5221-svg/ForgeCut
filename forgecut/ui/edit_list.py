@@ -18,7 +18,7 @@ from .widgets import Button, Empty, clock, label
 
 COLORS = {
     "cut": theme.QUIET, "clip": theme.TRACKS["video"][0], "caption": theme.TRACKS["subtitles"][0], "zoom": theme.TRACKS["effects"][0], "reframe": theme.TRACKS["effects"][0],
-    "music": theme.TRACKS["music"][0], "sound": theme.TRACKS["sounds"][0], "transition": theme.TRACKS["effects"][0], "color": theme.TRACKS["effects"][0],
+    "music": theme.TRACKS["music"][0], "sound": theme.TRACKS["sounds"][0], "cleanup": theme.TRACKS["voice"][0], "transition": theme.TRACKS["effects"][0], "color": theme.TRACKS["effects"][0],
 }  # fmt: skip
 
 
@@ -226,11 +226,11 @@ class ProblemList(QStackedWidget):
         self._active = True
         self._round += 1
         this, plan, shape = self._round, self._do.plan, self._do.shape
-        media, found, missing, sounds = self._facts()
-        threading.Thread(target=self._work, args=(this, plan, media, found, shape, missing, sounds), daemon=True, name="problems").start()
+        media, found, missing, sounds, extra = self._facts()
+        threading.Thread(target=self._work, args=(this, plan, media, found, shape, missing, sounds, extra), daemon=True, name="problems").start()
 
-    def _work(self, this: int, plan: EditPlan, media, found, shape, missing, sounds) -> None:
-        problems = find_problems(plan, media, found, shape, missing, sounds, stopped=lambda: this != self._round)
+    def _work(self, this: int, plan: EditPlan, media, found, shape, missing, sounds, extra) -> None:
+        problems = find_problems(plan, media, found, shape, missing, sounds, extra, stopped=lambda: this != self._round)
         if this == self._round:
             self._found.emit(this, problems)
 

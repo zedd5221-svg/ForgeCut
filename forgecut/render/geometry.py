@@ -5,11 +5,11 @@ of the finished video, where 0 is the left or top edge (not the middle of the fi
 """
 
 import math
-from bisect import bisect_right
 from dataclasses import dataclass
 
 import numpy as np
 
+from ..plan.layers import path_at
 from ..plan.schema import ClipSettings, Crop, Format, LayerEdit, Reframe, Zoom
 from ..project.model import MediaItem
 
@@ -48,18 +48,6 @@ def zoom_level(zoom: Zoom, moment: float, speed: float = 1) -> float:
         return 1 + much * smooth((moment - zoom.start) / (zoom.end - zoom.start))
     ease = min(EASE * speed, (zoom.end - zoom.start) / 3)
     return 1 + much * min(smooth((moment - zoom.start) / ease), smooth((zoom.end - moment) / ease))
-
-
-def frame_center(path: Reframe, moment: float) -> tuple[float, float]:
-    """The point of the picture that is in the middle of the frame."""
-    points = path.settings.path
-    after = bisect_right(points, moment, key=lambda p: p.time)
-    if after == 0 or after == len(points):
-        point = points[0 if after == 0 else -1]
-        return point.x, point.y
-    a, b = points[after - 1], points[after]
-    part = (moment - a.time) / max(1e-6, b.time - a.time)
-    return a.x + (b.x - a.x) * part, a.y + (b.y - a.y) * part
 
 
 @dataclass(frozen=True)
@@ -120,7 +108,7 @@ class Shot:
         placed = _move(-width / 2, -height / 2)
         placed = np.diag([big / width, tall / height, 1.0]) @ placed
         if self.path:
-            x, y = frame_center(self.path, moment)
+            x, y = path_at(self.path.settings.path, moment)
             slack_x, slack_y = max(0.0, big - shape.width) / 2, max(0.0, tall - shape.height) / 2
             placed = _move(min(slack_x, max(-slack_x, (0.5 - x) * big)), min(slack_y, max(-slack_y, (0.5 - y) * tall))) @ placed
         if s.rotation:

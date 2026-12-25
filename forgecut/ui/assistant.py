@@ -1,6 +1,7 @@
 """What the chat, Auto Edit and the settings need to know to use the AI."""
 
 from collections.abc import Callable, Iterable
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QFontDatabase
@@ -13,6 +14,7 @@ from ..ai.session import Question
 from ..ai.team import TEAM, told
 from ..ai.usage import Usage
 from ..ai.view import View, make_view
+from ..auto.folders import LONGEST_EFFECT, SHORTEST_SONG, OwnSounds
 from ..captions.layout import fits
 from ..core.settings import Settings
 from ..plan.schema import EditPlan
@@ -44,10 +46,18 @@ class Assistant(QObject):
         self.changed.emit()
 
     def view(self, plan: EditPlan, chosen: Iterable[str] = ()) -> View:
-        return make_view(plan, self.media(), self._words, {m: self._found(m) for m in plan.media_ids()}, chosen)
+        have = [item.duration for item in self.media().values() if item.kind == "audio"]
+        songs, sounds = any(long >= SHORTEST_SONG for long in have) or self._folder("music_folder"), any(long <= LONGEST_EFFECT for long in have) or self._folder("sounds_folder")
+        return make_view(plan, self.media(), self._words, {m: self._found(m) for m in plan.media_ids()}, chosen, bool(songs), bool(sounds))
+
+    def _folder(self, name: str) -> Path | None:
+        folder = self.settings.get(name, "")
+        return Path(folder) if folder and Path(folder).is_dir() else None
 
     def rules(self, plan: EditPlan, allow_locked: bool = False) -> Rules:
-        return Rules(self.media(), {m: self._found(m) for m in plan.media_ids()}, fits, frozenset(QFontDatabase.families()), self.settings.get("dictionary", {}), allow_locked)
+        media = self.media()
+        sounds = OwnSounds(list(media.values()), self._folder("music_folder"), self._folder("sounds_folder"), self.settings.get("last_song", ""))
+        return Rules(media, {m: self._found(m) for m in plan.media_ids()}, fits, frozenset(QFontDatabase.families()), self.settings.get("dictionary", {}), allow_locked, sounds.song, sounds.effect)
 
     def sees(self) -> bool:
         """Whether the chosen model may be able to look at pictures."""

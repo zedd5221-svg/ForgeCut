@@ -78,6 +78,14 @@ class Analyzer(QObject):
             self._next()
             self.changed.emit(item.id)
 
+    def listen_to_music(self, item: MediaItem) -> None:
+        """Only what music needs. The speech model isn't used."""
+        if not self.work(item.id):
+            self._items[item.id] = item
+            self.queue.append(Work(Job(item=item, model="", language="", card=False, music=True)))
+            self._next()
+            self.changed.emit(item.id)
+
     def cancel(self, media_id: str) -> None:
         """The parts that were done stay."""
         if work := self.work(media_id):

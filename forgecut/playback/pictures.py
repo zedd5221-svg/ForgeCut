@@ -16,6 +16,7 @@ from ..plan.schema import EditPlan, Format
 from ..plan.timing import Arrangement, format_of, frames_of, source_time
 from ..project.model import MediaItem
 from ..render.geometry import Shot
+from ..render.sound import Extra, Level
 from ..render.picture import layers_by_clip, shot_of
 
 log = logging.getLogger(__name__)
@@ -81,15 +82,16 @@ class Reader:
 class Scene:
     """Everything needed to show one version of the plan. It never changes."""
 
-    def __init__(self, plan: EditPlan, media: dict[str, MediaItem], files: dict[str, Path] | None = None, subtitles: bool = True):
-        """`files` are the preview copies that are ready, by media id."""
-        self.plan, self.media, self.files = plan, media, files or {}
+    def __init__(self, plan: EditPlan, media: dict[str, MediaItem], files: dict[str, Path] | None = None, subtitles: bool = True,
+                 extra: dict[str, Extra] | None = None, level: Level | None = None):  # fmt: skip
+        """`files` are the preview copies that are ready, by media id. `extra` and `level` are for the mixer."""
+        self.plan, self.media, self.files, self.extra, self.level = plan, media, files or {}, extra or {}, level
         self.order = Arrangement(plan)
         self.shape: Format = format_of(plan, media.get)
         self.firsts = frames_of(self.order, self.shape.fps)
         self.captions = shown_captions(self.order) if subtitles else []
         self._blocks: dict[int, Block] = {}
-        self._owned = layers_by_clip(plan.layers)
+        self._owned = layers_by_clip(self.order)
         self._shots: dict[int, Shot] = {}
 
     def shot(self, number: int) -> Shot | None:

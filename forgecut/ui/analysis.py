@@ -19,6 +19,7 @@ LANGUAGES = (("auto", "Detect the language"), ("en", "English"), ("tl", "Tagalog
 STEPS = {
     "sound": "Listening for silences",
     "scenes": "Finding the scenes",
+    "faces": "Looking for faces",
     "model": "Downloading the speech model",
     "speech": "Writing down the words",
     "beats": "Finding the beat of the music",
@@ -364,7 +365,7 @@ class AnalysisPanel(QStackedWidget):
         if not self._found or not self._model:
             return
         text = self._found.transcript
-        unfinished = text is None or (self._item.kind == "video" and self._found.cuts is None)
+        unfinished = text is None or (self._item.kind == "video" and (self._found.cuts is None or self._found.faces is None))
         self.again_button.setText("Finish" if unfinished else "Listen again")
         changed = text is not None and (text.asked, text.model) != (self.again_language.currentData(), self._model.id)
         self.again_button.setEnabled(unfinished or changed)

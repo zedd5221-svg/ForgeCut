@@ -86,7 +86,7 @@ def test_the_view_has_numbered_lines_and_no_private_things():
     assert [seen.said(line) for line in seen.lines] == ["Hello there.", "This is boring stuff.", "Um the best part.", "Thank you all."]
     assert "2 (2.0-5.6) This is boring stuff." in seen.text and "1: 0.0-15.0, file 1" in seen.text and "SUBTITLES: on. Style simple" in seen.text
     assert "talk" not in seen.text and "videos" not in seen.text  # not the name of the file or its folder
-    assert summary(seen, 3) == "4 lines of speech, 1 clips with their times, 3 small pictures"
+    assert summary(seen, 3) == "4 lines of speech, 1 clip with the times, 3 small pictures"
     less = view(apply(base(), cut(2)).plan)
     assert "2 (x) This is boring stuff." in less.text and len(less.clips) == 2
 
@@ -380,22 +380,105 @@ def test_a_team_asks_once_for_every_agent(ai, tmp_path):
     """Each agent does only its own part, and sees what the one before did."""
     usage = Usage(Settings(tmp_path / "s.db"))
     look = {"op": "look", "lines": [], "setting": "color", "value": "#FF0000"}
-    ai.answers = [{"say": "Shorter now.", "edits": [cut(1), look]}, {"say": "And red.", "edits": [look, cut(1)]}]
+    ai.answers = [{"say": "Shorter now.", "edits": [cut(1), look]}, {"say": "", "edits": []}, {"say": "", "edits": []}, {"say": "And red.", "edits": [look, cut(1)]}]
     asked = replace(question(), again=view)
     outcome = ask_team(chosen(ai), asked, usage)
-    assert len(ai.asked) == len(TEAM) == 2 and outcome.answer.say == "Shorter now. And red."
-    first, second = (json.dumps(body) for body in ai.asked)
-    assert "you are the Cutter" in first and "you are the Subtitle agent" in second
+    assert len(ai.asked) == len(TEAM) == 4 and outcome.answer.say == "Shorter now. And red."
+    asked = [json.dumps(body) for body in ai.asked]
+    assert all(f"you are the {name}" in body for name, body in zip(("Cutter", "Effects agent", "Sound agent", "Subtitle agent"), asked))
     before, after = text(base()), text(outcome.applied.plan)
     assert len(after) < len(before) and [e.op for e in outcome.answer.edits] == ["cut", "look"]  # nobody did the work of another
     assert {l.settings.color for l in outcome.applied.plan.layers} == {"#FF0000"}
-    assert usage.used == outcome.tokens == 2000
+    assert usage.used == outcome.tokens == 4000
 
 
 def test_a_team_keeps_what_is_ready_when_one_fails(ai, tmp_path):
     ai.answers = [{"say": "Shorter now.", "edits": [cut(1)]}, (401, "bad key")]
     outcome = ask_team(chosen(ai), replace(question(), again=view), Usage(Settings(tmp_path / "s.db")))
-    assert outcome.applied.plan != base() and "Subtitle agent could not" in outcome.applied.skipped[-1]
+    assert outcome.applied.plan != base() and "Effects agent could not" in outcome.applied.skipped[-1]
     ai.answers = [(401, "bad key")]
     with pytest.raises(AIError):
         ask_team(chosen(ai), replace(question(), again=view), Usage(Settings(tmp_path / "s.db")))
+
+
+# Zooms, sounds and the shape
+
+SONG = item(id="song", kind="audio", duration=60, width=0, height=0)
+POP = item(id="pop", kind="audio", duration=0.4, width=0, height=0)
+
+
+def zoom(line=0, words="", start=0.0, style="punch", strength=1.2):
+    return {"op": "zoom", "line": line, "words": words, "start": start, "style": style, "strength": strength, "reason": "important"}
+
+
+def effects(kind, setting, value=0, numbers=()):
+    return {"op": "effects", "kind": kind, "numbers": list(numbers), "setting": setting, "value": value}
+
+
+def of(plan, kind):
+    return [l for l in plan.layers if l.type == kind]
+
+
+def test_zoom_on_words_and_moments():
+    done = apply(base(), zoom(3, "best part"), zoom(start=1.0, style="push"), zoom(3, "best"))
+    first, second = of(done.plan, "zoom")
+    assert not done.errors and done.skipped == ("One thing was left alone, because there is a zoom there already.",)
+    said = {w.text.strip(): w for w in words()}
+    assert first.start <= said["best"].start and first.end >= said["part."].end and first.settings.strength == 1.2
+    assert (first.made_by, first.agent, first.locked, first.reason) == (MadeBy.AI, Agent.EFFECTS, False, "important")
+    assert second.start == pytest.approx(0.9) and second.settings.style == "push"
+    assert apply(base(), zoom(9)).errors and apply(base(), zoom(1, "nothing like it")).errors and apply(base(), zoom(start=99)).errors and apply(base(), zoom(1, strength=9)).errors
+    gone = apply(base(), cut(2), zoom(2))
+    assert "does not play any more" in gone.errors[0] and not of(gone.plan, "zoom")
+    moved = apply(base(), cut(1), zoom(3, "best"))  # the zoom stays with its word
+    layer, order = of(moved.plan, "zoom")[0], Arrangement(moved.plan)
+    assert layer.start == pytest.approx(first.start) and order.clip(layer.clip_id).edit.start > 0
+
+
+def test_the_ai_changes_the_effects_that_are_there():
+    plan = apply(base(), zoom(1), zoom(3), {"op": "clean_sound", "noise": 0.5, "even": 0.5}).plan
+    seen = view(plan)
+    assert len(seen.effects) == 3 and "1: cleanup, 0.0-15.0, noise 0.5" in seen.text and "2: zoom" in seen.text
+    weaker = apply(plan, effects("zoom", "strength", 1.1, [2]))
+    assert sorted(l.settings.strength for l in of(weaker.plan, "zoom")) == [1.1, 1.2]
+    assert not of(apply(plan, effects("zoom", "delete")).plan, "zoom") and not any(l.enabled for l in of(apply(plan, effects("zoom", "off")).plan, "zoom"))
+    assert apply(plan, effects("music", "delete")).errors and apply(plan, effects("zoom", "volume", 1)).errors and apply(plan, effects("zoom", "delete", numbers=[9])).errors
+    mine = plan.changed(layers=tuple(l.model_copy(update={"locked": True}) if l.id == seen.effects[1] else l for l in plan.layers))
+    left = apply(mine, effects("zoom", "delete"))
+    assert [l.id for l in of(left.plan, "zoom")] == [seen.effects[1]] and "you locked it" in left.skipped[0]
+    assert not of(apply(mine, effects("zoom", "delete"), allow_locked=True).plan, "zoom")
+    chosen_one = apply(plan, effects("zoom", "delete"), chosen=[seen.effects[2]])
+    assert [l.id for l in of(chosen_one.plan, "zoom")] == [seen.effects[1]] and "outside of what you selected" in chosen_one.skipped[0]
+
+
+def test_music_and_sound_effects_come_from_the_user():
+    music, sound = {"op": "music", "volume": 0.4}, {"op": "sound_effect", "line": 3, "words": "best", "start": 0, "kind": "pop", "reason": "x"}
+    nothing = apply(base(), music, sound)
+    assert len(nothing.errors) == 2 and "music folder can be chosen" in nothing.errors[1] and nothing.plan == base()
+    lengths = []
+    own = {"song": lambda length: lengths.append(length) or SONG, "effect": lambda kind: POP}
+    done = apply(base(), music, sound, cut(1), **own)
+    assert not done.errors and {s.id for s in done.sounds} == {"song", "pop"} and lengths == [pytest.approx(Arrangement(done.plan).length)]
+    song, pop = of(done.plan, "music")[0], of(done.plan, "sound")[0]
+    assert song.settings.volume == 0.4 and song.made_by == pop.made_by == MadeBy.AI and song.agent == Agent.SOUND and not song.locked
+    again = apply(done.plan, {"op": "music", "volume": 0.2}, **own)
+    assert len(of(again.plan, "music")) == 1  # instead of the other one
+    text = view(done.plan).text
+    assert "song" not in text.lower() and "THE USER'S OWN FILES: no music" in text  # no names of files are sent
+
+
+def test_a_reel_and_back():
+    done = apply(base(), {"op": "shape", "to": "reel"})
+    assert (done.plan.format.width, done.plan.format.height) == (1080, 1920) and len(of(done.plan, "reframe")) == 1
+    assert of(done.plan, "reframe")[0].made_by == MadeBy.AI and all(l.made_by == MadeBy.AUTO and not l.locked and l.settings.size == look_for("simple", True)["size"] for l in of(done.plan, "caption"))
+    assert "vertical 1080x1920" in view(done.plan).text
+    back = apply(done.plan, {"op": "shape", "to": "original"}).plan
+    assert back.format is None and not of(back, "reframe") and {l.settings.size for l in of(back, "caption")} == {look_for("simple", False)["size"]}
+
+
+def test_locked_tracks_keep_their_effects():
+    lock_all = Tracks(**{name: Track(locked=True) for name in ("effects", "music", "sounds", "voice")})
+    plan = base(tracks=lock_all)
+    done = apply(plan, zoom(1), {"op": "music", "volume": 1}, {"op": "clean_sound", "noise": 1, "even": 1}, {"op": "shape", "to": "reel"}, effects("zoom", "delete"),
+                 {"op": "sound_effect", "line": 1, "words": "", "start": 0, "kind": "pop", "reason": ""}, song=lambda _: SONG, effect=lambda _: POP)  # fmt: skip
+    assert done.plan == plan and not done.errors and len(done.skipped) == 4

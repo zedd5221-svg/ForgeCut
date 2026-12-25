@@ -19,7 +19,12 @@ def say(**what):
 with note.open("a", encoding="utf-8") as file:
     file.write(f"{job.item.path.name}|{job.model}|{job.language}|{job.card}\n")
 key = result.file_key(job.item.path)
-found = Analysis(sound=Sound(silences=(Span(start=0.5, end=1.1),), loudness=-20, peak=-3), cuts=(1.0,))
+if job.music:  # a beat every half second
+    say(steps=["sound", "beats"])
+    say(stage="beats", done=0.5)
+    result.save(key, Analysis(sound=Sound(silences=(Span(start=0, end=0.3),), loudness=-14, peak=-1), beats=tuple(n / 2 for n in range(1, 40))))
+    sys.exit(0)
+found = Analysis(sound=Sound(silences=(Span(start=0.5, end=1.1),), loudness=-20, peak=-3), cuts=(1.0,), faces=())
 say(steps=["sound", "scenes", "speech"])
 say(stage="scenes", done=0.5)
 print("a library says something that is not JSON", flush=True)

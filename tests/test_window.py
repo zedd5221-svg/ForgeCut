@@ -25,6 +25,7 @@ def window(app):
     window._tell = lambda title, text: window.told.append((title, text))  # a real message box waits for a click
     window.show()
     yield window
+    QTest.mouseRelease(window, Qt.MouseButton.LeftButton)  # QTest.mouseDClick keeps it down, and then the agents of the next test wait for the user
     window.live.forget()
     window.project.dirty = False
     window.close()

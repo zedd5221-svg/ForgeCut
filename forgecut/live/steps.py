@@ -20,9 +20,10 @@ CUTTING = {
     "silence": "Removing {n:.1f} s of silence", "pause": "Removing a {n:.1f} s pause", "filler": "Removing a filler word", "repeat": "Removing repeated words",
     "mistake": "Removing a mistake", "boring": "Removing a slow part, {n:.1f} s", "off_topic": "Removing an off-topic part, {n:.1f} s", "other": "Removing {n:.1f} s",
 }  # fmt: skip
-LAYER_AGENT = {"caption": Agent.SUBTITLE, "zoom": Agent.EFFECTS, "reframe": Agent.EFFECTS, "transition": Agent.EFFECTS, "color": Agent.COLOR, "music": Agent.SOUND, "sound": Agent.SOUND}
-LAYER_TRACK = {"caption": "subtitles", "music": "music", "sound": "sounds"}
-LAYER_NAME = {"zoom": "a zoom", "reframe": "the framing", "transition": "a transition", "color": "the colors", "music": "the music", "sound": "a sound effect"}
+LAYER_AGENT = {"caption": Agent.SUBTITLE, "zoom": Agent.EFFECTS, "reframe": Agent.EFFECTS, "transition": Agent.EFFECTS, "color": Agent.COLOR, "music": Agent.SOUND, "sound": Agent.SOUND, "cleanup": Agent.SOUND}  # fmt: skip
+LAYER_TRACK = {"caption": "subtitles", "music": "music", "sound": "sounds", "cleanup": "voice"}
+LAYER_NAME = {"zoom": "a zoom", "reframe": "the framing", "transition": "a transition", "color": "the colors", "music": "the music", "sound": "a sound effect", "cleanup": "the sound cleanup"}
+NEW_LAYER = {"zoom": "Placing a zoom", "music": "Adding music under the video", "sound": "Adding a sound effect", "cleanup": "Cleaning up the sound"}
 
 
 @dataclass(frozen=True)
@@ -314,7 +315,7 @@ def find_steps(before: EditPlan, after: EditPlan) -> list[Step]:
             more, plan = _video_steps(plan, after)
             steps += more
             if plan.format != after.format:
-                steps.append(Shape(Agent.DIRECTOR, "Changing the shape of the video" if after.format else "Back to the shape of the original", after.format))
+                steps.append(Shape(Agent.DIRECTOR, _shape_text(after.format), after.format))
             for step in _layer_steps(plan, after):
                 plan = step.do(plan) or plan
                 steps.append(step)
@@ -531,15 +532,34 @@ def _caption_steps(after: EditPlan, old: list, new: list) -> list[Step]:
     return steps
 
 
+def _shape_text(shape: Format | None) -> str:
+    if shape is None:
+        return "Back to the shape of the original"
+    return "Making it a vertical reel" if shape.height > shape.width else "Changing the shape of the video"
+
+
+def _frame_steps(old: list, new: list) -> list[Step]:
+    """All framing at once: with one step for every clip, a reel would take minutes."""
+    if not old and not new:
+        return []
+    moves = any(len(l.settings.path) > 1 for l, _ in new)
+    text = "Removing the framing" if not new else "Following the face" if moves else "Choosing the frame"
+    return [Layers(Agent.EFFECTS, text, tuple(old), tuple(new))]
+
+
 def _other_steps(old: list, new: list) -> list[Step]:
-    steps, left = [], list(old)
+    steps = _frame_steps(*([p for p in part if p[0].type == "reframe"] for part in (old, new)))
+    old, new = ([p for p in part if p[0].type != "reframe"] for part in (old, new))
+    left = list(old)
     for layer, media_id in new:
         was = next((o for o in left if o[0].id == layer.id), None) or next(
             (o for o in left if o[0].type == layer.type and o[1] == media_id and o[0].start < layer.end and o[0].end > layer.start), None)  # fmt: skip
         if was:
             left.remove(was)
-        verb = "Changing" if was else "Adding"
-        steps.append(Layers(LAYER_AGENT[layer.type], f"{verb} {LAYER_NAME[layer.type]}", (was,) if was else (), ((layer, media_id),)))
+        text = f"Changing {LAYER_NAME[layer.type]}" if was else NEW_LAYER.get(layer.type, f"Adding {LAYER_NAME[layer.type]}")
+        if layer.type == "zoom" and not was and layer.reason.startswith("“"):
+            text = f"Zooming in on {layer.reason[: layer.reason.find('”') + 1]}"
+        steps.append(Layers(LAYER_AGENT[layer.type], text, (was,) if was else (), ((layer, media_id),)))
     gone = [Layers(LAYER_AGENT[l.type], f"Removing {LAYER_NAME[l.type]}", ((l, m),)) for l, m in left]
     return gone + steps
 

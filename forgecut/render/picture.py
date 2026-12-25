@@ -46,10 +46,16 @@ class Part:
         return self.first + number * self.speed / self.shot.shape.fps
 
 
-def layers_by_clip(layers: tuple[LayerEdit, ...]) -> dict[str | None, list[LayerEdit]]:
+def layers_by_clip(order: Arrangement) -> dict[str | None, list[LayerEdit]]:
+    """What changes the picture of every clip."""
     owned = defaultdict(list)
-    for layer in layers:
-        owned[layer.clip_id].append(layer)
+    for layer in order.plan.layers:
+        clip = order.clip(layer.clip_id) if layer.type in ("zoom", "reframe") else None
+        if clip and layer.type == "zoom":
+            for part in order.reach(clip, layer.start, layer.end):
+                owned[part.id].append(layer)
+        elif clip:
+            owned[clip.id].append(layer)
     return owned
 
 
@@ -61,7 +67,7 @@ def shot_of(clip, item: MediaItem, shape: Format, owned: dict[str | None, list[L
 
 def parts_of(arrangement: Arrangement, media: dict[str, MediaItem], shape: Format) -> list[Part]:
     fps, tracks = shape.fps, arrangement.plan.tracks
-    firsts, owned = frames_of(arrangement, fps), layers_by_clip(arrangement.plan.layers)
+    firsts, owned = frames_of(arrangement, fps), layers_by_clip(arrangement)
     parts = []
     for clip, a, b in zip(arrangement.clips, firsts, firsts[1:]):
         if b > a:

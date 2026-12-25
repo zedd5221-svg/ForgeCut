@@ -67,6 +67,7 @@ class Stage:
         self.canvas.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.canvas.resize(round(self.LINE.width()), round(self.LINE.height()))
         self.canvas.waves = recording.waves
+        self.canvas.expect(recording.after)
         self.canvas.show()
         self.painting = Painting()
         self.picture: QImage | None = None

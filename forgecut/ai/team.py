@@ -26,6 +26,8 @@ class Role:
 
 TEAM = (
     Role(Agent.CUTTER, "Cutter", frozenset({"cut", "cut_time", "bring_back", "move", "clip"}), "what is said and shown, in which order, and the speed, place and volume of clips"),
+    Role(Agent.EFFECTS, "Effects agent", frozenset({"zoom", "shape", "effects"}), "the zooms, and the shape of the video"),
+    Role(Agent.SOUND, "Sound agent", frozenset({"music", "sound_effect", "clean_sound", "effects"}), "the music, the sound effects and the sound cleanup"),
     Role(Agent.SUBTITLE, "Subtitle agent", frozenset({"subtitles", "look", "fix_text"}), "the subtitles: whether they are there, their text and how they look"),
 )
 
@@ -43,7 +45,7 @@ def told(question: Question, role: Role) -> Question:
 def ask_team(choice: Choice, question: Question, usage: Usage, progress: Callable[[str, int], None] = lambda *_: None, stopped: Callable[[], bool] = lambda: False) -> Outcome:
     """Like `ask`, with one request for every agent. Raises AIError when nothing could be done."""
     tokens, now = 0, question
-    says, edits, skipped = [], [], []
+    says, edits, skipped, sounds = [], [], [], {}
     applied: Applied | None = None
     for number, role in enumerate(TEAM):
         if applied is not None:
@@ -62,7 +64,8 @@ def ask_team(choice: Choice, question: Question, usage: Usage, progress: Callabl
         tokens += one.tokens
         applied = one.applied
         skipped += one.applied.skipped
+        sounds |= {item.id: item for item in one.applied.sounds}
         edits += one.answer.edits
         if one.answer.say.strip() and (one.answer.edits or number == 0):
             says.append(one.answer.say.strip())
-    return Outcome(AIEdit(say=" ".join(says), edits=edits), Applied(applied.plan, applied.errors, tuple(skipped)), tokens)
+    return Outcome(AIEdit(say=" ".join(says), edits=edits), Applied(applied.plan, applied.errors, tuple(skipped), tuple(sounds.values())), tokens)

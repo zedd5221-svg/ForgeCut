@@ -102,13 +102,22 @@ def _captions(before: EditPlan, after: EditPlan, new: Arrangement) -> list[Chang
 
 def _others(before: EditPlan, after: EditPlan, new: Arrangement, names: dict[str, str]) -> list[Change]:
     old = {l.id: l for l in before.layers if l.type != "caption"}
-    done = []
+    done, frames = [], []
     for layer in after.layers:
         if layer.type == "caption":
             continue
         was = old.pop(layer.id, None)
         if was is None or was.settings != layer.settings or (was.enabled != layer.enabled) or abs(was.start - layer.start) + abs(was.end - layer.end) > 0.02:
-            done.append(Change(layer.type, layer_text(layer, names), (layer.id,), _at(layer, new)))
+            if layer.type == "reframe":
+                frames.append(layer)
+            else:
+                done.append(Change(layer.type, layer_text(layer, names), (layer.id,), _at(layer, new)))
+    if before.format != after.format:
+        old = {i: l for i, l in old.items() if l.type != "reframe"}  # they go with the shape
+        tall = after.format is not None and after.format.height > after.format.width
+        done.append(Change("reframe", "Now a vertical reel, 9:16" if tall else "The shape of the video changed", tuple(l.id for l in frames), 0.0))
+    elif frames:
+        done.append(Change("reframe", f"New framing in {_count(len(frames), 'clip')}", tuple(l.id for l in frames), _at(frames[0], new)))
     if old:
         done.append(Change("deleted", f"Deleted {_count(len(old), 'effect')}", (), 0.0))
     return done

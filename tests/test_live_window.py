@@ -6,11 +6,12 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from forgecut.captions.edits import set_text
-from forgecut.live.run import INSTANT
+from forgecut.live.run import INSTANT, Worker
 from forgecut.plan.edits import delete, remove_parts, set_clips
-from forgecut.plan.schema import Agent, Clip, EditPlan
+from forgecut.plan.schema import Agent, Clip, EditPlan, Music, MusicSettings, Zoom
 from forgecut.plan.timing import Arrangement
 from forgecut.project.model import Project
+from forgecut.ui.activity import ActivityPanel
 from forgecut.ui.replay import ReplayWindow
 
 from .test_ai_window import ask, chat, connect, cut, service, with_server  # noqa: F401
@@ -254,9 +255,9 @@ def test_team_mode_shows_its_price(chat, live, service):  # noqa: F811
     one = live.assistant.estimate(chat._ask_about("Remove the last part"))
     live.assistant.set_team(True)
     pause(0.4)
-    assert live.assistant.estimate(chat._ask_about("Remove the last part")) > 1.8 * one and "2 requests" in chat.cost.text()
+    assert live.assistant.estimate(chat._ask_about("Remove the last part")) > 1.8 * one and "4 requests" in chat.cost.text()
     ask(chat, "Remove the last part", {"say": "Done.", "edits": [cut(4)]}, {"say": "", "edits": []})
-    assert len(service.asked) == 2 and len(Arrangement(live.project.plan).clips) == 2
+    assert len(service.asked) == 4 and len(Arrangement(live.project.plan).clips) == 2
 
 
 # The replay
@@ -285,3 +286,35 @@ def test_replay_and_its_video(live, tmp_path):
     wait(lambda: window.recorder is None, 20)
     assert not list(tmp_path.glob("other*"))
     window.close()
+
+
+# Zooms, framing and sound
+
+
+def test_the_agents_fit_into_a_low_window(live):
+    panel = ActivityPanel(live.live)
+    five = [Worker(a, 2, 5, state="") for a in (Agent.DIRECTOR, Agent.CUTTER, Agent.SUBTITLE, Agent.EFFECTS, Agent.SOUND)]
+    panel._show_agents(five, "")
+    panel.controls.setVisible(True)
+    seen = []
+    for height in (640, 480, 400):
+        panel.resize(300, height)
+        panel.show()
+        pause(0.05)
+        rows = list(panel._rows.values())
+        assert panel.height() == height and all(r.height() >= r.minimumSizeHint().height() for r in rows)
+        seen.append((not rows[0].task.isHidden(), not panel.log.isHidden()))
+    assert seen == [(True, True), (False, True), (False, False)]
+
+
+def test_all_rows_are_there_while_the_agents_work(live):
+    after = planned(live)
+    clip = Arrangement(after).clips[0].edit
+    after = after.changed(layers=(*after.layers, Zoom(clip_id=clip.id, start=clip.start, end=clip.start + 0.5, reason="“word” is important"), Music(start=0, end=2, settings=MusicSettings(media_id=clip.media_id))))
+    before = live.timeline.minimumHeight()
+    live.live.set_speed(1.0)
+    go(live, after)
+    assert "music" in live.timeline.canvas.rows and "effects" in live.timeline.canvas.rows and live.timeline.minimumHeight() == before + 2 * 28
+    live.live.skip()
+    wait(lambda: live.told_of)
+    assert {l.type for l in live.project.plan.layers} >= {"zoom", "music"}

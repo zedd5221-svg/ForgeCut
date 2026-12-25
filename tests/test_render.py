@@ -9,11 +9,14 @@ import pytest
 
 from forgecut.core.ffmpeg import FFmpegError, find_tool, run_tool
 from forgecut.media.probe import probe
+from forgecut.plan.effects import music_at, set_cleanup
 from forgecut.plan.schema import Caption, CaptionSettings, Clip, ClipSettings, Cut, EditPlan, Format, Track, Tracks, Word
 from forgecut.plan.timing import Arrangement, format_of, frames_of, source_time, tidy_fps
 from forgecut.render import encoder, worker
+from forgecut.render.clean import clean, open_clean
+from forgecut.render.loudness import Meter
 from forgecut.render.picture import fitted, group_args, groups, parts_of
-from forgecut.render.sound import RATE, Mixer, open_sound, unpack
+from forgecut.render.sound import RATE, Extra, Level, Mixer, open_sound, unpack
 from forgecut.render.worker import ExportError, ExportJob, export
 
 SIDE = 64
@@ -261,3 +264,28 @@ def test_commands_are_lists_with_the_path_untouched(numbered):
 @pytest.mark.parametrize("fps, tidy", [(29.87, 30000 / 1001), (30, 30), (25, 25), (59.9, 60000 / 1001), (0, 30), (120, 60), (12, 24), (48, 48)])
 def test_frame_rates_become_normal_ones(fps, tidy):
     assert tidy_fps(fps) == tidy
+
+
+def test_music_and_cleanup_are_in_the_export_as_in_the_preview(numbered, tmp_path):
+    item = probe(numbered)
+    song = tmp_path / "song ü.wav"
+    run_tool("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=f=660:d=6", song])
+    music = probe(song)
+    plan = EditPlan(video=(clip(item, 0, 2), clip(item, 3, 5)))
+    plan, _ = music_at(plan, music.id, 0, music.duration)
+    plan, _ = set_cleanup(plan, {"loudness": -16})
+    out = make(plan, [item, music], tmp_path)
+    clean(item)
+    sounds, extra, level = {i.id: open_sound(unpack(i)) for i in (item, music)}, {item.id: Extra(*open_clean(item))}, Level()
+    mixer = Mixer(Arrangement(plan), sounds, extra=extra, level=level)
+    level.db = mixer.wanted_level()
+    mine, theirs = mixer.read(0, mixer.length), sound_in(out)
+    theirs = np.asarray(theirs, np.float32).reshape(len(theirs), -1)
+    scale = 32768 if np.abs(theirs).max() > 2 else 1
+    count = min(len(mine), len(theirs))
+    assert abs(len(mine) - len(theirs)) < 2500
+    a, b = (np.sqrt((x[: count // 960 * 960, 0].reshape(-1, 960) ** 2).mean(axis=1)) for x in (mine, theirs / scale))
+    assert np.abs(a - b).mean() < 0.01 and np.corrcoef(a, b)[0, 1] > 0.98
+    meter = Meter()
+    meter.feed(np.repeat(theirs[:, :1], 2, axis=1) / scale if theirs.shape[1] == 1 else theirs / scale)
+    assert meter.loudness() == pytest.approx(-16, abs=0.7)

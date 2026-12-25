@@ -214,7 +214,7 @@ class EditPlayer(QObject):
     def _start_clock(self) -> None:
         self._clock = Clock(self.position, self.speed, self._heard)
         self._started = False
-        self._maker.play(self.frame, self.speed, Mixer(self.scene.order, self._sounds), self._size)
+        self._maker.play(self.frame, self.speed, Mixer(self.scene.order, self._sounds, extra=self.scene.extra, level=self.scene.level), self._size)
         self._timer.start()
 
     def _stop_clock(self) -> None:

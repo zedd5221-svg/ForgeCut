@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QMenu, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QMenu, QProgressBar, QSizePolicy, QSpacerItem, QVBoxLayout, QWidget
 
 from ..live.run import INSTANT, SPEEDS, Entry, Worker
 from ..plan.schema import Agent
@@ -54,8 +54,8 @@ class AgentRow(QFrame):
         top.addWidget(self.count)
         top.addWidget(self.follow)
         column = QVBoxLayout(self)
-        column.setContentsMargins(10, 4, 6, 8)
-        column.setSpacing(4)
+        column.setContentsMargins(10, 3, 6, 7)
+        column.setSpacing(3)
         column.addLayout(top)
         column.addWidget(self.task)
         column.addWidget(self.bar)
@@ -109,7 +109,8 @@ class ActivityPanel(Panel):
         self.pause.clicked.connect(lambda: live.pause(not live.paused))
         self.stop = Button("Stop", "stop", tip="Stop here. The edits that are finished stay.")
         self.stop.clicked.connect(live.stop)
-        self.skip = Button("Skip animation", "skip", tip="Finish at once, with exactly the same result")
+        self.skip = Button("Skip", "skip", tip="Skip the animation: finish at once, with exactly the same result")
+        self.skip.setAccessibleName("Skip animation")
         self.skip.clicked.connect(live.skip)
         self.controls = QWidget()
         column = QVBoxLayout(self.controls)
@@ -117,10 +118,10 @@ class ActivityPanel(Panel):
         column.setSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(6)
-        for button in (self.pause, self.stop):
+        for button in (self.pause, self.stop, self.skip):
+            button.setProperty("narrow", True)
             row.addWidget(button, 1)
         column.addLayout(row)
-        column.addWidget(self.skip)
         self.speeds = QButtonGroup(self)
         row = QHBoxLayout()
         row.setSpacing(4)
@@ -134,6 +135,7 @@ class ActivityPanel(Panel):
         column.addLayout(row)
 
         self._rows: dict[Agent, AgentRow] = {}
+        self._fits: tuple = ()  # what the room was measured for
         self._agents = QVBoxLayout()
         self._agents.setSpacing(6)
         self.log = RowList(self._look)
@@ -163,7 +165,10 @@ class ActivityPanel(Panel):
         self.body.addWidget(self.controls)
         self.body.addLayout(self._agents)
         self.body.addWidget(self.log, 1)
+        self._room = QSpacerItem(0, 0)  # when there is no list
+        self.body.addSpacerItem(self._room)
         self.body.addWidget(self.after)
+        self.setMinimumHeight(1)  # the panel fits itself into the room there is
         live.changed.connect(self.refresh)
         live.moved.connect(self.refresh)
         self.refresh()
@@ -187,11 +192,33 @@ class ActivityPanel(Panel):
         self.speeds.button(SPEEDS.index(live.speed)).setChecked(True)
         self.status.setText(self._status())
         rows = [] if thinking or run is None else run.log
+        self._fit()
         at_end = self.log.verticalScrollBar().value() >= self.log.verticalScrollBar().maximum() - 60
         if len(rows) != len(self.log.rows.rows) or (rows and rows[0] is not self.log.rows.rows[0]):
             self.log.show_rows(list(rows))
             if at_end:
                 QTimer.singleShot(0, self.log.scrollToBottom)  # when the buttons above and below have their places
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        """With little room the agents get one line each, and then the list goes. Nothing is squeezed."""
+        now = (self.size(), tuple(self._rows), self.controls.isHidden(), self.after.isHidden(), self.status.text())
+        if now == self._fits:
+            return
+        self._fits = now
+        for task, log in ((True, True), (False, True), (False, False)):
+            for row in self._rows.values():
+                row.task.setVisible(task)
+                row.updateGeometry()
+            self.log.setVisible(log)
+            self._room.changeSize(0, 0, vData=QSizePolicy.Policy.Minimum if log else QSizePolicy.Policy.Expanding)
+            self.body.invalidate()
+            self.body.activate()
+            if self.body.totalMinimumSize().height() <= self.height():
+                break
 
     def _status(self) -> str:
         live, run = self._live, self._live.run

@@ -3,11 +3,12 @@
 import logging
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
-    QAbstractButton, QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QProgressBar, QRadioButton, QStackedWidget, QVBoxLayout, QWidget,
+    QAbstractButton, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QProgressBar, QRadioButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ..analysis.analyzer import Analyzer
@@ -16,15 +17,18 @@ from ..analysis.result import Analysis
 from ..ai.prompt import SYSTEM, best_parts
 from ..ai.provider import AIError
 from ..auto.best_parts import with_ai
-from ..auto.edit import TARGETS, Options, Report, auto_edit, playing_clips, report
+from ..auto.edit import TARGETS, Options, Report, add_after, auto_edit, playing_clips, report
+from ..auto.folders import Sounds, Wanted, as_song, gather, sound_files
 from ..captions.layout import fits, lay_out, paint
 from ..captions.look import STYLES, Style, look_for
 from ..core.settings import Settings
+from ..media.probe import MediaError
 from ..plan.schema import CaptionSettings, EditPlan
 from ..project.model import MediaItem
 from . import theme
 from .analysis import STEPS, LanguageBox, language_name
 from .assistant import Assistant
+from .subtitles import Choice
 from .widgets import Button, Notice, OneLine, clock, file_size, label
 
 log = logging.getLogger(__name__)
@@ -45,7 +49,7 @@ class Target:
 
 def ready(item: MediaItem, found: Analysis | None, language: str) -> bool:
     """Whether everything Auto Edit needs from this file is known."""
-    if found is None or (item.kind == "video" and found.cuts is None):
+    if found is None or (item.kind == "video" and (found.cuts is None or found.faces is None)):
         return False
     return not item.has_audio or (found.sound is not None and found.transcript is not None and language in (found.transcript.asked, "auto"))
 
@@ -91,7 +95,7 @@ class StyleTile(QAbstractButton):
 
 
 class AutoEdit(QDialog):
-    finished_edit = Signal(object)  # EditPlan, to apply
+    finished_edit = Signal(object, object)  # EditPlan, to apply, and the MediaItems of its music and sound effects
     review_clicked = Signal()
     export_clicked = Signal()
     dictionary_clicked = Signal()
@@ -99,22 +103,25 @@ class AutoEdit(QDialog):
     settings_clicked = Signal()  # of the AI
 
     _planned = Signal(int, object, object, str)  # try, EditPlan or None, Report or None, problem
+    _gathered = Signal(int, object, str)  # try, Sounds or None, problem
     _asking = Signal(int, str, int)  # try, what the AI does, letters
     _asked_ai = Signal(int, int, str)  # try, tokens, why the AI could not help
 
     OPTIONS, WORKING, DONE = range(3)
 
-    def __init__(self, settings: Settings, analyzer: Analyzer, model, card, assistant: Assistant, parent: QWidget | None = None):
-        """`model` and `card` are asked when an analysis starts, because the user can change them."""
+    def __init__(self, settings: Settings, analyzer: Analyzer, model, card, assistant: Assistant, parent: QWidget | None = None, known=list):
+        """`model` and `card` are asked when an analysis starts, because the user can change them. `known` gives the media of the project."""
         super().__init__(parent)
         self.setWindowTitle("Auto Edit")
-        self.setFixedWidth(480)
+        self.setFixedWidth(820)
         self._settings, self._analyzer, self._model, self._card, self._assistant = settings, analyzer, model, card, assistant
         self._target: Target | None = None
         self._try = 0  # a cancelled one must not finish later
         self._planned.connect(self._plan_ready)
         self._asking.connect(self._show_asking)
         self._asked_ai.connect(self._ai_done)
+        self._known, self._sounds = known, None
+        self._gathered.connect(self._sounds_ready)
         self._ai_problem = ""
         analyzer.changed.connect(self._analysis_changed)
         analyzer.failed.connect(self._analysis_failed)
@@ -145,6 +152,30 @@ class AutoEdit(QDialog):
         self.notice = Notice()
         column.addWidget(self._what)
         column.addWidget(self.notice)
+        sides = QHBoxLayout()
+        sides.setSpacing(12)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        for side in (left, right):
+            side.setSpacing(12)
+            sides.addLayout(side, 1)
+        column.addLayout(sides)
+
+        card, inside = self._card_frame()
+        inside.addWidget(label("Shape", "cardTitle"))
+        self.shapes = QButtonGroup(self)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        for number, (name, tip) in enumerate((("Same as the video", "The picture stays as wide and high as it is"), ("Reel 9:16", "Vertical, 1080 × 1920. The frame follows the face"))):
+            button = Button(name, tip=tip)
+            button.setCheckable(True)
+            button.setProperty("segment", True)
+            self.shapes.addButton(button, number)
+            row.addWidget(button, 1)
+        self.shapes.idClicked.connect(self._shape_chosen)
+        inside.addLayout(row)
+        self._shape_about = label(name="hint", wrap=True)
+        inside.addWidget(self._shape_about)
+        left.addWidget(card)
 
         card, inside = self._card_frame()
         self.cut = QCheckBox("Auto Cut")
@@ -181,7 +212,8 @@ class AutoEdit(QDialog):
         self._assistant.changed.connect(self._show_ai)
         self._cut_parts = [*self.strengths.buttons(), self.length, self._cut_about, self.best, self._best_about]
         self.cut.toggled.connect(self._show_choices)
-        column.addWidget(card)
+        left.addWidget(card)
+        left.addStretch()
 
         card, inside = self._card_frame()
         self.subtitles = QCheckBox("Auto Subtitles")
@@ -203,14 +235,32 @@ class AutoEdit(QDialog):
         inside.addLayout(row)
         self._subtitle_parts = [*self.styles.buttons(), self.language, words]
         self.subtitles.toggled.connect(self._show_choices)
-        column.addWidget(card)
+        right.addWidget(card)
 
         card, inside = self._card_frame()
-        effects = QCheckBox("Auto Effects")
-        effects.setEnabled(False)
-        inside.addWidget(effects)
-        inside.addWidget(label("Zooms, transitions, colors and music. Coming in Phase 9.", "hint", wrap=True))
-        column.addWidget(card)
+        self.effects = QCheckBox("Auto Effects")
+        self.zooms = QCheckBox("Zooms on important words")
+        self.clean = QCheckBox("Clean up the sound")
+        self.clean.setToolTip("Less noise, an even voice, and the loudness that websites use")
+        self.music, self.sounds = Choice("Music"), Choice("Sound effects")
+        self.music.activated.connect(lambda _: self._folder_chosen(self.music, "music_folder", "Choose your music folder"))
+        self.sounds.activated.connect(lambda _: self._folder_chosen(self.sounds, "sounds_folder", "Choose your folder with sound effects"))
+        inside.addWidget(self.effects)
+        row = QHBoxLayout()
+        row.addWidget(self.zooms)
+        row.addWidget(self.clean)
+        inside.addLayout(row)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self.music, 1)
+        row.addWidget(self.sounds, 1)
+        inside.addLayout(row)
+        inside.addWidget(label("Music and sound effects come from your own folders. Only use what you may use.", "hint", wrap=True))
+        self._effect_parts = [self.zooms, self.clean, self.music, self.sounds]
+        for box in (self.effects, self.zooms, self.clean):
+            box.toggled.connect(self._show_choices)
+        right.addWidget(card)
+        right.addStretch()
 
         self._again = QWidget()
         again = QVBoxLayout(self._again)
@@ -234,6 +284,7 @@ class AutoEdit(QDialog):
     def _make_working(self) -> QWidget:
         page = QWidget()
         column = QVBoxLayout(page)
+        column.setContentsMargins(150, 0, 150, 0)
         column.setSpacing(10)
         self._step = label(name="emptyTitle", wrap=True)
         self._bar = QProgressBar(textVisible=False, maximum=1000)
@@ -250,6 +301,7 @@ class AutoEdit(QDialog):
     def _make_done(self) -> QWidget:
         page = QWidget()
         column = QVBoxLayout(page)
+        column.setContentsMargins(150, 0, 150, 0)
         column.setSpacing(10)
         self._result = label(name="bigNumber")
         self._result.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -286,12 +338,92 @@ class AutoEdit(QDialog):
         styles = [s.id for s in STYLES]
         self.styles.button(styles.index(saved["style"]) if saved.get("style") in styles else 0).setChecked(True)
         self.keep.setChecked(True)
+        self.effects.setChecked(saved.get("effects", True))
+        self.zooms.setChecked(saved.get("zooms", True))
+        self.clean.setChecked(saved.get("clean", True))
+        self._fill_sounds(saved.get("music", ""), saved.get("sounds", False))
+        self._before_reel: tuple[int, int] | None = None  # style and length
+        self.shapes.button(int(saved.get("reel", False))).setChecked(True)
+        self.length.setCurrentIndex(max(0, self.length.findData(saved.get("length"))))
         self._show_choices()
+
+    # Shape
+
+    @property
+    def reel(self) -> bool:
+        return self.shapes.checkedId() == 1
+
+    def _shape_chosen(self, number: int) -> None:
+        """A reel is short, with big words. Both can be changed after this."""
+        if number:
+            self._before_reel = self.styles.checkedId(), self.length.currentIndex()
+            self.styles.button([s.id for s in STYLES].index("bold_reel")).setChecked(True)
+            if self.length.currentData() is None:
+                self.length.setCurrentIndex(self.length.findData(60))
+        elif self._before_reel:
+            self.styles.button(self._before_reel[0]).setChecked(True)
+            self.length.setCurrentIndex(self._before_reel[1])
+            self._before_reel = None
+        self._show_choices()
+
+    # Music and sound effects. The data of a choice is a file, "folder" for one from the folder, "" for none, or "choose".
+
+    def _folder(self, name: str) -> Path | None:
+        folder = self._settings.get(name, "")
+        return Path(folder) if folder and Path(folder).is_dir() else None
+
+    def _fill_sounds(self, music: str, sounds: bool) -> None:
+        folder = self._folder("music_folder")
+        self.music.clear()
+        self.music.addItem("No music", "")
+        if folder:
+            self.music.addItem(f"Pick one from {folder.name}", "folder")
+            for file in sound_files(folder)[:300]:
+                self.music.addItem(file.stem, str(file))
+        self.music.addItem("Choose a music folder…", "choose")
+        folder = self._folder("sounds_folder")
+        self.sounds.clear()
+        self.sounds.addItem("No sound effects", "")
+        if folder:
+            self.sounds.addItem(f"Sounds from {folder.name}", "folder")
+        self.sounds.addItem("Choose a sound folder…", "choose")
+        for box in (self.music, self.sounds):
+            box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(12)
+        self.music.setCurrentIndex(max(0, self.music.findData(music)))
+        self.sounds.setCurrentIndex(max(0, self.sounds.findData("folder" if sounds else "")))
+        self._sounds_before = self.music.currentData(), self.sounds.currentData()
+
+    def _folder_chosen(self, box: QComboBox, name: str, title: str) -> None:
+        music, sounds = self.music.currentData(), self.sounds.currentData()
+        if box.currentData() == "choose":
+            folder = QFileDialog.getExistingDirectory(self, title, self._settings.get(name, ""))
+            chosen = "folder" if folder else self._sounds_before[box is self.sounds]
+            if folder:
+                self._settings.set(name, folder)
+            music, sounds = (chosen, sounds) if box is self.music else (music, chosen)
+            self._fill_sounds(music, sounds == "folder")
+            if folder and not sound_files(Path(folder)):
+                self.notice.show_text("There are no sound files in that folder.")
+        self._sounds_before = music, sounds
+
+    def _wanted(self) -> Wanted | None:
+        """The sounds that have to be found first."""
+        on = self.effects.isChecked()
+        song, folder = self.music.currentData() if on else "", self._folder("sounds_folder") if on and self.sounds.currentData() == "folder" else None
+        song = self._folder("music_folder") if song == "folder" else Path(song) if song else None
+        if song is None and folder is None:
+            return None
+        length = sum(i.duration for i in self._target.media.values())
+        return Wanted(song, folder, min(length, self.length.currentData() or length), self._settings.get("last_song", ""))
 
     def options(self) -> Options:
         return Options(
             cut=self.cut.isChecked(), strength=STRENGTH_NAMES[self.strengths.checkedId()][0], target=self.length.currentData(),
             subtitles=self.subtitles.isChecked(), style=STYLES[self.styles.checkedId()].id, keep_manual=self.keep.isChecked(),
+            reel=self.reel, zooms=self.effects.isChecked() and self.zooms.isChecked(), cleanup=self.effects.isChecked() and self.clean.isChecked(),
+            music=as_song(self._sounds.song, self._analyzer.result(self._sounds.song.id)) if self._sounds and self._sounds.song else None,
+            effects=self._sounds.as_effects() if self._sounds else (),
         )  # fmt: skip
 
     def _show_choices(self, *_) -> None:
@@ -299,7 +431,11 @@ class AutoEdit(QDialog):
             part.setEnabled(self.cut.isChecked())
         for part in self._subtitle_parts:
             part.setEnabled(self.subtitles.isChecked())
-        self.start.setEnabled(self.cut.isChecked() or self.subtitles.isChecked())
+        for part in self._effect_parts:
+            part.setEnabled(self.effects.isChecked())
+        self.start.setEnabled(self.cut.isChecked() or self.subtitles.isChecked() or self.effects.isChecked() or self.reel)
+        self._shape_about.setText("The frame follows the face. You can move it by hand later." if self.reel else "")
+        self._shape_about.setVisible(self.reel)
         self._show_ai()
 
     @property
@@ -327,6 +463,12 @@ class AutoEdit(QDialog):
             tokens = round(guess / 3.5 + (len(SYSTEM) + len(best_parts(60)) + 4500) / 3.5, -2)
             self._best_about.setText(f"Sends the words and times of your video to {choice.name}: about {tokens:,.0f} tokens. The video itself is not sent.")
         self._show_hint()
+        self._fit()
+
+    def _fit(self) -> None:
+        """The window is as high as its texts need. Qt doesn't work that out for pages in a stack."""
+        inside = self.layout().contentsMargins()
+        self.pages.setMinimumHeight(self.pages.widget(self.OPTIONS).layout().totalHeightForWidth(self.width() - inside.left() - inside.right()))
         self.adjustSize()
 
     def show_for(self, target: Target) -> None:
@@ -348,19 +490,24 @@ class AutoEdit(QDialog):
         self.notice.hide()
         self.pages.setCurrentIndex(self.OPTIONS)
         self.show()
-        self.adjustSize()
+        self._fit()
+        self.start.setFocus()
 
     # Working
 
     def begin(self) -> None:
         choice = self.options()
-        self._settings.set("auto_edit", {"best": self.best.isChecked(), "cut": choice.cut, "strength": choice.strength, "subtitles": choice.subtitles, "style": choice.style})
+        self._settings.set("auto_edit", {
+            "best": self.best.isChecked(), "cut": choice.cut, "strength": choice.strength, "subtitles": choice.subtitles, "style": choice.style, "reel": choice.reel, "length": choice.target,
+            "effects": self.effects.isChecked(), "zooms": self.zooms.isChecked(), "clean": self.clean.isChecked(), "music": self.music.currentData(), "sounds": self.sounds.currentData() == "folder",
+        })  # fmt: skip
         self._settings.set("speech_language", self.language.currentData())
         self.notice.hide()
         self._try += 1
         self.pages.setCurrentIndex(self.WORKING)
         self._show_step("Starting", 0, "")
         self._asked: set[str] = set()
+        self._sounds: Sounds | None = None
         self._go_on()
 
     def _go_on(self) -> None:
@@ -380,6 +527,8 @@ class AutoEdit(QDialog):
                 self._asked.add(media_id)
                 self._analyzer.analyze(item, self._model().id, language, self._card())
             return
+        if not self._ready_sounds():
+            return
         self._show_step("Making the edits", 1, "")
         self._ai_problem = ""
         target, choice, this = self._target, self.options(), self._try
@@ -387,18 +536,62 @@ class AutoEdit(QDialog):
         dictionary = self._settings.get("dictionary", {})
         threading.Thread(target=self._plan, args=(this, target, found, choice, dictionary, self._assistant.choice if self.asks_ai else None), daemon=True).start()
 
+    def _ready_sounds(self) -> bool:
+        """The music and sound effects are found, and the beats of the music are known."""
+        if self._sounds is None:
+            wanted = self._wanted()
+            if wanted is None:
+                self._sounds = Sounds()
+                return True
+            self._show_step("Choosing music and sounds", 1, "")
+            threading.Thread(target=self._gather, args=(self._try, wanted, list(self._known())), daemon=True).start()
+            return False
+        song = self._sounds.song
+        if song is None:
+            return True
+        self._analyzer.look(song)
+        found = self._analyzer.result(song.id)
+        if (found is None or found.beats is None or found.sound is None) and song.id not in self._asked:
+            self._asked.add(song.id)
+            self._show_step(STEPS["beats"], 0, song.path.name)
+            self._analyzer.listen_to_music(song)
+        return self._analyzer.work(song.id) is None  # without beats it is still music
+
+    def _gather(self, this: int, wanted: Wanted, known: list[MediaItem]) -> None:
+        try:
+            self._gathered.emit(this, gather(wanted, known, lambda: this != self._try), "")
+        except MediaError as e:
+            self._gathered.emit(this, None, str(e))
+        except Exception:
+            log.exception("Could not look for sounds")
+            self._gathered.emit(this, None, "Your music and sounds could not be read. The log has details (Help > Open log folder).")
+
+    def _sounds_ready(self, this: int, sounds: Sounds | None, problem: str) -> None:
+        if this != self._try or self.pages.currentIndex() != self.WORKING:
+            return
+        if sounds is None:
+            self._problem(problem)
+            return
+        self._sounds = sounds
+        if sounds.song:
+            self._settings.set("last_song", str(sounds.song.path))
+        self._go_on()
+
     def _plan(self, this: int, target: Target, found: dict[str, Analysis], choice: Options, dictionary: dict[str, str], ai) -> None:
         try:
+            joins = target.base is not None and choice.keep_manual
+            start = target.plan.changed(format=target.base.format) if joins else target.plan  # new clips get the shape of the edit
             if ai:
-                plan, tokens, problem = with_ai(target.plan, target.media, found, choice, fits, dictionary, ai, self._assistant.usage, self._assistant.question,
+                plan, tokens, problem = with_ai(start, target.media, found, choice, fits, dictionary, ai, self._assistant.usage, self._assistant.question,
                                                 lambda text, size: self._asking.emit(this, text, size), lambda: this != self._try)  # fmt: skip
                 self._asked_ai.emit(this, tokens, problem)
             else:
-                plan = auto_edit(target.plan, target.media, found, choice, fits, dictionary)
+                plan = auto_edit(start, target.media, found, choice, fits, dictionary)
             if playing_clips(plan):
                 told = report(plan, target.media)
-                if target.base and choice.keep_manual:
-                    plan = target.base.model_copy(update={"video": target.base.video + plan.video, "layers": target.base.layers + plan.layers})
+                if joins:
+                    media = {i.id: i for i in self._known()} | target.media
+                    plan = add_after(target.base, plan, media, {m: f for m in media if (f := self._analyzer.result(m))})
                 self._planned.emit(this, plan, told, "")
             else:
                 self._planned.emit(this, None, None, "Nothing would be left with these settings. Try Light, or switch Auto Cut off.")
@@ -420,12 +613,16 @@ class AutoEdit(QDialog):
             parts.append(_count(told.captions, "subtitle"))
             languages = {f.transcript.language for m in self._target.media if (f := self._analyzer.result(m)) and f.transcript and f.transcript.lines}
             parts += [language_name(code) for code in sorted(languages)]
+        parts += [_count(n, name) for n, name in ((told.zooms, "zoom"), (told.sounds, "sound effect")) if n]
+        if told.music:
+            parts.append("music")
         self._details.setText(" · ".join(parts))
         self._ai_told.setText(f"The AI could not help, so this is the edit without it. {self._ai_problem}" if self._ai_problem else "")
         self._ai_told.setVisible(bool(self._ai_problem))
         self.edited = self._target
         self.pages.setCurrentIndex(self.DONE)
-        self.finished_edit.emit(plan)
+        used = plan.media_ids()
+        self.finished_edit.emit(plan, [item for item in (self._sounds.items if self._sounds else []) if item.id in used])
 
     @property
     def told(self) -> str:
@@ -447,12 +644,17 @@ class AutoEdit(QDialog):
         self._bar.setValue(round(done * 1000))
         self._note.setText(note)
 
+    def _is_song(self, media_id: str) -> bool:
+        return bool(self._sounds and self._sounds.song and self._sounds.song.id == media_id and media_id in self._asked)
+
     def _analysis_changed(self, media_id: str) -> None:
-        if self.pages.currentIndex() != self.WORKING or not self._target or media_id not in self._target.media:
+        if self.pages.currentIndex() != self.WORKING or not self._target or (media_id not in self._target.media and not self._is_song(media_id)):
             return
         work = self._analyzer.work(media_id)
         if not work:
             self._go_on()
+        elif self._is_song(media_id):
+            self._show_step(STEPS["beats"], work.done, self._sounds.song.path.name)
         elif work.step:
             many = len(self._target.media) > 1
             note = f"Step {work.steps.index(work.step) + 1} of {len(work.steps)}" + (f" · {self._target.media[media_id].path.name}" if many else "")
@@ -463,18 +665,20 @@ class AutoEdit(QDialog):
     def _analysis_failed(self, media_id: str, message: str) -> None:
         if self.pages.currentIndex() == self.WORKING and self._target and media_id in self._target.media:
             self._problem(message)
+        elif self.pages.currentIndex() == self.WORKING and self._is_song(media_id):
+            log.warning("No beats for the music: %s", message)
 
     def _problem(self, text: str) -> None:
         self._try += 1
         self.pages.setCurrentIndex(self.OPTIONS)
         self.notice.show_text(text)
+        self._fit()
 
     def cancel(self) -> None:
         self._try += 1
         self.pages.setCurrentIndex(self.OPTIONS)
-        for media_id in self._target.media:
-            if media_id in self._asked:
-                self._analyzer.cancel(media_id)
+        for media_id in self._asked:
+            self._analyzer.cancel(media_id)
 
     def reject(self) -> None:
         if self.pages.currentIndex() == self.WORKING:

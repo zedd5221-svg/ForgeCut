@@ -17,14 +17,17 @@ from pathlib import Path
 import numpy as np
 from pydantic import BaseModel
 
+from ..analysis.result import file_key, load
 from ..core.ffmpeg import FFmpegError, tool_command
+from ..plan.effects import cleanup_of
 from ..plan.schema import EditPlan, Format
 from ..plan.timing import Arrangement, frames_of
 from ..project.model import MediaItem
+from .clean import clean, open_clean
 from .encoder import PROCESSOR, Encoder, encode_args, pick_encoder
 from .geometry import place
 from .picture import Part, canvas, group_args, groups, parts_of
-from .sound import RATE, Mixer, open_sound, to_bytes, unpack, used_media
+from .sound import RATE, Extra, Level, Mixer, open_sound, speech_of, to_bytes, unpack, used_media
 
 log = logging.getLogger(__name__)
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -94,12 +97,21 @@ def _make_sound(job: ExportJob, order: Arrangement, media: dict[str, MediaItem],
     if not used:
         return None
     say("sound", 0)
+    cleanup = cleanup_of(job.plan)
+    cleaned = {c.edit.media_id for c in order.clips} if cleanup and (cleanup.settings.noise or cleanup.settings.even) else set()
     length = sum(m.duration for m in used)
-    before, sounds = 0.0, {}
+    before, sounds, extra = 0.0, {}, {}
     for item in used:
         sounds[item.id] = open_sound(unpack(item, lambda done, b=before, d=item.duration: say("sound", (b + done * d) / length * 0.9)))
         before += item.duration
-    mixer, file = Mixer(order, sounds), job.folder / "sound.pcm"
+        found = load(file_key(item.path))
+        extra[item.id] = Extra(speech=speech_of(found))
+        if item.id in cleaned and clean(item, lambda _: say("sound", 0.9)):
+            extra[item.id] = Extra(*open_clean(item), speech_of(found))
+    level = Level()
+    mixer, file = Mixer(order, sounds, extra=extra, level=level), job.folder / "sound.pcm"
+    say("sound", 0.95)
+    level.db = mixer.wanted_level()
     with file.open("wb") as out:
         for at in range(0, mixer.length, RATE * 10):
             out.write(to_bytes(mixer.read(at, min(RATE * 10, mixer.length - at))))

@@ -2,13 +2,13 @@
 
 An AI video editor for Windows. Every automatic edit is shown on a timeline, so you can fix any mistake by hand.
 
-ForgeCut is built one phase at a time. **Phases 1 to 5 work now:** import or download videos, cut silences and filler words automatically, add subtitles, fix everything by hand on a timeline, and export an MP4. The full plan is in [docs/SPEC.md](docs/SPEC.md).
+ForgeCut is built one phase at a time. **Phases 1 to 9 work now:** import or download videos, make a finished video or a vertical reel with one button, watch the agents edit it, fix everything by hand, ask an AI for changes, and export an MP4. The full plan is in [docs/SPEC.md](docs/SPEC.md).
 
 ## Start
 
 Double-click `ForgeCut.bat`.
 
-![ForgeCut with an edit on the timeline](docs/phase5.png)
+![ForgeCut with a reel on the timeline](docs/phase9.png)
 
 ## Set up
 
@@ -38,13 +38,18 @@ With an NVIDIA graphics card (2 GB or more), also run this. It downloads 1.3 GB,
 | Ctrl+I | Import media |
 | Ctrl+D | Download videos |
 | J / K / L | Play backward, pause, play. Press J or L again to go faster |
+| B | Show the original, or your edit again |
 | S | Split at the playhead |
-| Delete | Delete the selected clips or subtitle |
+| Z | Add a zoom at the playhead |
+| Delete | Delete what is selected |
 | Ctrl+X / Ctrl+C / Ctrl+V | Cut, copy, paste clips |
 | Ctrl+Shift+D | Duplicate |
 | Ctrl+Z / Ctrl+Y | Undo, redo |
 | + / - / Shift+Z | Zoom the timeline in, out, or show everything |
 | Ctrl+E | Auto Edit |
+| Ctrl+R | Review the edits one by one |
+| Ctrl+K | Check for problems |
+| Ctrl+J | Ask the AI |
 | Ctrl+Shift+E | Export |
 | Ctrl+T | Analyze the selected file |
 | Ctrl+N / Ctrl+O / Ctrl+S | New, open, save |
@@ -67,11 +72,25 @@ Select a file, open the **Analysis** tab, and press **Analyze**. It finds the wo
 
 ## Auto Edit
 
-Select a video and press **Auto Edit**. It removes silences, filler words and repeated sentences, and adds subtitles. Everything runs on your PC, with no account or AI key.
+Select a video and press **Auto Edit**. It removes silences, filler words and repeated sentences, and adds subtitles, zooms on important words, music and sound effects. Everything runs on your PC, with no account or AI key.
 
+- **Reel 9:16** makes a vertical video that follows the face.
+- **Music and sound effects** come from your own folders. Choose them once under **Auto Effects**. Only use music you have permission to use.
+- **Clean up the sound** takes away noise, evens out the voice, and makes the video about as loud as others online (-14 LUFS).
+- **Let the AI keep the best parts** needs an AI service. See below.
 - Undo takes the whole Auto Edit back in one step.
 - If you run it again, it asks whether to keep what you changed by hand.
 - **Tools > Names and words** is for names and words that are always written wrong.
+
+## The agents
+
+While an edit is made, you see the agents work on the timeline. **Pause**, **Stop**, **Skip** and the speed are on the left. You can work at the same time: they leave alone what you change. **Agents** in the menu turns this off or makes it calmer. **Replay** shows it again and can save it as a video.
+
+## AI (optional)
+
+**Tools > AI settings** connects Claude, OpenAI, Gemini, OpenRouter or your own service with an API key. The service can charge you for this. The key is kept in the Windows Credential Manager, never in a project or the log.
+
+Then open **Chat** and write what you want, such as "Remove the part about the weather". The words of your video and the list of your edits are sent to that service, and small pictures only if you turn that on. The video, its sound and file names are never sent. Locked edits stay as they are unless you allow it.
 
 ## Timeline
 
@@ -80,6 +99,10 @@ Select a video and press **Auto Edit**. It removes silences, filler words and re
 - **Several clips:** Ctrl+click or Shift+click.
 - **Tracks:** the buttons beside a track hide, mute or lock it. A hidden or muted track is also left out of the exported video.
 - **Subtitles:** double-click one to fix its text. The **Subtitles** tab also changes the time and the look, splits, merges, and finds and replaces a word everywhere.
+
+- **Zooms, music and sound effects:** press **Add**, or drag a sound from the library. Select one to change it in the **Inspector**.
+- **Where it zooms, and the frame of a reel:** select it, then drag on the preview.
+- The **Edits** tab lists every edit. Turn off, lock or delete them there, one by one or a whole type at once. It also has **Problems** and saved **Versions**.
 
 ForgeCut keeps a copy of unsaved work every minute. If it stops unexpectedly, it offers that work the next time you start it.
 

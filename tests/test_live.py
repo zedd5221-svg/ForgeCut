@@ -12,7 +12,7 @@ from forgecut.live.queue import Queue
 from forgecut.live.run import INSTANT, Run
 from forgecut.live.steps import ALL, Layers, Move, Put, _Whole, conflict, find_steps, same_edit
 from forgecut.plan.edits import bring_back, move, remove_parts, set_clips, split, take_away
-from forgecut.plan.schema import Agent, Clip, EditPlan, Format, MadeBy, Music, MusicSettings, Zoom
+from forgecut.plan.schema import Agent, Cleanup, Clip, EditPlan, Format, FramePoint, MadeBy, Music, MusicSettings, Reframe, ReframeSettings, Sound, SoundSettings, Zoom
 from forgecut.plan.timing import Arrangement, plays
 
 from .test_edits import WIDE, fits
@@ -298,3 +298,40 @@ def test_things_that_need_the_whole_video_wait_for_the_cuts():
     before = EditPlan(video=(whole(),))
     cut = find_steps(before, remove_parts(before, [(before.video[0].id, 1, 2)], "x"))[0]
     assert conflict(cut, music) and music.reads[0][0] == ALL
+
+
+# Zooms, framing, music and sounds
+
+
+def reel(plan, dice=None):
+    """What Auto Edit adds for a reel."""
+    layers = [l for l in plan.layers]
+    for edit in plan.video:
+        layers.append(Reframe(clip_id=edit.id, start=edit.start, end=edit.end, settings=ReframeSettings(path=(FramePoint(time=edit.start, x=0.4, y=0.5), FramePoint(time=edit.end, x=0.6, y=0.5)))))
+    for clip in [e for e in plan.video if plays(e) and e.end - e.start > 1][:4]:
+        layers.append(Zoom(clip_id=clip.id, start=clip.start, end=clip.start + 0.8, reason="“w3” is an important word"))
+        layers.append(Sound(clip_id=clip.id, start=clip.start, end=clip.start + 0.4, settings=SoundSettings(media_id="pop")))
+    layers += [Music(start=0, end=20, settings=MusicSettings(media_id="song")), Cleanup(start=0, end=20)]
+    return plan.changed(layers=tuple(layers), format=Format(width=1080, height=1920, fps=30))
+
+
+def test_a_reel_in_steps():
+    for seed in range(24):
+        dice = random.Random(seed)
+        fresh = EditPlan(video=(whole(),))
+        cut = titled(cut_up(fresh, dice))
+        for before, after in ((EditPlan(), reel(cut)), (cut, reel(cut)), (reel(cut), cut), (reel(cut), reel(titled(cut_up(cut, dice, 2))))):
+            assert same_edit(carried_out(before, after), after), seed
+            run = finish(make_run(before, after), dice)
+            assert same_edit(run.box[0], after) and not any(e.skipped for e in run.log), seed
+
+
+def test_what_the_agents_say_about_effects():
+    cut = titled(cut_up(EditPlan(video=(whole(),)), random.Random(1)))
+    steps = find_steps(cut, reel(cut))
+    said = [(s.agent, s.text, s.spot(cut).track) for s in steps]
+    assert (Agent.DIRECTOR, "Making it a vertical reel") in [s[:2] for s in said] and said.count((Agent.EFFECTS, "Following the face", "effects")) == 1
+    assert (Agent.EFFECTS, "Zooming in on “w3”", "effects") in said and (Agent.SOUND, "Adding music under the video", "music") in said
+    assert (Agent.SOUND, "Adding a sound effect", "sounds") in said and (Agent.SOUND, "Cleaning up the sound", "voice") in said
+    back = [s.text for s in find_steps(reel(cut), cut)]
+    assert "Removing the framing" in back and "Back to the shape of the original" in back

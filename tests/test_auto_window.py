@@ -19,6 +19,8 @@ def ready(window, fake, clips, tmp_path):  # noqa: F811
     """One file in the window, and exports go to a test folder."""
     add(window, clips / "normal's [1].mp4")
     window.settings.set("export_folder", str(tmp_path / "out & more"))
+    window.settings.set("auto_edit", {"effects": False})  # they have their own tests
+    window.auto._load()
     window.item = window.project.media[0]
     return window
 

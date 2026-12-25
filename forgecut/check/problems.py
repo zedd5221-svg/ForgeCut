@@ -23,7 +23,7 @@ from ..plan.schema import Caption, CaptionSettings, EditPlan, Format, Word
 from ..plan.timing import Arrangement, Placed, frames_of, source_time
 from ..project.model import MediaItem
 from ..render.picture import layers_by_clip, shot_of
-from ..render.sound import RATE, Mixer
+from ..render.sound import RATE, Extra, Mixer
 
 INSIDE = 0.06  # seconds a cut may be inside a word: the times of words are not more exact
 LATE = 0.35  # seconds; from here on everyone sees that a subtitle is out of sync
@@ -58,7 +58,7 @@ class Problem:
 
 
 def find_problems(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, Analysis | None], shape: Format, missing: set[str] = frozenset(),
-                  sounds: dict[str, np.ndarray] | None = None, stopped: Callable[[], bool] = lambda: False) -> list[Problem]:  # fmt: skip
+                  sounds: dict[str, np.ndarray] | None = None, extra: dict[str, Extra] | None = None, stopped: Callable[[], bool] = lambda: False) -> list[Problem]:  # fmt: skip
     """`missing` are the files that are gone. `sounds` are the unpacked sounds, for the volume."""
     order = Arrangement(plan)
     known = {m: a for m, a in found.items() if a is not None}
@@ -66,7 +66,7 @@ def find_problems(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, 
     for look in (
         lambda: _missing(order, plan, media, missing), lambda: _cut_words(order, known), lambda: _out_of_sync(plan, known), lambda: _overlaps(order),
         lambda: _unreadable(plan, order, shape), lambda: _over_faces(plan, order, media, known, shape), lambda: _unsure(order), lambda: _dark_and_still(order, known),
-        lambda: _short(order), lambda: _jumps(order, sounds or {}),
+        lambda: _short(order), lambda: _jumps(order, sounds or {}, extra),
     ):  # fmt: skip
         if stopped():
             return []
@@ -189,8 +189,13 @@ def _unreadable(plan: EditPlan, order: Arrangement, shape: Format) -> list[Probl
     return done
 
 
+def over_faces(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, Analysis], shape: Format) -> list[Problem]:
+    """Only the subtitles that cover a face."""
+    return _over_faces(plan, Arrangement(plan), media, {m: a for m, a in found.items() if a is not None}, shape)
+
+
 def _over_faces(plan: EditPlan, order: Arrangement, media, found: dict[str, Analysis], shape: Format) -> list[Problem]:
-    owned, firsts = layers_by_clip(plan.layers), frames_of(order, shape.fps)
+    owned, firsts = layers_by_clip(order), frames_of(order, shape.fps)
     groups: dict[tuple, list[tuple[Shown, float]]] = defaultdict(list)
     for line in shown_captions(order):
         number = order.index_at((line.start + line.end) / 2)
@@ -273,10 +278,10 @@ def _level(samples: np.ndarray) -> float:
     return float(10 * np.log10(max(1e-12, power.mean())))
 
 
-def _jumps(order: Arrangement, sounds: dict[str, np.ndarray]) -> list[Problem]:
+def _jumps(order: Arrangement, sounds: dict[str, np.ndarray], extra: dict[str, Extra] | None = None) -> list[Problem]:
     if order.plan.tracks.voice.hidden or not sounds:
         return []
-    mixer, done = Mixer(order, sounds, music=False), []
+    mixer, done = Mixer(order, sounds, music=False, extra=extra), []
     for a, b in zip(order.clips, order.clips[1:]):
         if _goes_on(a, b) and a.settings.volume == b.settings.volume:
             continue

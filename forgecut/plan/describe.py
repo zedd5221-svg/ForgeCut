@@ -2,12 +2,16 @@
 
 from dataclasses import dataclass
 
-from .schema import Clip, ClipSettings, Crop, Cut, EditPlan, LayerEdit, MadeBy
-from .timing import Arrangement, plays
+from .schema import CleanupSettings, Clip, ClipSettings, Crop, Cut, EditPlan, LayerEdit, MadeBy
+from .timing import Arrangement, plays, span
 
 KINDS = {
     "cut": "Cuts", "clip": "Clips", "caption": "Subtitles", "zoom": "Zooms", "reframe": "Framing",
-    "music": "Music", "sound": "Sound effects", "transition": "Transitions", "color": "Colors",
+    "music": "Music", "sound": "Sound effects", "cleanup": "Sound cleanup", "transition": "Transitions", "color": "Colors",
+}  # fmt: skip
+KINDS_ONE = {
+    "cut": "Cut", "clip": "Clip", "caption": "Subtitle", "zoom": "Zoom", "reframe": "Framing",
+    "music": "Music", "sound": "Sound effect", "cleanup": "Sound cleanup", "transition": "Transition", "color": "Color",
 }  # fmt: skip
 CUT_NAMES = {
     "silence": "Silence", "pause": "Long pause", "filler": "Filler word", "repeat": "Repeated words", "mistake": "Mistake",
@@ -54,6 +58,12 @@ def cut_text(cut: Cut) -> str:
     return f"{CUT_NAMES[cut.settings.kind]}, {cut.end - cut.start:.1f} s"
 
 
+def cleanup_text(settings: CleanupSettings) -> str:
+    parts = [text for text, on in (("less noise", settings.noise), ("even voice", settings.even), (f"{settings.loudness or 0:g} LUFS", settings.loudness is not None)) if on]
+    text = ", ".join(parts) or "nothing"
+    return text[0].upper() + text[1:]
+
+
 def layer_text(layer: LayerEdit, names: dict[str, str]) -> str:
     """`names` are of the media files, by id."""
     settings = layer.settings
@@ -61,6 +71,8 @@ def layer_text(layer: LayerEdit, names: dict[str, str]) -> str:
         return " ".join(word.text for word in settings.words)
     if layer.type == "zoom":
         return f"{'Punch-in' if settings.style == 'punch' else 'Slow push-in'}, {settings.strength:.0%}"
+    if layer.type == "cleanup":
+        return cleanup_text(settings)
     if layer.type == "reframe":
         return "Follows the person" if len(settings.path) > 1 else "Keeps this part of the picture"
     if layer.type in ("music", "sound"):
@@ -88,14 +100,10 @@ def edit_rows(plan: EditPlan, names: dict[str, str]) -> list[EditRow]:
         if placed:
             at = placed.until
     for layer in plan.layers:
-        start, until = layer.start, layer.end
-        if layer.clip_id is not None:
-            clip = order.clip(layer.clip_id)
-            if clip is None:
-                continue
-            start, until = (clip.to_out(min(max(t, clip.edit.start), clip.edit.end)) for t in (start, until))
-        elif start >= order.length:
+        there = span(layer, order)
+        if there is None:
             continue
+        start, until = there
         rows.append(EditRow(layer.id, layer.type, start, layer_text(layer, names), layer.made_by, layer.reason, layer.enabled, layer.locked, until))
     return sorted(rows, key=lambda row: row.at)
 
@@ -114,7 +122,7 @@ def when(plan: EditPlan, edit_id: str) -> float | None:
     if layer is None:
         return None
     if layer.clip_id is None:
-        return layer.start
+        return 0.0 if layer.type == "cleanup" else layer.start
     clip = order.clip(layer.clip_id)
     return clip.to_out(min(max(layer.start, clip.edit.start), clip.edit.end)) if clip else owners[layer.clip_id]
 

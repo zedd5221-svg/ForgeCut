@@ -9,12 +9,13 @@ from ..captions.shown import shown_captions
 from ..captions.transcript import Spoken, spoken_words
 from ..plan.describe import clip_text
 from ..plan.schema import ClipSettings, EditPlan, Format
-from ..plan.timing import Arrangement, Placed, format_of
+from ..plan.timing import Arrangement, Placed, format_of, span
 from ..project.model import MediaItem
 
 MOST_WORDS = 24
 PAUSE = 0.8  # seconds; after a longer one a new line starts
 MOST_SCENES = 80
+MOST_EFFECTS = 150
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class View:
     text: str
     chosen_lines: frozenset[int] = frozenset()
     chosen_clips: frozenset[int] = frozenset()
+    effects: tuple[str, ...] = ()  # ids, in the order of their numbers
     chosen: frozenset[str] = field(default=frozenset(), repr=False)  # ids of what the user selected
 
     @property
@@ -51,8 +53,10 @@ class View:
         return " ".join(w.text for w in self.words[line.first : line.last + 1])
 
 
-def make_view(plan: EditPlan, media: dict[str, MediaItem], words: Callable[[str], list], found: dict[str, Analysis | None], chosen: Iterable[str] = ()) -> View:
-    """`words` gives the spoken words of a file. `chosen` are the ids the user selected: then only that may change."""
+def make_view(plan: EditPlan, media: dict[str, MediaItem], words: Callable[[str], list], found: dict[str, Analysis | None], chosen: Iterable[str] = (),
+              songs: bool = False, sounds: bool = False) -> View:  # fmt: skip
+    """`words` gives the spoken words of a file. `chosen` are the ids the user selected: then only that may change.
+    `songs` and `sounds` are whether the user has music and sound effects to choose from."""
     order, chosen = Arrangement(plan), frozenset(chosen)
     shape = format_of(plan, media.get)
     spoken = spoken_words(plan, words)
@@ -64,8 +68,28 @@ def make_view(plan: EditPlan, media: dict[str, MediaItem], words: Callable[[str]
         texts = (by_id[i] for i in chosen if i in by_id and by_id[i].clip_id == line.edit_id)
         if line.edit_id in chosen or any(t.start < b - 0.05 and t.end > a + 0.05 for t in texts):
             line_ids.add(line.number)
-    return View(plan, shape, spoken, lines, order.clips, _text(plan, order, shape, media, spoken, lines, found, line_ids, clip_ids),
-                frozenset(line_ids), frozenset(clip_ids), chosen)  # fmt: skip
+    effects, listed = _effects(plan, order, chosen)
+    text = _text(plan, order, shape, media, spoken, lines, found, line_ids, clip_ids) + listed + _own_sounds(songs, sounds)
+    return View(plan, shape, spoken, lines, order.clips, text, frozenset(line_ids), frozenset(clip_ids), effects, chosen)
+
+
+def _effects(plan: EditPlan, order: Arrangement, chosen: frozenset[str]) -> tuple[tuple[str, ...], str]:
+    """The zooms and sounds that are there, without the names of files."""
+    there = [(s, l) for l in plan.layers if l.type in ("zoom", "sound", "music", "cleanup") and (s := span(l, order))]
+    there = sorted(there, key=lambda e: (e[1].type != "cleanup", e[0]))[:MOST_EFFECTS]
+    if not there:
+        return (), "\n\nEFFECTS: none"
+    out = ["\n\nEFFECTS (number: kind, seconds in the finished video)"]
+    for n, ((start, end), layer) in enumerate(there, 1):
+        s = layer.settings
+        more = {"zoom": lambda: f", {s.style}, strength {s.strength:.2f}", "cleanup": lambda: f", noise {s.noise:.1f}, even {s.even:.1f}"}.get(layer.type, lambda: f", volume {s.volume:.2f}")()
+        marks = (" [selected]" if layer.id in chosen else "") + (" [locked]" if layer.locked else "") + ("" if layer.enabled else " [off]")
+        out.append(f"{n}: {layer.type}, {start:.1f}-{end:.1f}{more}{marks}")
+    return tuple(l.id for _, l in there), "\n".join(out)
+
+
+def _own_sounds(songs: bool, sounds: bool) -> str:
+    return f"\n\nTHE USER'S OWN FILES: {'there is music to choose from' if songs else 'no music'}, {'there are sound effects' if sounds else 'no sound effects'}"
 
 
 def _lines(words: list[Spoken], order: Arrangement, plan: EditPlan) -> list[TextLine]:
@@ -131,5 +155,5 @@ def _scenes(order: Arrangement, found: dict[str, Analysis | None]) -> list[str]:
 
 def summary(view: View, pictures: int = 0) -> str:
     """What is sent, in a few words for the user."""
-    parts = [f"{len(view.lines)} lines of speech" if view.lines else "", f"{len(view.clips)} clips with their times", f"{pictures} small pictures" if pictures else ""]
-    return ", ".join(p for p in parts if p)
+    counts = ((len(view.lines), "line{} of speech"), (len(view.clips), "clip{} with the times"), (len(view.effects), "effect{} with the times"), (pictures, "small picture{}"))
+    return ", ".join(f"{count} {name.format('' if count == 1 else 's')}" for count, name in counts if count)

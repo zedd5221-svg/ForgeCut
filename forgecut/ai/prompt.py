@@ -12,7 +12,10 @@ How it works
 - "bring_back" is for lines marked x. "move" changes the order, for example to start with the strongest line.
 - "clip" changes speed, volume and place. Speeds between 0.8 and 1.5 sound natural.
 - "fix_text" corrects subtitles only. "subtitles" and "look" are about all subtitles, or the lines you name.
-- Lines and clips marked [locked] are finished: leave them alone. When something is marked [selected], the instruction is only about that.
+- "zoom" goes on a word that matters. At most one in 3 seconds, and not on every sentence. "shape" makes it a vertical reel, or gives it its own shape back.
+- "music" and "sound_effect" use the user's own files. When the edit says there are none, tell the user to choose a folder in Auto Edit, and leave these out. "clean_sound" makes speech clearer.
+- "effects" changes or deletes what is in the EFFECTS list.
+- Lines, clips and effects marked [locked] are finished: leave them alone. When something is marked [selected], the instruction is only about that.
 
 What good editing is
 - Every sentence that stays must still make sense, and so must the story: keep what later lines need.

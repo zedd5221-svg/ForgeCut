@@ -10,5 +10,13 @@ scenedetect>=0.7,<0.8
 librosa>=0.11,<0.12
 psutil>=7,<8
 
+# Phase 7: AI services. "keyring" keeps the API keys in the Windows Credential Manager.
+anthropic>=2.25,<3
+keyring>=25,<26
+requests>=2.32,<3
+
+# Phase 9: finds faces and draws moving zooms.
+opencv-python>=5.1,<6
+
 # Tests
 pytest>=8,<10

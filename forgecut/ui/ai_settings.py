@@ -110,7 +110,7 @@ class AISettings(QDialog):
         inside.addWidget(self._bar)
         inside.addWidget(self._used)
         column.addWidget(card)
-        column.addWidget(label("When you use the AI, the words that are said, the times of your clips and, if you want, a few small pictures go to this service. Your video file is never sent.", "hint", wrap=True))
+        column.addWidget(label("When you use the AI, what you write, the words that are said, the times of your clips and effects and, if you want, a few small pictures go to this service. Your video, its sound and file names are never sent.", "hint", wrap=True))
 
         self.save = Button("Save", primary=True)
         self.save.clicked.connect(self.accept)

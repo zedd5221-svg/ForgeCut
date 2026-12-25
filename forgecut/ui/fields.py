@@ -80,6 +80,10 @@ class Field(QWidget):
             self.show_value(value)
             self.changed.emit(value)
 
+    def set_far(self, far: float) -> None:
+        self._far = far
+        self.box.setMaximum(far * self._show_as)
+
     def show_value(self, value: float) -> None:
         self._showing = True
         if not self.slide.isSliderDown():

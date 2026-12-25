@@ -298,7 +298,7 @@ def test_a_full_windows_drive_is_mentioned(monkeypatch):
 # Keeping the results
 
 FOUND = Analysis(
-    sound=Sound(silences=(Span(start=1, end=2),), loudness=-18.5, peak=-1), cuts=(3.2,), motion=(1.5, 0), black=(),
+    sound=Sound(silences=(Span(start=1, end=2),), loudness=-18.5, peak=-1), cuts=(3.2,), motion=(1.5, 0), black=(), faces=(),
     transcript=Transcript(language="tl", asked="auto", model="base", lines=(Line(words=(word(" Kumusta", 0, 1),)),)),
 )  # fmt: skip
 
@@ -325,7 +325,7 @@ def test_only_what_is_missing_is_done(clips, monkeypatch):
 
     monkeypatch.setattr(models.SpeechModel, "ready", True)
     video, music, silent = "normal's [1].mp4", "song.mp3", "silent.mp4"
-    assert parts(video, Analysis()) == ["sound", "scenes", "speech", "beats"]
+    assert parts(video, Analysis()) == ["sound", "scenes", "faces", "speech", "beats"]
     assert parts(video, FOUND) == []
     assert parts(video, FOUND, model="small") == parts(video, FOUND, language="en") == ["sound", "speech"]
     assert parts(music, Analysis()) == parts(music, Analysis(motion=(1,))) == ["sound", "speech", "beats"]
@@ -333,7 +333,9 @@ def test_only_what_is_missing_is_done(clips, monkeypatch):
     assert parts(video, FOUND.model_copy(update={"motion": None})) == parts(video, FOUND.model_copy(update={"black": None})) == ["scenes"]
     no_words = FOUND.transcript.model_copy(update={"lines": ()})
     assert parts(video, FOUND.model_copy(update={"transcript": no_words})) == ["sound", "beats"]
-    assert parts(silent, Analysis()) == ["scenes"]
+    assert parts(silent, Analysis()) == ["scenes", "faces"] and parts(video, FOUND.model_copy(update={"faces": None})) == ["faces"]
+    song = Job(item=probe(clips / music), model="", language="", card=False, music=True)
+    assert needed(song, Analysis()) == ["sound", "beats"] and needed(song, Analysis(sound=FOUND.sound, beats=())) == []
     monkeypatch.setattr(models.SpeechModel, "ready", False)
     assert parts(music, Analysis()) == ["sound", "model", "speech", "beats"]
 

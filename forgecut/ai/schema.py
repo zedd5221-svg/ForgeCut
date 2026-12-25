@@ -91,7 +91,65 @@ class SubtitleLook(_Op):
     value: str = Field(description="style: highlight, bold_reel, simple or cinematic. size: share of the picture height, like 0.05. Colors: #RRGGBB. x and y: the middle of the text, 0 to 1 from the left and the top")
 
 
-Op = Annotated[CutLines | CutTime | BringBack | MoveLines | SetClips | FixText | Subtitles | SubtitleLook, Field(discriminator="op")]
+class AddZoom(_Op):
+    """Zoom in on the face for a moment."""
+
+    op: Literal["zoom"]
+    line: int = Field(description="number of the line where it happens, or 0 to use start")
+    words: str = Field(description="the exact words of that line it is on, or empty for the whole line")
+    start: float = Field(description="seconds of the finished video as shown, only used when line is 0")
+    style: Literal["punch", "push"] = Field(description="punch: quickly there and back. push: slowly closer")
+    strength: float = Field(description="1.1 is small, 1.2 is normal, 1.5 is a lot")
+    reason: str
+
+
+class AddSoundEffect(_Op):
+    """One short sound from the user's own folder."""
+
+    op: Literal["sound_effect"]
+    line: int = Field(description="number of the line where it happens, or 0 to use start")
+    words: str = Field(description="the exact words of that line where it starts, or empty for the start of the line")
+    start: float = Field(description="seconds of the finished video as shown, only used when line is 0")
+    kind: Literal["move", "pop", "hit"] = Field(description="move: a whoosh. pop: a small click. hit: a heavy sound")
+    reason: str
+
+
+class AddMusic(_Op):
+    """A song from the user's own files, under the whole video."""
+
+    op: Literal["music"]
+    volume: float = Field(description="0.3 is normal under speech, 1 is as loud as the file. It gets quieter by itself when someone speaks")
+
+
+class CleanSound(_Op):
+    """Clean up the sound of the whole video, at a normal loudness."""
+
+    op: Literal["clean_sound"]
+    noise: float = Field(description="how much noise is taken away, 0 to 1. 0.7 is normal")
+    even: float = Field(description="how even the voice becomes, 0 to 1. 0.6 is normal")
+
+
+class ChangeEffects(_Op):
+    """Change or delete effects that are there: the ones in the EFFECTS list."""
+
+    op: Literal["effects"]
+    kind: Literal["zoom", "sound", "music", "cleanup"]
+    numbers: list[int] = Field(description="numbers from the EFFECTS list, or empty for all of this kind")
+    setting: Literal["delete", "off", "on", "strength", "volume", "duck"]
+    value: float = Field(description="strength of zooms: 1 to 4. volume of music and sounds: 0 to 4. duck: 0 to 1, how much quieter music gets under speech. Otherwise 0")
+
+
+class SetShape(_Op):
+    """The shape of the finished video. In a reel, the frame follows the face."""
+
+    op: Literal["shape"]
+    to: Literal["reel", "original"] = Field(description="reel: vertical, 9:16. original: like the first file")
+
+
+Op = Annotated[
+    CutLines | CutTime | BringBack | MoveLines | SetClips | FixText | Subtitles | SubtitleLook | AddZoom | AddSoundEffect | AddMusic | CleanSound | ChangeEffects | SetShape,
+    Field(discriminator="op"),
+]
 
 
 class AIEdit(_Op):

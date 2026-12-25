@@ -1,4 +1,5 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts"))
@@ -26,15 +27,19 @@ def clips(tmp_path_factory):
     def make(name, *args):
         run_tool("ffmpeg", ["-v", "error", "-y", *args, folder / name])
 
-    make("normal's [1].mp4", *PICTURE, *TONE, *SMALL, "-c:a", "aac", "-shortest")
-    make("silent.mp4", *PICTURE, *SMALL)
+    first = (
+        ("normal's [1].mp4", *PICTURE, *TONE, *SMALL, "-c:a", "aac", "-shortest"),
+        ("silent.mp4", *PICTURE, *SMALL),
+        ("variable.mp4", *PICTURE, "-vf", "select=not(mod(n\\,3))+lt(n\\,20)", "-fps_mode", "vfr", *SMALL),
+        ("song.mp3", *TONE, "-c:a", "libmp3lame"),
+    )
+    with ThreadPoolExecutor() as pool:  # side by side: this is most of the time that a small test run takes
+        live = pool.submit(run_tool, "ffmpeg", ["-v", "error", *PICTURE, "-c:v", "libvpx", "-f", "webm", "-"])  # a pipe can't store the length
+        list(pool.map(lambda args: make(*args), first))
     make("phone.mp4", "-display_rotation", "90", "-i", folder / "silent.mp4", "-c", "copy")
-    make("variable.mp4", *PICTURE, "-vf", "select=not(mod(n\\,3))+lt(n\\,20)", "-fps_mode", "vfr", *SMALL)
-    make("song.mp3", *TONE, "-c:a", "libmp3lame")
     run_tool("ffmpeg", ["-v", "error", "-y", "-i", folder / "song.mp3", "-i", folder / "silent.mp4", "-map", "0", "-map", "1", "-frames:v", "1",
                         "-c:a", "copy", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-disposition:v", "attached_pic", folder / "cover art.mp3"])
-    live = run_tool("ffmpeg", ["-v", "error", *PICTURE, "-c:v", "libvpx", "-f", "webm", "-"])  # a pipe can't store the length
-    (folder / "no length.webm").write_bytes(live)
+    (folder / "no length.webm").write_bytes(live.result())
     (folder / "broken.mp4").write_bytes(b"not a video" * 500)
     (folder / "notes.txt").write_text("hello")
     return folder

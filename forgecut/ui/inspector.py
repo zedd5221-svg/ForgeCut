@@ -1,17 +1,20 @@
 """The Inspector: every setting of what is selected on the timeline, or else the facts of the file."""
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFormLayout, QGridLayout, QHBoxLayout, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFormLayout, QGridLayout, QHBoxLayout, QScrollArea, QStackedWidget, QWidget
 
 from ..captions.edits import find_line
 from ..captions.look import look_of
 from ..captions.shown import Shown
-from ..plan.describe import CUT_NAMES, MAKERS, clip_text
+from ..plan.describe import CUT_NAMES, clip_text
+from ..plan.effects import frame_of
 from ..plan.schema import ClipSettings, EditPlan
 from ..plan.timing import Arrangement, plays
 from ..project.model import MediaItem
 from .commands import Commands
+from .effect_pages import CleanupPage, FramePage, SoundPage, ZoomPage
 from .fields import Field, Section
+from .page import Page
 from .subtitles import LineBox, Look, TimeBox
 from .widgets import Button, Empty, clock, file_size, label
 
@@ -37,47 +40,6 @@ def scrolled(page: QWidget) -> QScrollArea:
     scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     scroll.setWidget(page)
     return scroll
-
-
-class Page(QWidget):
-    """The top of every page: what is selected, who made it and why, and the buttons for every kind of edit."""
-
-    def __init__(self, commands: Commands):
-        super().__init__()
-        self._do, self.ids = commands, ()
-        self.title = label(name="panelTitle", wrap=True)
-        self.about = label(name="hint", wrap=True)
-        self.on = Button("Turn off", tip="Take it out for now, without losing it")
-        self.locked = Button("Lock", tip="Locked edits are never changed by the AI or by Auto Edit")
-        for button in (self.on, self.locked):
-            button.setProperty("segment", True)
-        self.on.clicked.connect(lambda: commands.turn(self.ids, not self._is_on))
-        self.locked.clicked.connect(lambda: commands.lock(self.ids, not self._is_locked))
-        buttons = QHBoxLayout()
-        buttons.setSpacing(6)
-        buttons.addWidget(self.on, 1)
-        buttons.addWidget(self.locked, 1)
-        self.column = QVBoxLayout(self)
-        self.column.setContentsMargins(4, 10, 6, 6)
-        self.column.setSpacing(12)
-        head = QVBoxLayout()
-        head.setSpacing(3)
-        head.addWidget(self.title)
-        head.addWidget(self.about)
-        self.column.addLayout(head)
-        self.column.addLayout(buttons)
-
-    def show_head(self, edits: list, title: str, about: str = "") -> None:
-        self.ids = tuple(e.id for e in edits)
-        first = edits[0]
-        made = {"Auto": "Made by Auto Edit", "AI": "Made by the AI", "Manual": ""}[MAKERS[first.made_by]]
-        self.title.setText(title)
-        text = " · ".join(part for part in (about, made, first.reason) if part)
-        self.about.setText(text)
-        self.about.setVisible(bool(text))
-        self._is_on, self._is_locked = first.enabled, all(e.locked for e in edits)
-        self.on.setText("Turn off" if self._is_on else "Turn on")
-        self.locked.setText("Unlock" if self._is_locked else "Lock")
 
 
 class ClipPage(Page):
@@ -117,6 +79,9 @@ class ClipPage(Page):
         self._crop = Section("Crop", f["left"], f["right"], f["top"], f["bottom"])
         for part in (Section("Time", f["speed"]), self._sound, self._picture, self._crop):
             self.column.addWidget(part)
+        self.framing = Button("Change the framing", "frame", tip="Which part of the picture is in the frame")
+        self.framing.clicked.connect(lambda: self._do.editor.select([self._frame]))
+        self.column.insertWidget(self.column.indexOf(self._picture), self.framing)
         everything = Button("Reset everything")
         everything.clicked.connect(lambda: self._do.set_clips(self.ids, ClipSettings().model_dump(), "reset clip"))
         self.reset = everything
@@ -145,6 +110,9 @@ class ClipPage(Page):
         self._sound.setVisible(any(i and i.has_audio for i in items))
         for part in (self._picture, self._crop):
             part.setVisible(any(i and i.kind == "video" for i in items))
+        frame = frame_of(plan, first.id) if len(clips) == 1 else None
+        self._frame = frame.id if frame else ""
+        self.framing.setVisible(frame is not None)
         self.reset.setEnabled(any(p and p.settings != ClipSettings() for p in placed))
         self._showing = False
 
@@ -257,7 +225,7 @@ class MixedPage(Page):
 
 
 class Inspector(QStackedWidget):
-    EMPTY, FACTS, CLIP, CAPTION, CUT, MIXED = range(6)
+    EMPTY, FACTS, CLIP, CAPTION, CUT, MIXED, ZOOM, FRAME, SOUND, CLEANUP = range(10)
 
     def __init__(self, commands: Commands):
         super().__init__()
@@ -270,8 +238,9 @@ class Inspector(QStackedWidget):
         self._form.setVerticalSpacing(10)
         self._form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self.clip, self.caption, self.cut, self.mixed = ClipPage(commands), CaptionPage(commands), CutPage(commands), MixedPage(commands)
+        self.zoom, self.frame, self.sound, self.cleanup = ZoomPage(commands), FramePage(commands), SoundPage(commands), CleanupPage(commands)
         self.addWidget(Empty("sliders", "Nothing selected", "Select a file to see its details."))
-        for page in (self._facts, self.clip, self.caption, self.cut, self.mixed):
+        for page in (self._facts, self.clip, self.caption, self.cut, self.mixed, self.zoom, self.frame, self.sound, self.cleanup):
             self.addWidget(scrolled(page))
         commands.editor.selection_changed.connect(self.refresh)
 
@@ -305,5 +274,17 @@ class Inspector(QStackedWidget):
                 shape = self._do.shape
                 self.caption.show_caption(plan, chosen, line, shape.height > shape.width)
                 return self.CAPTION
+        if kinds == {"zoom"}:
+            self.zoom.show_zooms(plan, chosen)
+            return self.ZOOM
+        if kinds == {"reframe"} and len(chosen) == 1:
+            self.frame.show_frame(plan, chosen[0])
+            return self.FRAME
+        if kinds in ({"music"}, {"sound"}):
+            self.sound.show_sounds(plan, chosen, media)
+            return self.SOUND
+        if kinds == {"cleanup"}:
+            self.cleanup.show_cleanup(plan, chosen[0])
+            return self.CLEANUP
         self.mixed.show_edits(chosen)
         return self.MIXED

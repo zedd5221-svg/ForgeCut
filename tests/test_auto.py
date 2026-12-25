@@ -301,9 +301,8 @@ def test_two_files_stay_in_order_and_do_not_share_a_line():
 
 def test_a_vertical_video_gets_its_own_text_size():
     plan = EditPlan(format=Format(width=1080, height=1920, fps=30), video=(Clip(media_id="m", start=0, end=5),))
-    tall, _ = edit(analysis("Hello"), plan=plan)
-    wide, _ = edit(analysis("Hello"))
-    assert tall.layers[0].settings.size < wide.layers[0].settings.size and tall.layers[0].settings.y < wide.layers[0].settings.y
+    tall, wide = (next(l.settings for l in edit(analysis("Hello"), **more)[0].layers if l.type == "caption") for more in ({"plan": plan}, {}))
+    assert tall.size < wide.size and tall.y < wide.y
 
 
 def test_a_silent_file_and_a_file_without_results_do_not_break_it():

@@ -9,7 +9,7 @@ from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .schema import Clip, ClipSettings, Cut, EditPlan, Format
+from .schema import Clip, ClipSettings, Cut, EditPlan, Format, LayerEdit
 
 EDGE = 1e-6
 
@@ -44,6 +44,11 @@ class Placed:
         return self.edit.start + (out - self.at) * self.settings.speed
 
 
+def continues(a: Placed, b: Placed) -> bool:
+    """Nothing was removed between them."""
+    return a.edit.media_id == b.edit.media_id and abs(a.edit.end - b.edit.start) < 1e-3
+
+
 def plays(edit: Clip | Cut) -> bool:
     return edit.enabled if edit.type == "clip" else not edit.enabled
 
@@ -67,6 +72,17 @@ class Arrangement:
         """None when that clip doesn't play."""
         return self._by_id.get(clip_id)
 
+    def reach(self, clip: Placed, start: float, end: float) -> list[Placed]:
+        """The clips that show this part of the file without a jump: this one, and the ones beside it that go on
+        in the same file. So a zoom doesn't stop where a clip was only split."""
+        place = self.clips.index(clip)
+        first = last = place
+        while first and self.clips[first].edit.start > start + EDGE and continues(self.clips[first - 1], self.clips[first]):
+            first -= 1
+        while last + 1 < len(self.clips) and self.clips[last].edit.end < end - EDGE and continues(self.clips[last], self.clips[last + 1]):
+            last += 1
+        return self.clips[first : last + 1]
+
     def index_at(self, out: float) -> int:
         """Which clip plays at this moment; at the very end it is still the last one. -1 when there is none."""
         return min(max(0, bisect_right(self._starts, out + EDGE) - 1), len(self.clips) - 1)
@@ -88,6 +104,26 @@ class Arrangement:
             later = [clip for clip in self.clips if clip.edit.media_id == media_id and clip.edit.start >= source - EDGE]
             found = min(later, key=lambda clip: clip.edit.start).at if later else None
         return found
+
+
+def span(layer: LayerEdit, order: Arrangement) -> tuple[float, float] | None:
+    """From when until when a layer is in the finished video. None when it isn't."""
+    if layer.type == "cleanup":
+        return (0.0, order.length) if order.clips else None
+    if layer.clip_id is None:
+        return (layer.start, min(layer.end, order.length)) if layer.start < order.length - EDGE else None
+    clip = order.clip(layer.clip_id)
+    if clip is None:
+        return None
+    if layer.type == "sound":
+        if not clip.edit.start - EDGE <= layer.start < clip.edit.end - EDGE:
+            return None
+        at = clip.to_out(layer.start)
+        return at, min(at + layer.end - layer.start, order.length)
+    clips = order.reach(clip, layer.start, layer.end) if layer.type == "zoom" else [clip]
+    first, last = clips[0], clips[-1]
+    start, end = max(layer.start, first.edit.start), min(layer.end, last.edit.end)
+    return (first.to_out(start), last.to_out(end)) if end > start else None
 
 
 def frames_of(arrangement: Arrangement, fps: float) -> list[int]:

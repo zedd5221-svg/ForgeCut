@@ -7,7 +7,7 @@ The export never uses the small videos. The originals are never changed.
 import logging
 import shutil
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +18,7 @@ from ..core.ffmpeg import FFmpegError, stream_tool
 from ..core.paths import previews_dir, sound_dir
 from ..project.model import MediaItem
 from .picture import picture_filters
+from . import clean
 from .sound import open_sound, sound_file, unpack, waveform
 
 log = logging.getLogger(__name__)
@@ -108,6 +109,7 @@ class Copies(QObject):
         self.sounds: dict[str, np.ndarray] = {}
         self.waves: dict[str, np.ndarray] = {}
         self.files: dict[str, Path] = {}
+        self.cleaned: dict[str, tuple[np.ndarray, np.ndarray]] = {}  # see `clean.py`
         self._have: set[tuple[str, str, int]] = set()  # also what failed, so it isn't tried for ever
         self._jobs: list[tuple[str, MediaItem, int]] = []
         self._round = 0  # results from before a change of project don't count
@@ -116,12 +118,13 @@ class Copies(QObject):
         self._thread: threading.Thread | None = None
         self._made.connect(self._arrived)
 
-    def need(self, items: list[MediaItem], height: int) -> None:
+    def need(self, items: list[MediaItem], height: int, clean: Collection[str] = ()) -> None:
+        """`clean` are the ids of the files whose sound is also needed without noise."""
         with self._check:
-            for kind in ("sound", "picture"):  # the sound is quick, and without it the edit is silent
+            for kind in ("sound", "clean", "picture"):  # the sound is quick, and without it the edit is silent
                 for item in items:
                     mark = (kind, item.id, height if kind == "picture" else 0)
-                    wanted = item.has_audio if kind == "sound" else item.kind == "video"
+                    wanted = item.kind == "video" if kind == "picture" else item.has_audio and (kind == "sound" or item.id in clean)
                     if wanted and mark not in self._have and item.path.is_file():
                         self._have.add(mark)
                         self._jobs.append((kind, item, height))
@@ -137,13 +140,14 @@ class Copies(QObject):
         self.sounds.pop(media_id, None)
         self.waves.pop(media_id, None)
         self.files.pop(media_id, None)
+        self.cleaned.pop(media_id, None)
 
     def start_over(self) -> None:
         with self._check:
             self._round += 1
             self._jobs.clear()
             self._have.clear()
-        self.sounds, self.waves, self.files = {}, {}, {}
+        self.sounds, self.waves, self.files, self.cleaned = {}, {}, {}, {}
 
     def close(self) -> None:
         with self._check:
@@ -171,6 +175,9 @@ class Copies(QObject):
                     result = open_sound(found) if found else None
                     if result is not None:
                         result = result, waveform(item, result)
+                elif kind == "clean":
+                    if unpack(item, stopped=lambda: this != self._round) and clean.clean(item, lambda done: self._tell(this, f"Cleaning the sound of {item.path.name}", done), lambda: this != self._round):
+                        result = clean.open_clean(item)
                 else:
                     result = make_copy(item, height, lambda done: self._tell(this, f"Making a smooth preview of {item.path.name}", done), lambda: this != self._round)
             except (FFmpegError, OSError, ValueError) as e:
@@ -189,6 +196,8 @@ class Copies(QObject):
         if result is not None:
             if kind == "sound":
                 self.sounds[media_id], self.waves[media_id] = result
+            elif kind == "clean":
+                self.cleaned[media_id] = result
             else:
                 self.files[media_id] = result
             self.changed.emit()

@@ -3,7 +3,7 @@
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QObject, Signal
 
@@ -83,7 +83,7 @@ def ask(choice: Choice, question: Question, usage: Usage, progress: Callable[[st
         raise AIError("answer", "The AI did not give an answer that ForgeCut can use. Try again, or choose another model in AI settings.")
     count = len(applied.errors)
     left = f"{'One edit' if count == 1 else f'{count} edits'} of the AI could not be done."
-    return Outcome(answer, Applied(applied.plan, applied.errors, (*applied.skipped, left)), tokens)
+    return Outcome(answer, replace(applied, skipped=(*applied.skipped, left)), tokens)
 
 
 class Session(QObject):

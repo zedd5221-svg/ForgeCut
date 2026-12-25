@@ -9,7 +9,8 @@ from forgecut.media.probe import probe
 from forgecut.plan.schema import ClipSettings, Crop, EditPlan, Format, FramePoint, Reframe, ReframeSettings, Zoom, ZoomSettings
 from forgecut.playback.pictures import Pictures, Scene
 from forgecut.project.model import MediaItem
-from forgecut.render.geometry import Shot, crop_box, frame_center, zoom_level
+from forgecut.plan.layers import path_at
+from forgecut.render.geometry import Shot, crop_box, zoom_level
 from forgecut.render.picture import groups, parts_of
 from forgecut.render.stretch import Stretcher
 
@@ -81,7 +82,8 @@ def test_punch_is_quick_and_push_is_slow():
 
 def test_reframe_fills_the_frame_and_follows():
     path = Reframe(clip_id="c", start=0, end=10, settings=ReframeSettings(path=(FramePoint(time=0, x=0.5, y=0.5), FramePoint(time=2, x=0.9, y=0.5), FramePoint(time=4, x=0, y=0.5))))
-    assert frame_center(path, -1) == (0.5, 0.5) and frame_center(path, 1) == pytest.approx((0.7, 0.5)) and frame_center(path, 9) == (0, 0.5)
+    points = path.settings.path
+    assert path_at(points, -1) == (0.5, 0.5) and path_at(points, 1) == pytest.approx((0.7, 0.5)) and path_at(points, 9) == (0, 0.5)
     shot = Shot.of(item(), ClipSettings(), TALL, [path])
     for moment, left in ((0, -1167), (4, 0), (2, -2333)):
         a, top, b, bottom = corners(shot, moment)

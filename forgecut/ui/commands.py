@@ -6,31 +6,41 @@ from collections.abc import Callable, Iterable
 
 from PySide6.QtCore import QObject, Signal
 
+from ..analysis.result import FACE_STEP, Analysis
+from ..auto.effects import focus
+from ..auto.reframe import paths_for, shaped
 from ..captions import edits as lines
 from ..captions.layout import fits
 from ..captions.look import look_for, look_of
 from ..captions.shown import Shown, shown_captions
-from ..plan import edits
+from ..plan import edits, effects
 from ..plan.describe import when
-from ..plan.schema import Crop, EditPlan, Format
+from ..plan.schema import Crop, EditPlan, Format, FramePoint
 from ..plan.timing import Arrangement, format_of, plays
 from ..project.editor import Editor
 from ..project.model import MediaItem
 
-TRACK_NAMES = {"video": "Video", "subtitles": "Subtitles", "voice": "Voice"}
+TRACK_NAMES = {"video": "Video", "effects": "Effects", "subtitles": "Subtitles", "voice": "Voice", "music": "Music", "sounds": "Sounds"}
+HEARD = ("voice", "music", "sounds")
+LONG_SOUND = 10  # seconds; a longer sound file is music
 TRACK_OF = {
     "clip": "video", "cut": "video", "caption": "subtitles", "zoom": "effects", "reframe": "effects", "transition": "effects",
-    "color": "effects", "music": "music", "sound": "sounds",
+    "color": "effects", "music": "music", "sound": "sounds", "cleanup": "voice",
 }  # fmt: skip
+
+
+NO_FACES = "Faces are not known yet, so the middle is used. Select the file and press Analyze (Ctrl+T), then try again."
+EFFECT_NAMES = {"zoom": "zoom", "reframe": "framing", "music": "music", "sound": "sound effect", "cleanup": "sound cleanup", "transition": "transition", "color": "color"}
 
 
 class Commands(QObject):
     said = Signal(str)  # why something didn't happen
     go_to = Signal(float)  # a moment of the edit to show
 
-    def __init__(self, editor: Editor, media: Callable[[], dict[str, MediaItem]], position: Callable[[], float], parent: QObject | None = None):
+    def __init__(self, editor: Editor, media: Callable[[], dict[str, MediaItem]], position: Callable[[], float],
+                 found: Callable[[str], Analysis | None] = lambda _: None, parent: QObject | None = None):  # fmt: skip
         super().__init__(parent)
-        self.editor, self._media, self._position = editor, media, position
+        self.editor, self._media, self._position, self.found = editor, media, position, found
         self._clipboard: list[edits.Copied] = []
 
     @property
@@ -111,11 +121,13 @@ class Commands(QObject):
     def delete(self) -> None:
         clips, chosen, layers = self.selected_clips(), self.selected_lines(), self.selected_layers()
         if not clips and not chosen and not layers:
-            self.said.emit("This part is removed already." if self.selected_cuts() else "Click a clip or a subtitle on the timeline first, then delete it.")
+            self.said.emit("This part is removed already." if self.selected_cuts() else "Click something on the timeline first, then delete it.")
             return
         ids = [*clips, *layers, *(i for line in chosen for i in line.ids)]
         if self.open_all(ids):
-            what = f"delete {len(clips)} clips" if len(clips) > 1 else "delete clip" if clips else "delete subtitle" if chosen else "delete effect"
+            kinds = {e.type for e in self.edits(layers)}
+            layer = f"delete {EFFECT_NAMES[next(iter(kinds))]}" if len(kinds) == 1 else "delete effects"
+            what = f"delete {len(clips)} clips" if len(clips) > 1 else "delete clip" if clips else "delete subtitle" if chosen else layer
             self.editor.apply(edits.delete(self.plan, ids), what)
 
     def remove(self, ids: Iterable[str]) -> None:
@@ -236,8 +248,113 @@ class Commands(QObject):
     def set_track(self, name: str, **changes) -> None:
         track = getattr(self.plan.tracks, name).model_copy(update=changes)
         what = next(iter(changes))
-        verb = {"hidden": ("mute" if name == "voice" else "hide", "unmute" if name == "voice" else "show"), "locked": ("lock", "unlock")}[what]
+        verb = {"hidden": ("mute", "unmute") if name in HEARD else ("hide", "show"), "locked": ("lock", "unlock")}[what]
         self.editor.apply(self.plan.changed(tracks=self.plan.tracks.model_copy(update={name: track})), f"{verb[not changes[what]]} {TRACK_NAMES[name]}")
+
+    # Zooms, framing, music, sound effects and the sound cleanup
+
+    def _add_layer(self, made: tuple[EditPlan, str] | None, what: str, problem: str = "") -> bool:
+        if made is None:
+            self.said.emit(problem)
+            return False
+        self.editor.apply(made[0], what)
+        self.editor.select([made[1]])
+        return True
+
+    def add_zoom(self) -> None:
+        """At the playhead, on the face."""
+        if self.open("effects") and self.plan.video:
+            clip = Arrangement(self.plan).clip_at(at := self._position())
+            x, y = focus(self.plan, clip, clip.to_source(at), self._media(), self._all_found(), self.shape) if clip else (0.5, 0.45)
+            self._add_layer(effects.zoom_at(self.plan, at, settings={"focus_x": x, "focus_y": y}), "add zoom", "There is a zoom here already. Move the playhead to another moment.")
+
+    def add_sound(self, item: MediaItem, music: bool | None = None, at: float | None = None) -> bool:
+        """A sound file as music under the video, or as a sound effect at the playhead. Without `music`, its length decides."""
+        music = item.duration >= LONG_SOUND if music is None else music
+        if not self.plan.video or not self.open("music" if music else "sounds"):
+            return False
+        at = self._position() if at is None else at
+        if music:
+            there = any(l.type == "music" for l in self.plan.layers)
+            return self._add_layer(effects.music_at(self.plan, item.id, at if there or at > 1 and at < Arrangement(self.plan).length - 1 else 0.0, item.duration), "add music")
+        return self._add_layer(effects.sound_at(self.plan, item.id, at, item.duration), "add sound effect")
+
+    def clean_sound(self) -> None:
+        """Less noise, an even voice and a normal loudness. When it is there already, just show it."""
+        now = next((l for l in self.plan.layers if l.type == "cleanup"), None)
+        if now is not None:
+            self.editor.select([now.id])
+        elif self.plan.video and self.open("voice"):
+            self._add_layer(effects.set_cleanup(self.plan, {}), "clean up the sound")
+
+    def set_layers(self, ids: Iterable[str], changes: dict, kind: str) -> None:
+        """Strength, volume and so on. `kind` keeps a slider that is dragged one step."""
+        ids = list(ids)
+        if ids and self.open_all(ids):
+            self.editor.apply(effects.set_layers(self.plan, ids, changes), kind, f"layer {kind} {ids[0]}")
+
+    def place_layer(self, layer_id: str, start: float, end: float) -> None:
+        """In seconds of the finished video."""
+        layer = next((l for l in self.plan.layers if l.id == layer_id), None)
+        if layer and self.open_all([layer_id]):
+            item = self._media().get(layer.settings.media_id) if layer.type in ("music", "sound") else None
+            name = EFFECT_NAMES[layer.type]
+            self.editor.apply(effects.place(self.plan, layer_id, start, end, item.duration if item else None), f"move {name}", f"place {layer_id}")
+
+    def focus_on_face(self, ids: Iterable[str]) -> None:
+        """Every zoom on the face that is there then."""
+        ids, order, plan, missed = list(ids), Arrangement(self.plan), self.plan, 0
+        if not self.open("effects"):
+            return
+        for zoom in self.edits(ids):
+            clip = order.clip(zoom.clip_id)
+            known = self.found(clip.edit.media_id) if clip else None
+            if not known or not known.faces or not any(known.faces[int(zoom.start / FACE_STEP) : int(zoom.end / FACE_STEP) + 1]):
+                missed += 1
+                continue
+            x, y = focus(plan, clip, (zoom.start + zoom.end) / 2, self._media(), self._all_found(), self.shape)
+            plan = effects.set_layers(plan, [zoom.id], {"focus_x": x, "focus_y": y})
+        self.editor.apply(plan, "zoom on the face")
+        if missed:
+            self.said.emit("No face was found there. Drag the point on the preview instead." if self._knows_faces() else NO_FACES)
+
+    def _all_found(self) -> dict[str, Analysis]:
+        return {m: found for m in {e.media_id for e in self.plan.video} if (found := self.found(m))}
+
+    def _knows_faces(self) -> bool:
+        return all(f.faces is not None for f in self._all_found().values()) and bool(self._all_found())
+
+    # The shape of the video
+
+    def set_reel(self, reel: bool) -> None:
+        """9:16, or the shape of the first video."""
+        if not self.plan.video or not self.open("effects"):
+            return
+        plan = shaped(self.plan, reel, self._media(), self._all_found(), fits)
+        self.editor.apply(plan, "make it a reel" if reel else "original shape")
+        if reel and any(l.type == "reframe" for l in plan.layers) and not self._knows_faces():
+            self.said.emit(NO_FACES)
+
+    def follow_face(self, clip_ids: Iterable[str]) -> None:
+        if self.open("effects"):
+            ids, plan = set(clip_ids), self.plan
+            paths = paths_for(plan, self._media(), self._all_found(), self.shape)
+            for clip_id in ids & paths.keys():
+                plan = effects.set_path(plan, clip_id, paths[clip_id])
+            self.editor.apply(plan, "follow the face")
+            if not self._knows_faces():
+                self.said.emit(NO_FACES)
+
+    def hold_frame(self, clip_id: str, moment: float) -> None:
+        """The frame stays where it is at this moment of the source."""
+        if self.open("effects"):
+            x, y = effects.frame_at(self.plan, clip_id, moment)
+            self.editor.apply(effects.set_path(self.plan, clip_id, (FramePoint(time=moment, x=x, y=y),)), "keep the frame still")
+
+    def move_frame(self, base: EditPlan, clip_id: str, moment: float, x: float, y: float) -> None:
+        """While the picture is dragged: `base` is the plan from before."""
+        if self.open("effects"):
+            self.editor.apply(effects.move_frame(base, clip_id, moment, x, y), "move the frame", f"frame {clip_id}")
 
     # Subtitles. `ids` are the captions a line is made of.
 

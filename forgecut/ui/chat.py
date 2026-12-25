@@ -83,7 +83,7 @@ class ChangeRow(Button):
 class ChatPanel(QWidget):
     settings_wanted = Signal()
     analyze_wanted = Signal()
-    answered = Signal(object, object)  # EditPlan that was asked about, EditPlan with the edits of the AI
+    answered = Signal(object, object, object)  # EditPlan that was asked about, EditPlan with the edits of the AI, MediaItems it uses
     asking = Signal()  # a question is about to be made from the edit
     thinking = Signal(str)  # what the AI is doing. Empty when it is done
     undo_wanted = Signal(object)  # the plan that must be there for it
@@ -298,7 +298,7 @@ class ChatPanel(QWidget):
         self.hear.setVisible(not question.view.lines and any(self._do.media()[m].has_audio for m in plan.media_ids() if m in self._do.media()))
         team = f", {len(TEAM)} requests" if self._assistant.team else ""
         self.cost.setText(f"Sends about {self._assistant.estimate(question):,} tokens{team}")
-        self.cost.setToolTip(f"This goes to {self._assistant.choice.provider.name if self._assistant.choice else 'the AI'}: {summary(question.view, len(question.pictures))}. Your video file is never sent.")
+        self.cost.setToolTip(f"This goes to {self._assistant.choice.provider.name if self._assistant.choice else 'the AI'}: {summary(question.view, len(question.pictures))}. Your video, its sound and file names are never sent.")
 
     def show_sent(self) -> None:
         question = self._ask_about(self.input.toPlainText() or "(your instruction)")
@@ -308,7 +308,7 @@ class ChatPanel(QWidget):
         column = QVBoxLayout(window)
         column.setContentsMargins(16, 14, 16, 14)
         name = self._assistant.choice.provider.name if self._assistant.choice else "the AI"
-        column.addWidget(label(f"This text goes to {name}: {summary(question.view, len(question.pictures))}, about {self._assistant.estimate(question):,} tokens. Nothing else, and never your video file.", "muted", wrap=True))
+        column.addWidget(label(f"This text goes to {name}: {summary(question.view, len(question.pictures))}, about {self._assistant.estimate(question):,} tokens. Also what you write here, and whether you chose folders with music and sound effects. Never your video, its sound or file names.", "muted", wrap=True))
         text = QPlainTextEdit(readOnly=True)
         line = "=" * 40
         asked = [question.message().text]
@@ -379,7 +379,7 @@ class ChatPanel(QWidget):
         if after == before:
             self.show_changes([], None)
         else:
-            self.answered.emit(before, after)
+            self.answered.emit(before, after, list(outcome.applied.sounds))
 
     def show_changes(self, changed: list[Change], result: EditPlan | None, notes: tuple[str, ...] = ()) -> None:
         """What the AI said and what is different now. `result` is the plan that Undo takes back."""

@@ -5,6 +5,7 @@ that starts and ends with a whole sentence, moves along quickly, and opens well.
 without speech get the liveliest part of every scene instead.
 """
 
+import re
 from dataclasses import dataclass
 
 import numpy as np
@@ -16,6 +17,8 @@ from .speech import plain
 STRONG = {"important", "secret", "never", "always", "best", "worst", "first", "biggest", "why", "how", "what", "because", "free", "mistake", "stop",
           "tip", "tips", "easy", "amazing", "crazy", "you", "importante", "sikreto", "dapat", "huwag", "wag", "paano", "bakit", "pinaka", "grabe", "ikaw", "kayo"}  # fmt: skip
 WEAK_START = {"and", "but", "so", "because", "or", "then", "um", "uh", "at", "pero", "kaya", "kasi", "tapos", "o", "which", "that"}
+GREETING = re.compile(r"(hi|hey|hello|yo|what'?s up|good (morning|afternoon|evening|day)|welcome|kumusta|kamusta|magandang (umaga|hapon|gabi|araw)|mabuhay|"
+                      r"my name is|i'?m [a-z]+ and|ako (po )?si|it'?s me|in this video|today (we|i)'?(re|m| are| am)|sa video na (ito|to))\b")
 Kept = tuple[float, float]
 
 
@@ -113,6 +116,18 @@ def _opening(line: Line) -> float:
     words = [plain(w.text) for w in line.words]
     value = 0.4 * ("?" in line.text) + 0.3 * any(w in STRONG for w in words[:6]) + 0.2 * any(w.isdigit() for w in words) + 0.1 * line.text[:1].isupper()
     return value - 0.6 * (words[0] in WEAK_START)
+
+
+def hook(found: Analysis, start: float, end: float) -> float | None:
+    """Where a stronger sentence starts, when the first one only says hello. None when the start is fine."""
+    lines = [l for l in (found.transcript.lines if found.transcript else ()) if l.start >= start - 0.05 and l.end <= end + 0.05][:6]
+    if len(lines) < 3 or not GREETING.match(lines[0].text.lower().strip()):
+        return None
+    soon = [(a, b) for a, b in zip(lines, lines[1:]) if b.start - start < 10 and not GREETING.match(b.text.lower().strip())]
+    if not soon or _opening(max(soon, key=lambda p: _opening(p[1]))[1]) < _opening(lines[0]) + 0.05:
+        return None
+    before, best = max(soon, key=lambda p: _opening(p[1]))
+    return max(before.end + min(0.05, (best.start - before.end) / 2), best.start - 0.15)
 
 
 def _word_end(found: Analysis | None, moment: _Moment, room: float) -> float:

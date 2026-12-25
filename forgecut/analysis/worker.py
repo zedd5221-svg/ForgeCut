@@ -27,6 +27,7 @@ class Job(BaseModel):
     model: str
     language: str
     card: bool  # whether the graphics card may be used
+    music: bool = False  # only its loudness and its beat
 
 
 class Reporter:
@@ -53,14 +54,16 @@ def needed(job: Job, found: Analysis) -> list[str]:
     """Only what isn't known yet. Another model or language means listening again."""
     item, parts = job.item, []
     text = found.transcript
-    listen = item.has_audio and (text is None or (text.model, text.asked) != (job.model, job.language))
+    listen = item.has_audio and not job.music and (text is None or (text.model, text.asked) != (job.model, job.language))
     if listen or (item.has_audio and found.sound is None):
         parts.append("sound")  # listening needs the samples too
     if item.kind == "video" and (found.cuts is None or found.motion is None or found.black is None):
         parts.append("scenes")
+    if item.kind == "video" and found.faces is None:
+        parts.append("faces")
     if listen:
         parts += ["speech"] if find_model(job.model).ready else ["model", "speech"]
-    if item.has_audio and found.beats is None and (item.kind == "audio" or not (text and text.lines)):
+    if item.has_audio and found.beats is None and (job.music or item.kind == "audio" or not (text and text.lines)):
         parts += ["beats"] if "sound" in parts else ["sound", "beats"]
     return parts
 
@@ -74,7 +77,8 @@ def analyze(job: Job, report: Reporter) -> None:
         found = found.model_copy(update=part)
         result.save(key, found)
 
-    model, parts = find_model(job.model), needed(job, found)
+    parts = needed(job, found)
+    model = None if job.music else find_model(job.model)
     report.send(steps=parts)
     for part in parts:
         progress = report.stage(part)
@@ -89,6 +93,10 @@ def analyze(job: Job, report: Reporter) -> None:
 
             cuts, motion, black = find_scenes(job.item, progress)
             keep(cuts=cuts, motion=motion, black=black)
+        elif part == "faces":
+            from .faces import find_faces
+
+            keep(faces=find_faces(job.item, progress))
         elif part == "model":
             download(model, progress)
         elif part == "speech":

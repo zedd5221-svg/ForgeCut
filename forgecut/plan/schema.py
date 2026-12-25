@@ -12,8 +12,11 @@ How time works
 - A layer with a `clip_id` belongs to that Clip and also uses seconds in the source
   file. When the clip is moved, trimmed or restored, the layer stays in sync. It can
   also belong to a Cut: then it is hidden, and comes back when that part is restored.
+- A sound effect with a `clip_id` starts at a moment of the source, but plays at its own
+  speed: its length is in seconds of the finished video. It can sound on after its clip.
 - A layer without a `clip_id` (music, a color look over everything) uses seconds in
-  the finished video.
+  the finished video. Music can be longer than the video: then it stops where the video stops.
+- A Cleanup is for the whole video, whatever its times are.
 
 `timing.py` turns this into times in the finished video.
 """
@@ -244,9 +247,20 @@ class Music(Layer):
     settings: MusicSettings
 
 
+class CleanupSettings(Model):
+    noise: Fraction = Field(default=0.7, description="How much of the background noise goes away")
+    even: Fraction = Field(default=0.6, description="How much quiet and loud speech come together")
+    loudness: float | None = Field(default=-14, ge=-30, le=-8, description="LUFS of the finished video. None leaves it as it is")
+
+
+class Cleanup(Layer):
+    type: Literal["cleanup"] = "cleanup"
+    settings: CleanupSettings = CleanupSettings()
+
+
 VideoEdit = Annotated[Clip | Cut, Field(discriminator="type")]
 LayerEdit = Annotated[
-    Zoom | Reframe | Transition | Caption | Color | Sound | Music, Field(discriminator="type")
+    Zoom | Reframe | Transition | Caption | Color | Sound | Music | Cleanup, Field(discriminator="type")
 ]
 
 

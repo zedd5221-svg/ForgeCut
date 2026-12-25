@@ -21,9 +21,11 @@ from ..live.steps import Shape, Spot, Step
 from ..media.importer import Importer, media_in
 from ..media.probe import AUDIO_TYPES, MEDIA_TYPES, VIDEO_TYPES
 from ..plan.changes import changes
+from ..plan.effects import cleanup_of
 from ..plan.edits import Gap, drop_media, used_by_clips
 from ..plan.schema import Clip, EditPlan, MadeBy
 from ..plan.timing import Arrangement, format_of
+from ..playback.loudness import Loudness
 from ..playback.pictures import Scene
 from ..project.versions import Version
 from ..project.autosave import Autosave, find_lost
@@ -31,6 +33,7 @@ from ..project.editor import Editor
 from ..project.model import MediaItem, Project
 from ..project.store import ProjectError, open_project, save_project
 from ..render.copies import Copies
+from ..render.sound import Extra, speech_of
 from .activity import ActivityPanel, fill_options
 from .ai_settings import AISettings
 from .assistant import Assistant
@@ -39,6 +42,7 @@ from .commands import Commands
 from .dictionary import DictionaryWindow
 from .downloads import DownloadsWindow
 from .export import ExportWindow
+from .handles import Handles
 from .icons import logo
 from .library import Library, Row
 from .live import LiveView, is_look
@@ -85,6 +89,7 @@ class MainWindow(QMainWindow):
         self.analyzer.failed.connect(self._analysis_failed)
         self.editor = Editor(self.project, self)
         self.editor.changed.connect(self._edit_changed)
+        self.loudness = Loudness(self)
         self.copies = Copies(self)
         self.copies.changed.connect(self._show_edit)
         self.copies.progress.connect(lambda text, done: self.preview.note.setText(f"{text}… {done:.0%}" if text else ""))
@@ -92,10 +97,11 @@ class MainWindow(QMainWindow):
         self.autosave = Autosave(lambda: self.project, self)
         self.library = Library()
         self.preview = Preview()
-        self.commands = Commands(self.editor, self._media, lambda: self.preview.edit_position, self)
+        self.commands = Commands(self.editor, self._media, lambda: self.preview.edit_position, self.analyzer.result, self)
         self.commands.said.connect(self._say)
         self.commands.go_to.connect(self._go_to)
         self._word_cache: dict[str, tuple] = {}
+        self._speech_cache: dict[str, tuple] = {}
         self.assistant = Assistant(settings, self.editor, self._media, self._words_of, self.analyzer.result, self)
         self.side = SidePanel(self.commands, self._words_of, self._check_facts, self.assistant)
         self.side.chat.settings_wanted.connect(self.open_ai_settings)
@@ -103,7 +109,8 @@ class MainWindow(QMainWindow):
         self.side.chat.answered.connect(self._ai_edited)
         self.side.chat.undo_wanted.connect(self._undo_ai)
         self._glowing: EditPlan | None = None  # the plan whose changes glow
-        self.timeline = Timeline(self.commands, self._media, self._snap_points)
+        self.timeline = Timeline(self.commands, self._media, self._snap_points, self._beats)
+        self.timeline.sound_wanted.connect(self._sound_wanted)
         self.timeline.add_clicked.connect(lambda: self._add_to_timeline(self.preview.item))
         canvas = self.timeline.canvas
         canvas.seek.connect(self._go_to)
@@ -112,7 +119,12 @@ class MainWindow(QMainWindow):
         canvas.drag_ended.connect(self.preview.back)
         canvas.line_opened.connect(self._fix_text)
         canvas.opened.connect(lambda: self.side.tabs.setCurrentWidget(self.side.inspector))
-        canvas.dropped.connect(lambda ids, to: self.commands.add([self._media()[i] for i in ids if i in self._media()], to))
+        canvas.dropped.connect(self._dropped_on_timeline)
+        self._heard: set[str] = set()  # music whose beats were asked for
+        self._sounds_wanted: dict[Path, bool] = {}  # files that go to the timeline when they are imported; True for music
+        self.preview.reel_wanted.connect(self.commands.set_reel)
+        self.handles = Handles(self.preview.screen_view, self.commands, lambda: self.preview.shows_edit)
+        self.preview.mode_changed.connect(lambda _: self.handles.refresh())
         self.preview.edit_moved.connect(self._edit_moved)
         self.library.add_clicked.connect(self._add_to_timeline)
         self.library.import_clicked.connect(self.choose_media)
@@ -148,7 +160,7 @@ class MainWindow(QMainWindow):
         self.downloads.queue.changed.connect(self._show_downloads)
         self.downloads.queue.failed.connect(self._download_failed)
 
-        self.auto = AutoEdit(settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, self.assistant, self)
+        self.auto = AutoEdit(settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, self.assistant, self, lambda: self.project.media)
         self.auto.settings_clicked.connect(self.open_ai_settings)
         self.auto.finished_edit.connect(self._auto_edited)
         self.auto.review_clicked.connect(self.review_edits)
@@ -225,6 +237,12 @@ class MainWindow(QMainWindow):
         self._action(line, "De&lete", QKeySequence.StandardKey.Delete, self._delete)
         self._action(line, "&Restore the removed part", None, self.commands.restore)
         self._action(line, "Add a s&ubtitle", None, self.commands.add_line)
+        self._action(line, "Add a &zoom", Qt.Key.Key_Z, self.commands.add_zoom)
+        self._action(line, "Add &music…", None, lambda: self._sound_wanted(True, None))
+        self._action(line, "Add a sound &effect…", None, lambda: self._sound_wanted(False, None))
+        self._action(line, "&Clean up the sound", None, self.commands.clean_sound)
+        self._action(line, "Make it a &reel (9:16)", None, lambda: self.commands.set_reel(True))
+        self._action(line, "Same shape as the &video", None, lambda: self.commands.set_reel(False))
         line.addSeparator()
         closer = self._action(line, "Zoom &in", None, lambda: self.timeline.canvas.zoom_by(1.5))
         closer.setShortcuts([QKeySequence("+"), QKeySequence("="), QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
@@ -385,6 +403,8 @@ class MainWindow(QMainWindow):
         self.review.stop()
         self.side.edits.problems.start_over()
         self._relinking.clear()
+        self._sounds_wanted.clear()
+        self._heard.clear()
         self.library.notice.hide()
         self.library.search.clear()
         self.project = project
@@ -536,6 +556,8 @@ class MainWindow(QMainWindow):
         self.project.add_media(item)
         self.library.model.changed(row)
         self._show_project_name()
+        if path in self._sounds_wanted:
+            self._sound_wanted(self._sounds_wanted.pop(path), item)
         current = self.library.current()
         if current is None:
             self.library.select(item.id)
@@ -549,6 +571,7 @@ class MainWindow(QMainWindow):
             del self._relinking[path]
             self._tell("Could not use that file", message)
             return
+        self._sounds_wanted.pop(path, None)
         if row := self._waiting_row(path):
             self.library.model.remove(row)
         self._failures.append(f"{path.name}: {message}")
@@ -628,7 +651,9 @@ class MainWindow(QMainWindow):
     def _edit_changed(self) -> None:
         """The plan is not what it was: by Auto Edit, by hand, or by undo."""
         media, used = self._media(), self.project.plan.media_ids()
-        self.copies.need([media[m] for m in used if m in media], int(self.choices.preview))
+        cleanup = cleanup_of(self.project.plan)
+        spoken = {e.media_id for e in self.project.plan.video} if cleanup and (cleanup.settings.noise or cleanup.settings.even) else set()  # not the music
+        self.copies.need([media[m] for m in used if m in media], int(self.choices.preview), spoken)
         for media_id in used & media.keys():
             self.analyzer.look(media[media_id])
         for action, name, what in ((self._undo, "&Undo", self.editor.undo_label), (self._redo, "&Redo", self.editor.redo_label)):
@@ -649,10 +674,28 @@ class MainWindow(QMainWindow):
         plan = self.project.plan
         self.timeline.canvas.waves = self.copies.waves
         self.timeline.canvas.viewport().update()
-        self.preview.set_edit(Scene(plan, self._media(), self.copies.files) if plan.video else None, self.copies.sounds)
+        extra = self._extra(plan)
+        if plan.video:
+            self.loudness.want(plan, self.copies.sounds, extra)
+        self.preview.set_edit(self._scene(plan, extra=extra, level=self.loudness.level) if plan.video else None, self.copies.sounds)
+        self.handles.refresh()
+
+    def _scene(self, plan: EditPlan, **more) -> Scene:
+        return Scene(plan, self._media(), self.copies.files, **more)
+
+    def _extra(self, plan: EditPlan) -> dict[str, Extra]:
+        """What the mixer can use: the sound without noise, and when someone speaks."""
+        return {m: Extra(*self.copies.cleaned.get(m, (None, None)), self._speech(m)) for m in plan.media_ids()}
+
+    def _speech(self, media_id: str) -> tuple[tuple[float, float], ...]:
+        found = self.analyzer.result(media_id)
+        if media_id not in self._speech_cache or self._speech_cache[media_id][0] is not found:
+            self._speech_cache[media_id] = found, speech_of(found)
+        return self._speech_cache[media_id][1]
 
     def _edit_moved(self, seconds: float) -> None:
         self.timeline.canvas.set_playhead(seconds, self.preview.playing)
+        self.handles.set_playhead(seconds, self.preview.playing)
         self.side.subtitles.follow(seconds)
 
     def _go_to(self, seconds: float) -> None:
@@ -672,9 +715,53 @@ class MainWindow(QMainWindow):
             self._say("Import a video first, and select it.")
         elif gone := self._missing_files([item.id]):
             self._say(f"{gone[0]} was not found. Select it and choose Locate file.")
+        elif item.kind == "audio" and self.project.plan.video:
+            self._sound_wanted(None, item)
         else:
             self.commands.add([item])
             self.preview.show_mode(True)
+
+    def _dropped_on_timeline(self, ids: list[str], to: int, at: float) -> None:
+        """Files from the library. A sound goes under the video that is there."""
+        items = [self._media()[i] for i in ids if i in self._media()]
+        sounds = [i for i in items if i.kind == "audio"] if self.project.plan.video else []
+        if rest := [i for i in items if i not in sounds]:
+            self.commands.add(rest, to)
+        for item in sounds:
+            self._sound_wanted(None, item, at)
+
+    def _sound_wanted(self, music: bool | None, item: MediaItem | None, at: float | None = None) -> None:
+        """Music or a sound effect for the timeline. Without `item`, the user chooses a file."""
+        if item is not None:
+            if gone := self._missing_files([item.id]):
+                self._say(f"{gone[0]} was not found. Select it and choose Locate file.")
+            elif self.commands.add_sound(item, music, at):
+                self.preview.show_mode(True)
+                self._learn_beats()
+            return
+        start = self.settings.get("music_folder" if music else "sounds_folder", QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MusicLocation))
+        path, _ = QFileDialog.getOpenFileName(self, "Choose music" if music else "Choose a sound effect", start, f"Audio ({_patterns(AUDIO_TYPES)})")
+        if path:
+            path = Path(path).absolute()
+            known = next((i for i in self.project.media if str(i.path).lower() == str(path).lower()), None)
+            if known:
+                self._sound_wanted(music, known)
+            else:
+                self._sounds_wanted[path] = music
+                self.import_media([path])
+
+    def _learn_beats(self) -> None:
+        """The beats of the music on the timeline, for the marks and for snapping."""
+        media = self._media()
+        for layer in self.project.plan.layers:
+            item = media.get(layer.settings.media_id) if layer.type == "music" else None
+            if item and (found := self.analyzer.result(item.id)) and found.beats is None and item.id not in self._heard and item.path.is_file():
+                self._heard.add(item.id)  # once, also when it fails
+                self.analyzer.listen_to_music(item)
+
+    def _beats(self, media_id: str) -> tuple[float, ...]:
+        found = self.analyzer.result(media_id)
+        return (found.beats or ()) if found else ()
 
     def _delete(self) -> None:
         """What is selected in the part of the window that has the keyboard."""
@@ -700,7 +787,7 @@ class MainWindow(QMainWindow):
         plan = self.project.plan
         parts = tuple(cut.model_copy(update={"enabled": cut.type == "clip"}) for cut in gap.cuts)
         layers = tuple(layer for layer in plan.layers if layer.clip_id in gap.ids)
-        scene = Scene(EditPlan(format=format_of(plan, self._media().get), video=parts, layers=layers), self._media(), self.copies.files)
+        scene = self._scene(EditPlan(format=format_of(plan, self._media().get), video=parts, layers=layers))
         self.preview.show_aside(scene, f"Removed part, {gap.length:.1f} seconds", play=True)
 
     def _show_edge(self, media_id: str, seconds: float) -> None:
@@ -708,7 +795,7 @@ class MainWindow(QMainWindow):
         item = self._media().get(media_id)
         if item:
             whole = EditPlan(format=format_of(self.project.plan, self._media().get), video=(Clip(media_id=media_id, start=0, end=item.duration),))
-            self.preview.show_aside(Scene(whole, self._media(), self.copies.files), "Edge of the clip", seconds)
+            self.preview.show_aside(self._scene(whole), "Edge of the clip", seconds)
 
     def _fix_text(self, _ids) -> None:
         self.side.tabs.setCurrentWidget(self.side.subtitles)
@@ -742,7 +829,16 @@ class MainWindow(QMainWindow):
         self.preview.pause()
         self.auto.show_for(target)
 
-    def _auto_edited(self, plan: EditPlan) -> None:
+    def _add_sounds(self, items: list[MediaItem]) -> None:
+        """Music and sound effects that Auto Edit or the AI chose."""
+        have = self._media()
+        for item in (fresh := [i for i in items if i.id not in have]):
+            self.project.add_media(item)
+            self.library.model.append(Row(item.path, item))
+        self.importer.make_thumbs(fresh)
+
+    def _auto_edited(self, plan: EditPlan, sounds: list[MediaItem]) -> None:
+        self._add_sounds(sounds)
         if self.project.plan.video:
             self.editor.keep_version("Before Auto Edit", auto=True)
         self.activity.result, self.activity.can_go_again = self.auto.told, True
@@ -778,8 +874,9 @@ class MainWindow(QMainWindow):
         self._glowing = plan
         self.timeline.canvas.mark(ids)
 
-    def _ai_edited(self, before: EditPlan, after: EditPlan) -> None:
+    def _ai_edited(self, before: EditPlan, after: EditPlan, sounds: list[MediaItem]) -> None:
         """The answer of the AI, as one step that can be undone."""
+        self._add_sounds(sounds)
         now = self.project.plan
         self.editor.keep_version("Before AI edit", auto=True)
         self.activity.result, self.activity.can_go_again = "", False
@@ -811,6 +908,7 @@ class MainWindow(QMainWindow):
             self._left.setCurrentWidget(self.activity)
         self.preview.pause()
         self.preview.show_mode(True)
+        self.timeline.canvas.expect(after)
         self.live.carry_out(before, after, label, done)
         media = {m: item for m, item in self._media().items() if m in before.media_ids() | after.media_ids()}
         self._ran = Recording(label, before, after, self.live.run.steps, media)
@@ -935,7 +1033,7 @@ class MainWindow(QMainWindow):
         """What the check for problems needs, as it is now."""
         media, used = self._media(), self.project.plan.media_ids()
         found = {m: self.analyzer.result(m) for m in used}
-        return media, found, {m for m in used if m not in media or not media[m].path.is_file()}, dict(self.copies.sounds)
+        return media, found, {m for m in used if m not in media or not media[m].path.is_file()}, dict(self.copies.sounds), self._extra(self.project.plan)
 
     def _words_of(self, media_id: str) -> list:
         """The spoken words of a file, corrected with the user's dictionary."""
@@ -963,13 +1061,12 @@ class MainWindow(QMainWindow):
         if not on or not plan.video:
             self.preview.back(leave=True)
             return
-        media = self._media()
-        self._original = original(plan, media)
+        self._original = original(plan, self._media())
         clip, at = order.clip_at(self.preview.edit_position), 0.0
         if clip:
             at = Arrangement(self._original).find(clip.edit.media_id, clip.to_source(self.preview.edit_position)) or 0.0
         self._other = "before"
-        self.preview.show_other(Scene(self._original, media, self.copies.files), "Before: the original, without your edits", at)
+        self.preview.show_other(self._scene(self._original), "Before: the original, without your edits", at)
         self.preview.before.setChecked(True)
 
     _other = ""
@@ -986,7 +1083,7 @@ class MainWindow(QMainWindow):
         if not version.plan.video:
             self._say("This version is empty.")
             return
-        self.preview.show_other(Scene(version.plan, self._media(), self.copies.files), f"Version: {version.name}", 0, lambda: self._restore_version(version))
+        self.preview.show_other(self._scene(version.plan, extra=self._extra(version.plan)), f"Version: {version.name}", 0, lambda: self._restore_version(version))
         self.copies.need([m for m in self._media().values() if m.id in version.plan.media_ids()], int(self.choices.preview))
 
     def _restore_version(self, version: Version) -> None:
@@ -1065,6 +1162,10 @@ class MainWindow(QMainWindow):
             self._show_analysis()
         if not work and any(e.media_id == media_id for e in self.project.plan.video):
             self.side.subtitles.transcript.refresh()
+            self._show_edit()  # the music makes room for the words
+        elif not work and media_id in self.project.plan.media_ids():
+            self.timeline.canvas.show_beats()
+            self._learn_beats()
 
     def _analysis_failed(self, media_id: str, message: str) -> None:
         row = self.library.model.find(media_id)
@@ -1175,5 +1276,6 @@ class MainWindow(QMainWindow):
         self.preview.edit.close()
         self.preview.show_item(None)
         self.copies.close()
+        self.loudness.close()
         self.importer.close()
         event.accept()

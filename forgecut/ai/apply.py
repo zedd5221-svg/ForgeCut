@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from ..analysis.result import Analysis
 from ..auto.edit import Options as AutoOptions
 from ..auto.edit import auto_edit, playing_clips
+from ..auto.effects import Song, add_music, focus
+from ..auto.reframe import shaped
 from ..auto.speech import plain
 from ..captions.edits import replace_text, restyle, set_text
 from ..captions.look import STYLES
@@ -15,9 +17,12 @@ from ..captions.shown import shown_captions
 from ..captions.transcript import parts_to_bring_back, parts_to_remove
 from ..plan import edits
 from ..plan.schema import Agent, ClipSettings, EditPlan, MadeBy
-from ..plan.timing import Arrangement, plays
+from ..plan.effects import set_cleanup, set_layers, sound_at, zoom_at
+from ..plan.timing import Arrangement, Placed, format_of, plays
 from ..project.model import MediaItem
-from .schema import AIEdit, BringBack, CutLines, CutTime, FixText, MoveLines, SetClips, SubtitleLook, Subtitles
+from .schema import (
+    AddMusic, AddSoundEffect, AddZoom, AIEdit, BringBack, ChangeEffects, CleanSound, CutLines, CutTime, FixText, MoveLines, SetClips, SetShape, SubtitleLook, Subtitles,
+)  # fmt: skip
 from .view import TextLine, View
 
 LIMITS = {"speed": (0.1, 10), "volume": (0, 4), "fade_in": (0, 60), "fade_out": (0, 60), "scale": (0.1, 10), "rotation": (-180, 180), "x": (-1, 1), "y": (-1, 1)}
@@ -36,6 +41,8 @@ class Rules:
     fonts: frozenset[str] = frozenset()  # that are installed; empty: not checked
     dictionary: dict[str, str] = field(default_factory=dict)
     allow_locked: bool = False
+    song: Callable[[float], MediaItem | None] = lambda _: None  # music for a video of this length, from the user's own files
+    effect: Callable[[str], MediaItem | None] = lambda _: None  # a sound effect of this kind
 
 
 @dataclass(frozen=True)
@@ -43,6 +50,7 @@ class Applied:
     plan: EditPlan
     errors: tuple[str, ...] = ()  # for the AI
     skipped: tuple[str, ...] = ()  # for the user
+    sounds: tuple[MediaItem, ...] = ()  # files it uses that may not be in the project yet
 
 
 class _Wrong(Exception):
@@ -54,6 +62,7 @@ class _Work:
         self.view, self.rules, self.plan = view, rules, view.plan
         self.origin = {e.id: e.id for e in view.plan.video}  # the clip of the view that a clip of the new plan was a part of
         self.skipped: dict[str, int] = {}
+        self.sounds: dict[str, MediaItem] = {}
 
     # Finding what the AI means
 
@@ -280,6 +289,144 @@ class _Work:
             return self.mark(before, Agent.SUBTITLE, "Corrected the text")
         raise _Wrong(f'the subtitles of line {op.line} do not have the words "{op.old}"' + ("" if shown_captions(Arrangement(self.plan)) else ". There are no subtitles; turn them on first"))
 
+    # Zooms and sounds
+
+    def _moment(self, op: AddZoom | AddSoundEffect) -> tuple[Placed, float, float] | None:
+        """The clip that has it now, and its start and end in the finished video as it is now. None when that is not for the AI."""
+        if op.line:
+            places = self.places(op.line, op.line, op.words, True)
+            if not self.inside([op.line]):
+                return self.skip(OUTSIDE)
+            first, last = self.view.words[places[0]], self.view.words[places[-1]]
+            clip_id, start, end = first.edit_id, first.start, last.end
+        else:
+            number = next((n for n, c in enumerate(self.view.clips, 1) if c.at <= op.start < c.until), None)
+            if number is None:
+                raise _Wrong(f"start must be between 0 and {self.view.clips[-1].until if self.view.clips else 0:.1f}")
+            if not self.inside(clips=[number]):
+                return self.skip(OUTSIDE)
+            clip = self.view.clips[number - 1]
+            clip_id, start = clip.id, clip.to_source(op.start)
+            end = start
+        order = Arrangement(self.plan)
+        home = next((e for e in self.now(clip_id) if e.start - 0.05 <= start < e.end - 0.05), None)
+        if home is None:
+            raise _Wrong("this part does not play any more after your other edits")
+        clip = order.clip(home.id)
+        return clip, clip.to_out(max(start, home.start)), clip.to_out(min(end, home.end))
+
+    def zoom(self, op: AddZoom) -> None:
+        if self.plan.tracks.effects.locked:
+            return self.skip("the Effects track is locked")
+        if not 1.02 <= op.strength <= 4:
+            raise _Wrong("strength must be between 1.02 and 4")
+        there = self._moment(op)
+        if there is None:
+            return
+        clip, start, end = there
+        x, y = focus(self.plan, clip, clip.to_source(start), self.rules.media, self.rules.found, format_of(self.plan, self.rules.media.get))
+        settings = {"style": op.style, "strength": op.strength, "focus_x": x, "focus_y": y}
+        before, long = 0.1, (max(end - start + 0.4, 0.9) if op.line and op.words.strip() else max(end - start, 1.6))
+        made = zoom_at(self.plan, max(clip.at, start - before), min(long, 8.0), settings, made_by=MadeBy.AI, agent=Agent.EFFECTS, reason=op.reason.strip()[:300], locked=False)
+        if made is None:
+            return self.skip("there is a zoom there already")
+        self.plan = made[0]
+
+    def sound_effect(self, op: AddSoundEffect) -> None:
+        if self.plan.tracks.sounds.locked:
+            return self.skip("the Sounds track is locked")
+        there = self._moment(op)
+        if there is None:
+            return
+        item = self.rules.effect(op.kind)
+        if item is None:
+            raise _Wrong("the user has no sound effects. Leave this out, and say that a folder with sound effects can be chosen in Auto Edit")
+        made = sound_at(self.plan, item.id, there[1], min(5.0, item.duration), 0.35, made_by=MadeBy.AI, agent=Agent.SOUND, reason=op.reason.strip()[:300], locked=False)
+        self.plan, self.sounds[item.id] = made[0], item
+
+    def music(self, op: AddMusic) -> None:
+        if self.plan.tracks.music.locked:
+            return self.skip("the Music track is locked")
+        if self.view.limited:
+            return self.skip(OUTSIDE)
+        if not 0 < op.volume <= 4:
+            raise _Wrong("volume must be more than 0 and at most 4")
+        there = [l for l in self.plan.layers if l.type == "music"]
+        if not self.rules.allow_locked and any(l.locked for l in there):
+            return self.skip(LOCKED)
+        item = self.rules.song(Arrangement(self.plan).length)
+        if item is None:
+            raise _Wrong("the user has no music. Leave this out, and say that a music folder can be chosen in Auto Edit")
+        plan = self.plan.changed(layers=tuple(l for l in self.plan.layers if l.type != "music"))
+        old = {l.id for l in plan.layers}
+        plan = add_music(plan, Song(item.id, item.duration))
+        new = [l.id for l in plan.layers if l.id not in old]
+        self.plan = set_layers(plan, new, {"volume": op.volume}, made_by=MadeBy.AI, agent=Agent.SOUND, locked=False)
+        self.plan = self._owned(new, Agent.SOUND)
+        self.sounds[item.id] = item
+
+    def _owned(self, ids: Iterable[str], agent: Agent) -> EditPlan:
+        ids = set(ids)
+        return self.plan.changed(layers=tuple(l.model_copy(update={"made_by": MadeBy.AI, "agent": agent}) if l.id in ids else l for l in self.plan.layers))
+
+    def clean(self, op: CleanSound) -> None:
+        if self.plan.tracks.voice.locked:
+            return self.skip("the Voice track is locked")
+        if self.view.limited:
+            return self.skip(OUTSIDE)
+        if not (0 <= op.noise <= 1 and 0 <= op.even <= 1):
+            raise _Wrong("noise and even must be between 0 and 1")
+        now = next((l for l in self.plan.layers if l.type == "cleanup"), None)
+        if now and now.locked and not self.rules.allow_locked:
+            return self.skip(LOCKED)
+        maker = {"made_by": MadeBy.AI, "agent": Agent.SOUND, "locked": bool(now and now.locked)}
+        self.plan, made = set_cleanup(self.plan, {"noise": op.noise, "even": op.even}, **maker)
+        self.plan = self.plan.changed(layers=tuple(l.model_copy(update={"enabled": True}) if l.id == made else l for l in self.plan.layers))
+
+    def effects(self, op: ChangeEffects) -> None:
+        track = {"zoom": "effects", "sound": "sounds", "music": "music", "cleanup": "voice"}[op.kind]
+        if getattr(self.plan.tracks, track).locked:
+            return self.skip(f"the {track.capitalize()} track is locked")
+        for number in op.numbers:
+            if not 1 <= number <= len(self.view.effects):
+                raise _Wrong(f"there is no effect {number}. The effects are 1 to {len(self.view.effects)}" if self.view.effects else "there are no effects yet")
+        asked = {self.view.effects[n - 1] for n in op.numbers}
+        layers = [l for l in self.plan.layers if l.type == op.kind and (l.id in asked or not op.numbers)]
+        if not layers:
+            raise _Wrong(f"there is no {op.kind} among these")
+        limits = {"strength": (("zoom",), 1, 4), "volume": (("sound", "music"), 0, 4), "duck": (("music",), 0, 1)}
+        if op.setting in limits:
+            kinds, low, high = limits[op.setting]
+            if op.kind not in kinds or not low <= op.value <= high:
+                raise _Wrong(f"{op.setting} is for {' and '.join(kinds)}, between {low} and {high}")
+        if self.view.limited:
+            allowed = [l for l in layers if l.id in self.view.chosen or self.origin.get(l.clip_id) in self.view.chosen]
+            if len(allowed) < len(layers):
+                self.skip(OUTSIDE, len(layers) - len(allowed))
+            layers = allowed
+        free = [l for l in layers if self.rules.allow_locked or not l.locked]
+        if len(free) < len(layers):
+            self.skip(LOCKED, len(layers) - len(free))
+        ids = {l.id for l in free}
+        agent = Agent.EFFECTS if op.kind == "zoom" else Agent.SOUND
+        if op.setting == "delete":
+            self.plan = self.plan.changed(layers=tuple(l for l in self.plan.layers if l.id not in ids))
+        elif op.setting in ("on", "off"):
+            maker = {"enabled": op.setting == "on", "made_by": MadeBy.AI, "agent": agent}
+            self.plan = self.plan.changed(layers=tuple(l.model_copy(update=maker) if l.id in ids else l for l in self.plan.layers))
+        else:
+            for layer in free:
+                self.plan = set_layers(self.plan, [layer.id], {op.setting: op.value}, made_by=MadeBy.AI, agent=agent, locked=layer.locked)
+
+    def shape(self, op: SetShape) -> None:
+        if self.plan.tracks.effects.locked:
+            return self.skip("the Effects track is locked")
+        if self.view.limited:
+            return self.skip(OUTSIDE)
+        self.plan = shaped(self.plan, op.to == "reel", self.rules.media, {m: f for m, f in self.rules.found.items() if f}, self.rules.fits, made_by=MadeBy.AI, agent=Agent.EFFECTS, locked=False)
+
+    # Subtitles
+
     def subtitles(self, op: Subtitles) -> None:
         if self.plan.tracks.subtitles.locked:
             return self.skip("the Subtitles track is locked")
@@ -350,7 +497,7 @@ class _Work:
         return number
 
 
-ORDER = (SetClips, BringBack, MoveLines, Subtitles, SubtitleLook, FixText)  # after the cuts
+ORDER = (SetClips, BringBack, MoveLines, SetShape, ChangeEffects, AddZoom, AddSoundEffect, AddMusic, CleanSound, Subtitles, SubtitleLook, FixText)  # after the cuts
 
 
 def apply_edit(view: View, answer: AIEdit, rules: Rules) -> Applied:
@@ -360,7 +507,8 @@ def apply_edit(view: View, answer: AIEdit, rules: Rules) -> Applied:
     work.cut([(n, op) for n, op in numbered if isinstance(op, (CutLines, CutTime))], errors)
     if not playing_clips(work.plan) and view.clips:
         return Applied(view.plan, ("these edits remove the whole video. Keep the most important parts",))
-    does = {SetClips: work.clips, BringBack: work.bring_back, MoveLines: work.move, Subtitles: work.subtitles, SubtitleLook: work.look, FixText: work.text}
+    does = {SetShape: work.shape, ChangeEffects: work.effects, AddZoom: work.zoom, AddSoundEffect: work.sound_effect, AddMusic: work.music, CleanSound: work.clean,
+            SetClips: work.clips, BringBack: work.bring_back, MoveLines: work.move, Subtitles: work.subtitles, SubtitleLook: work.look, FixText: work.text}  # fmt: skip
     for kind in ORDER:
         for number, op in numbered:
             if isinstance(op, kind):
@@ -369,7 +517,8 @@ def apply_edit(view: View, answer: AIEdit, rules: Rules) -> Applied:
                 except _Wrong as e:
                     errors.append(f"edits[{number}]: {e}")
     skipped = tuple(f"{'One thing was' if count == 1 else f'{count} things were'} left alone, because {why if count > 1 else _one(why)}." for why, count in work.skipped.items())
-    return Applied(work.plan, tuple(errors), skipped)
+    used = work.plan.media_ids()
+    return Applied(work.plan, tuple(errors), skipped, tuple(item for item in work.sounds.values() if item.id in used))
 
 
 def _one(why: str) -> str:

@@ -1,11 +1,18 @@
-"""Claude, from Anthropic. The only one with its own library, which takes care of retries."""
+"""Claude, from Anthropic. The only one with its own library, which takes care of retries.
+
+That library takes seconds to load, so it is only loaded when Claude is asked something, and not when the app starts.
+"""
+
+from __future__ import annotations
 
 import base64
 import logging
-
-import anthropic
+from typing import TYPE_CHECKING
 
 from ..provider import MOST_OUT, TIMEOUT, AIError, AIModel, Message, Progress, Provider, Reply, explain
+
+if TYPE_CHECKING:
+    import anthropic
 
 log = logging.getLogger(__name__)
 
@@ -16,9 +23,13 @@ class Claude(Provider):
     base_url = "https://api.anthropic.com"
 
     def _client(self) -> anthropic.Anthropic:
+        import anthropic
+
         return anthropic.Anthropic(api_key=self.key, base_url=self.url, timeout=anthropic.Timeout(TIMEOUT[1], connect=TIMEOUT[0]), max_retries=1)
 
     def models(self) -> list[AIModel]:
+        import anthropic
+
         with self._client() as client:
             try:
                 found = list(client.models.list(limit=100))
@@ -27,6 +38,8 @@ class Claude(Provider):
         return [AIModel(m.id, m.display_name, True, m.max_tokens) for m in found]
 
     def send(self, model: AIModel, system: str, messages: list[Message], schema: dict | None, progress: Progress) -> Reply:
+        import anthropic
+
         said = [{"role": m.role, "content": [*map(_picture, m.images), {"type": "text", "text": m.text}]} for m in messages]
         form = {"output_config": {"format": {"type": "json_schema", "schema": schema}}} if schema else {}
         size = 0
@@ -53,6 +66,8 @@ class Claude(Provider):
         return Reply(text, read, used.output_tokens)
 
     def _explain(self, e: anthropic.APIError) -> AIError:
+        import anthropic
+
         if isinstance(e, anthropic.APITimeoutError):
             return AIError("internet", f"{self.name} did not answer in time. Try again.")
         if isinstance(e, anthropic.APIConnectionError):

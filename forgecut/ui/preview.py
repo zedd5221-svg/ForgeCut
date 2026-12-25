@@ -9,7 +9,7 @@ import logging
 from PySide6.QtCore import QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtMultimedia import QAudio, QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QSlider, QStackedWidget, QStyle, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QMenu, QSlider, QStackedWidget, QStyle, QVBoxLayout, QWidget
 
 from ..playback.pictures import Scene
 from ..playback.player import SPEEDS, EditPlayer
@@ -128,6 +128,7 @@ class Preview(Panel):
     edit_moved = Signal(float)  # to this second of the edit
     mode_changed = Signal(bool)  # whether the edit is shown now
     before_clicked = Signal(bool)  # show the original, or the edit again
+    reel_wanted = Signal(bool)  # 9:16, or the shape of the video itself
     other_closed = Signal(float)  # the place where the user was in the other version
 
     def __init__(self):
@@ -189,6 +190,14 @@ class Preview(Panel):
         self.before.hide()
         self.before.clicked.connect(self.before_clicked)
         top.addWidget(self.before)
+        shapes = QMenu(self)
+        self.shapes = [shapes.addAction(name, lambda on=on: self.reel_wanted.emit(on)) for name, on in (("Same shape as the video", False), ("Reel, 9:16", True))]
+        for action in self.shapes:
+            action.setCheckable(True)
+        self.shape = Button(icon_name="frame", tip="Shape of the finished video")
+        self.shape.setMenu(shapes)
+        self.shape.hide()
+        top.addWidget(self.shape)
         self.body.addLayout(top)
         self._banner = QFrame()
         self._banner.setObjectName("notice")
@@ -268,6 +277,10 @@ class Preview(Panel):
         for button in self._modes.buttons():
             button.setVisible(scene is not None)
         self.before.setVisible(scene is not None)
+        self.shape.setVisible(scene is not None)
+        reel = scene is not None and scene.plan.format is not None and scene.plan.format.height > scene.plan.format.width
+        for action, on in zip(self.shapes, (not reel, reel)):
+            action.setChecked(on)
         if self._aside is not None:
             if same:
                 return  # only a preview copy got ready: finish what is shown now
@@ -312,6 +325,11 @@ class Preview(Panel):
         self._browsing = False
         self._banner.hide()
         self.before.setChecked(False)
+
+    @property
+    def shows_edit(self) -> bool:
+        """The edit itself is on the screen."""
+        return self.editing and self._aside is None
 
     @property
     def browsing(self) -> bool:
