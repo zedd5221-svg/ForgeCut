@@ -47,8 +47,9 @@ def main() -> int:
 
     window = MainWindow(Settings(settings_file()))
     window.show()
+    recovered = window.offer_recovery()
     window.first_run_check()
-    if len(sys.argv) > 1:
+    if len(sys.argv) > 1 and not recovered:
         window.open_path(Path(sys.argv[1]))
     return app.exec()
 

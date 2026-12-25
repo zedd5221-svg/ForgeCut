@@ -156,7 +156,10 @@ class Preview(Panel):
 
         self.editing = False  # whether the edit is on screen, and not a file
         self._scene: Scene | None = None
+        self._sounds: dict = {}
+        self._aside: float | None = None  # the place in the edit to go back to, while something else is shown
         self.edit = EditPlayer(self)
+        self.edit.ended.connect(self.back)
         self.edit.picture.connect(self._edit_picture)
         self.edit.moved.connect(self._edit_moved)
         self.edit.playing_changed.connect(self._state_changed)
@@ -235,17 +238,55 @@ class Preview(Panel):
 
     def set_edit(self, scene: Scene | None, sounds: dict) -> None:
         """The newest version of the edit. None when there is none. It appears when `show_mode` asks for it."""
-        self._scene = scene
+        same = scene is not None and self._scene is not None and scene.plan is self._scene.plan
+        self._scene, self._sounds = scene, sounds
         for button in self._modes.buttons():
             button.setVisible(scene is not None)
-        self.edit.set_scene(scene, sounds)
+        if self._aside is not None:
+            if same:
+                return  # only a preview copy got ready: finish what is shown now
+            self.edit.pause()
+        at, self._aside = self._aside, None
+        self.edit.set_scene(scene, sounds, at)
         if self.editing:
             if scene is None:
                 self.show_mode(False)
             else:
                 self._show_edit()
 
+    def show_aside(self, scene: Scene, title: str, at: float = 0, play: bool = False) -> None:
+        """Something else than the edit, for a moment: a removed part, or the picture at an edge that is dragged."""
+        if self._scene is None:
+            return
+        self.show_mode(True)
+        self.edit.pause()
+        if self._aside is None:
+            self._aside = self.edit.position
+        self.edit.set_scene(scene, self._sounds, at)
+        self._title.setText(title)
+        if play:
+            self.edit.play()
+
+    @property
+    def edit_position(self) -> float:
+        """Where the playhead is in the edit, also while something else is shown."""
+        return self.edit.position if self._aside is None else self._aside
+
+    def show_edit_at(self, seconds: float) -> None:
+        self.show_mode(True)
+        if self.editing:
+            self.edit.seek(seconds)
+
+    def back(self) -> None:
+        """To the edit, where it was."""
+        if self._aside is not None:
+            at, self._aside = self._aside, None
+            self.edit.pause()
+            self.edit.set_scene(self._scene, self._sounds, at)
+            self._title.setText("Your edit")
+
     def show_mode(self, editing: bool) -> None:
+        self.back()
         editing = editing and self._scene is not None
         changed, self.editing = editing != self.editing, editing
         self._modes.button(int(editing)).setChecked(True)
@@ -287,6 +328,8 @@ class Preview(Panel):
             self.screen_view.show_frame(image)
 
     def _edit_moved(self, seconds: float) -> None:
+        if self._aside is not None:
+            return
         if self.editing:
             if not self.seek_bar.isSliderDown():
                 self.seek_bar.setValue(round(seconds * 1000))
@@ -297,6 +340,7 @@ class Preview(Panel):
         self.edit_moved.emit(seconds)
 
     def show_item(self, item: MediaItem | None, picture: QPixmap | None = None, missing: bool = False) -> None:
+        self.back()
         self._picture, self._missing = picture, missing
         if self.editing:  # the user picked a file, so show that
             self.edit.pause()
@@ -372,7 +416,10 @@ class Preview(Panel):
         if not self._play.isEnabled():
             return
         if self.editing:
-            self.edit.pause() if self.edit.playing else self.edit.play()
+            if self._aside is not None:
+                self.back()
+            else:
+                self.edit.pause() if self.edit.playing else self.edit.play()
             return
         if self.playing:
             self.player.pause()
@@ -389,6 +436,7 @@ class Preview(Panel):
         """Plays, and every next press is quicker: 1, 2, 4 times."""
         if not self._play.isEnabled():
             return
+        self.back()
         now = (self.edit.speed if self.editing else self.player.playbackRate()) if self.playing else 0
         speed = next((s for s in SPEEDS if s > now), SPEEDS[-1])
         if self.editing:
@@ -400,6 +448,7 @@ class Preview(Panel):
 
     def backward(self) -> None:
         """Plays the edit backward. Qt can't do that with a file, so there it jumps back a second."""
+        self.back()
         if self.editing:
             now = self.edit.speed if self.edit.playing else 0
             self.edit.play(-next((s for s in SPEEDS if s > -now), SPEEDS[-1]))
@@ -409,6 +458,7 @@ class Preview(Panel):
     def seek(self, ms: int) -> None:
         if not self.seek_bar.isEnabled():
             return
+        self.back()
         if self.editing:
             self.edit.seek(ms / 1000)
             return
@@ -431,6 +481,7 @@ class Preview(Panel):
         """Move by whole frames. Aims at the middle of a frame so rounding can't miss it."""
         if not self._forward.isEnabled():
             return
+        self.back()
         if self.editing:
             self.edit.step(frames)
             return

@@ -114,9 +114,9 @@ class EditPlayer(QObject):
 
     # What to play
 
-    def set_scene(self, scene: Scene | None, sounds: dict[str, np.ndarray]) -> None:
-        """Another version of the plan. Playing goes on from the same moment."""
-        at, playing = self.position, self.playing
+    def set_scene(self, scene: Scene | None, sounds: dict[str, np.ndarray], at: float | None = None) -> None:
+        """Another version of the plan. Playing goes on from the same moment, or from `at`."""
+        at, playing = self.position if at is None else at, self.playing
         self._stop_clock()
         self.scene, self._sounds = scene, sounds
         last = max(0, scene.frames - 1) if scene else 0

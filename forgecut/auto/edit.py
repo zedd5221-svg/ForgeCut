@@ -11,7 +11,7 @@ from ..analysis.result import Analysis
 from ..captions.look import look_for, look_of, style_of
 from ..captions.shown import shown_captions
 from ..plan.layers import settle
-from ..plan.schema import Agent, CaptionSettings, Clip, ClipSettings, Cut, CutSettings, EditPlan, MadeBy
+from ..plan.schema import Agent, CaptionSettings, Clip, ClipSettings, Cut, CutSettings, EditPlan, Kept, MadeBy
 from ..plan.timing import Arrangement, format_of, plays
 from ..project.model import MediaItem
 from .best import Piece, fit_length
@@ -53,18 +53,23 @@ class _Region:
 def auto_edit(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, Analysis], options: Options, fits: Fits,
               dictionary: dict[str, str] | None = None) -> EditPlan:  # fmt: skip
     """`plan` must have at least one clip; `media` and `found` cover every file in it."""
+    kept = plan.kept if options.keep_manual else ()
     parts = _regions(plan) if options.keep_manual else _originals(plan, media)
-    if options.cut:
-        video = _cut(parts, found, options)
+    cut = options.cut and not plan.tracks.video.locked
+    subtitles = options.subtitles and not plan.tracks.subtitles.locked
+    if plan.tracks.video.locked:
+        video = plan.video
+    elif cut:
+        video = _cut(parts, found, options, kept)
     elif options.keep_manual:
         video = plan.video
     else:
         video = tuple(Clip(media_id=p.media_id, start=p.start, end=p.end, made_by=MadeBy.AUTO) for p in parts)
-    layers = plan.layers if options.keep_manual else ()
-    if options.subtitles:
+    layers = plan.layers if options.keep_manual or plan.tracks.subtitles.locked else ()
+    if subtitles:
         layers = tuple(l for l in layers if l.type != "caption" or l.locked)
     layers = settle(layers, plan.video, video)
-    if options.subtitles:
+    if subtitles:
         shape = format_of(EditPlan(format=plan.format, video=video), media.get)
         look = look_for(options.style, shape.height > shape.width)
         if options.keep_manual:  # also the font, size and colors the user gave this style
@@ -74,7 +79,7 @@ def auto_edit(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, Anal
         captions = make_captions(video, found, look, lambda texts: fits(texts, example, shape.width, shape.height), style_of(options.style).most_words,
                                  dictionary, tuple(l for l in layers if l.type == "caption"))  # fmt: skip
         layers = (*layers, *captions)
-    return EditPlan(format=plan.format, video=video, layers=layers)
+    return plan.changed(video=video, layers=tuple(layers), kept=kept)
 
 
 def report(plan: EditPlan, media: dict[str, MediaItem]) -> Report:
@@ -107,9 +112,10 @@ def _regions(plan: EditPlan) -> list[_Region | Clip | Cut]:
     return parts
 
 
-def _cut(parts: list[_Region | Clip | Cut], found: dict[str, Analysis], options: Options) -> tuple[Clip | Cut, ...]:
+def _cut(parts: list[_Region | Clip | Cut], found: dict[str, Analysis], options: Options, kept: tuple[Kept, ...]) -> tuple[Clip | Cut, ...]:
     removals: list[list[Removal]] = [
-        find_removals(found.get(p.media_id, Analysis()), p.start, p.end, options.strength) if isinstance(p, _Region) else [] for p in parts
+        _spare(find_removals(found.get(p.media_id, Analysis()), p.start, p.end, options.strength), p.media_id, kept) if isinstance(p, _Region) else []
+        for p in parts
     ]
     if options.target:
         _shorten(parts, removals, found, options.target)
@@ -117,6 +123,15 @@ def _cut(parts: list[_Region | Clip | Cut], found: dict[str, Analysis], options:
     for part, gone in zip(parts, removals):
         video += _divide(part, gone) if isinstance(part, _Region) else [part]
     return tuple(video)
+
+
+def _spare(removals: list[Removal], media_id: str, kept: tuple[Kept, ...]) -> list[Removal]:
+    """Not the parts the user brought back."""
+    for keep in kept:
+        if keep.media_id == media_id:
+            sides = [(r, a, b) for r in removals for a, b in ((r.start, min(r.end, keep.start)), (max(r.start, keep.end), r.end))]
+            removals = [Removal(a, b, r.kind, r.reason) for r, a, b in sides if b - a > 0.1]
+    return removals
 
 
 def _shorten(parts, removals: list[list[Removal]], found: dict[str, Analysis], target: int) -> None:

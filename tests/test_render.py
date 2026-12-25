@@ -9,7 +9,7 @@ import pytest
 
 from forgecut.core.ffmpeg import FFmpegError, find_tool, run_tool
 from forgecut.media.probe import probe
-from forgecut.plan.schema import Caption, CaptionSettings, Clip, ClipSettings, Cut, EditPlan, Format, Word
+from forgecut.plan.schema import Caption, CaptionSettings, Clip, ClipSettings, Cut, EditPlan, Format, Track, Tracks, Word
 from forgecut.plan.timing import Arrangement, format_of, frames_of, source_time, tidy_fps
 from forgecut.render import encoder, worker
 from forgecut.render.picture import fitted, group_args, groups, parts_of
@@ -175,6 +175,38 @@ def test_subtitles_are_burned_in_and_written_beside_the_video(app, numbered, tmp
     assert (shown[0], shown[-1]) == (15, 44)
     text = out.with_suffix(".srt").read_text(encoding="utf-8-sig")
     assert "00:00:00,500 --> 00:00:01,500" in text and "Kumusta {\\b1}ñ" in text
+
+
+def test_hidden_tracks_are_gone_from_the_video_and_the_preview(app, numbered, tmp_path):
+    from forgecut.playback.pictures import Pictures, Scene
+    from forgecut.ui.export import make_job
+
+    item = probe(numbered)
+    words = (Word(text="MMMM", start=0.0, end=1.0),)
+    first = clip(item, 0, 1)
+    line = Caption(start=0.0, end=1.0, clip_id=first.id, settings=CaptionSettings(words=words, size=0.3, y=0.5, color="#FFFFFF"))
+    plan = EditPlan(format=SMALL, video=(first,), layers=(line,))
+    hidden = Track(hidden=True)
+
+    def result(name, **tracks):  # frame 8 is dark, so only the subtitle is bright
+        changed = plan.changed(tracks=Tracks(**tracks))
+        job = make_job(changed, {item.id: item}, SMALL, tmp_path / f"{name}.mp4", "both", card=False)
+        export(job, lambda *a, **k: None)
+        out = job.out
+        pictures = Pictures()
+        shown = pictures.make(Scene(changed, {item.id: item}, {}), 8, SIDE, SIDE)
+        pictures.close()
+        light = np.frombuffer(bytes(shown.constBits()), np.uint8).reshape(SIDE, SIDE, 4)[:, :, :3].max()
+        return frames_in(out)[8], np.abs(sound_in(out).astype(int)).max(), int(light), out.with_suffix(".srt").exists()
+
+    everything, loud, light, written = result("all")
+    assert everything.max() > 200 and loud > 1000 and light > 200 and written
+    no_lines = result("lines", subtitles=hidden)
+    assert read_code(no_lines[0]) == 8 and no_lines[1] > 1000 and no_lines[2] < 100 and not no_lines[3]
+    no_picture = result("picture", video=hidden)
+    assert no_picture[0].max() > 200 and np.median(no_picture[0]) < 20 and no_picture[1] > 1000  # the subtitle stays, on black
+    nothing = result("nothing", video=hidden, subtitles=hidden, voice=hidden)
+    assert nothing[0].max() < 20 and nothing[1] == 0 and nothing[2] == 0
 
 
 def test_problems_are_explained(clips, numbered, tmp_path):

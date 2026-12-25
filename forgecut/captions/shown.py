@@ -53,7 +53,10 @@ def in_clip(clip: Placed, caption: Caption) -> Shown | None:
     return Shown(clip.to_out(max(caption.start, start)), clip.to_out(min(caption.end, end)), words, caption.settings) if words else None
 
 
-def shown_captions(arrangement: Arrangement) -> list[Shown]:
+def shown_captions(arrangement: Arrangement, all_tracks: bool = False) -> list[Shown]:
+    """None when the subtitle track is hidden, unless `all_tracks` asks for them anyway."""
+    if arrangement.plan.tracks.subtitles.hidden and not all_tracks:
+        return []
     owned: dict[str | None, list[Caption]] = defaultdict(list)
     for layer in arrangement.plan.layers:
         if layer.type == "caption" and layer.enabled:

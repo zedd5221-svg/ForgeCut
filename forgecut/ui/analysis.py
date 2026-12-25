@@ -61,6 +61,16 @@ class Rows(QAbstractListModel):
         self.rows, self.playing = rows, -1
         self.endResetModel()
 
+    def change(self, rows: list[tuple[float, str]]) -> None:
+        """Other text in the same places keeps the list where it is."""
+        if len(rows) != len(self.rows):
+            playing, self.playing = self.playing, -1
+            self.reset(rows)
+            self.playing = playing if playing < len(rows) else -1
+        elif rows != self.rows:
+            self.rows = rows
+            self.dataChanged.emit(self.index(0), self.index(len(rows) - 1))
+
     def set_playing(self, row: int) -> None:
         old, self.playing = self.playing, row
         for changed in {old, row} - {-1}:

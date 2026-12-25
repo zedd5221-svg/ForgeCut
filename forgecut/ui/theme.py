@@ -23,6 +23,13 @@ WARNING = "#F2B84B"
 DANGER = "#FF7B6E"
 QUIET = "#8FB8A8"  # silences
 
+# The tracks of the timeline: a clear color for the edge, and a dark one behind the text.
+TRACKS = {
+    "video": ("#6FA3F2", "#24374F"),
+    "subtitles": ("#C79BF2", "#3D2D4F"),
+    "voice": ("#6CC79B", "#1F3D31"),
+}
+
 BODY = 14
 SMALL = 12
 
@@ -37,6 +44,7 @@ QToolTip {{ background: {RAISED}; border: 1px solid {BORDER_STRONG}; padding: 4p
 #panel {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 8px; }}
 #panel[dropping="true"] {{ border: 2px dashed {ACCENT}; background: {ACCENT_SOFT}; }}
 #panelTitle {{ font-weight: 600; }}
+#alert {{ color: {ACCENT}; font-size: {SMALL}px; }}
 #muted, #hint {{ color: {MUTED}; font-size: {SMALL}px; }}
 #emptyTitle {{ font-size: 15px; font-weight: 600; }}
 #emptyText {{ color: {MUTED}; }}
@@ -59,6 +67,10 @@ QPushButton[flat="true"]:hover {{ background: {HOVER}; }}
 QPushButton[flat="true"]:pressed {{ background: {BORDER}; }}
 QPushButton[flat="true"]:focus {{ border: 2px solid {ACCENT}; min-width: 32px; min-height: 32px; }}
 
+QPushButton[flat="true"]:checked {{ background: {ACCENT_SOFT}; }}
+QPushButton[small="true"] {{ min-width: 24px; min-height: 24px; }}
+QPushButton[small="true"]:focus {{ min-width: 22px; min-height: 22px; }}
+
 QPushButton[segment="true"] {{ background: transparent; border: 1px solid {BORDER}; padding: 0 8px; min-height: 28px; font-size: {SMALL}px; color: {MUTED}; }}
 QPushButton[segment="true"]:hover {{ background: {HOVER}; color: {TEXT}; }}
 QPushButton[segment="true"]:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; }}
@@ -68,6 +80,10 @@ QLineEdit {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-rad
   selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
 QLineEdit:focus {{ border: 2px solid {ACCENT}; padding: 0 7px; min-height: 30px; }}
 
+QDoubleSpinBox {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 0 8px; min-height: 28px;
+  selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
+QDoubleSpinBox:focus {{ border: 2px solid {ACCENT}; padding: 0 7px; min-height: 26px; }}
+QLineEdit:disabled, QPlainTextEdit:disabled, QDoubleSpinBox:disabled {{ color: {DISABLED}; border-color: {BORDER}; }}
 QPlainTextEdit {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 4px;
   selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
 QPlainTextEdit:focus {{ border: 2px solid {ACCENT}; padding: 3px; }}
@@ -110,10 +126,11 @@ QListView:focus {{ border-color: {BORDER_STRONG}; }}
 
 QTabWidget::pane {{ border: none; }}
 QTabBar {{ background: transparent; }}
-QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 9px 9px; border-bottom: 2px solid transparent; }}
+QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 9px 7px; border-bottom: 2px solid transparent; }}
 QTabBar::tab:hover {{ color: {TEXT}; }}
 QTabBar::tab:selected {{ color: {TEXT}; font-weight: 600; border-bottom-color: {ACCENT}; }}
 QTabBar::tab:focus {{ background: {HOVER}; }}
+QTabBar QToolButton {{ background: {RAISED}; border: 1px solid {BORDER}; }}
 
 QSlider {{ min-height: 24px; }}
 QSlider::groove:horizontal {{ height: 4px; background: {BORDER}; border-radius: 2px; }}
@@ -128,6 +145,9 @@ QScrollBar:vertical {{ width: 10px; background: transparent; }}
 QScrollBar::handle:vertical {{ background: {BORDER_STRONG}; border-radius: 3px; min-height: 28px; margin: 2px; }}
 QScrollBar::handle:vertical:hover {{ background: {MUTED}; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ height: 0; background: transparent; }}
+QScrollBar:horizontal {{ height: 10px; background: transparent; }}
+QScrollBar::handle:horizontal {{ background: {BORDER_STRONG}; border-radius: 3px; min-width: 28px; margin: 2px; }}
+QScrollBar::handle:horizontal:hover {{ background: {MUTED}; }}
 QSplitter::handle {{ background: transparent; }}
 QSplitter::handle:hover {{ background: {BORDER_STRONG}; border-radius: 3px; }}
 """

@@ -18,7 +18,7 @@ from ..core.ffmpeg import FFmpegError, stream_tool
 from ..core.paths import previews_dir, sound_dir
 from ..project.model import MediaItem
 from .picture import picture_filters
-from .sound import open_sound, sound_file, unpack
+from .sound import open_sound, sound_file, unpack, waveform
 
 log = logging.getLogger(__name__)
 GB = 1024**3
@@ -78,7 +78,7 @@ def tidy_up(keep: set[Path]) -> None:
     files = [f for folder in (previews_dir(), sound_dir()) for f in folder.iterdir() if f.is_file()]
     for part in [f for f in files if f.suffix == ".part"]:
         _remove(part)
-    files = sorted((f for f in files if f.suffix in (".mp4", ".pcm")), key=lambda f: f.stat().st_mtime)
+    files = sorted((f for f in files if f.suffix in (".mp4", ".pcm", ".npy")), key=lambda f: f.stat().st_mtime)
     total = sum(f.stat().st_size for f in files)
     for file in files:
         if total <= MOST_SPACE:
@@ -106,6 +106,7 @@ class Copies(QObject):
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
         self.sounds: dict[str, np.ndarray] = {}
+        self.waves: dict[str, np.ndarray] = {}
         self.files: dict[str, Path] = {}
         self._have: set[tuple[str, str, int]] = set()  # also what failed, so it isn't tried for ever
         self._jobs: list[tuple[str, MediaItem, int]] = []
@@ -134,6 +135,7 @@ class Copies(QObject):
             self._have = {mark for mark in self._have if mark[1] != media_id}
             self._jobs = [job for job in self._jobs if job[1].id != media_id]
         self.sounds.pop(media_id, None)
+        self.waves.pop(media_id, None)
         self.files.pop(media_id, None)
 
     def start_over(self) -> None:
@@ -141,7 +143,7 @@ class Copies(QObject):
             self._round += 1
             self._jobs.clear()
             self._have.clear()
-        self.sounds, self.files = {}, {}
+        self.sounds, self.waves, self.files = {}, {}, {}
 
     def close(self) -> None:
         with self._check:
@@ -167,6 +169,8 @@ class Copies(QObject):
                     ready = sound_file(item).is_file()
                     found = unpack(item, (lambda _: None) if ready else lambda done: self._tell(this, f"Preparing the sound of {item.path.name}", done), lambda: this != self._round)
                     result = open_sound(found) if found else None
+                    if result is not None:
+                        result = result, waveform(item, result)
                 else:
                     result = make_copy(item, height, lambda done: self._tell(this, f"Making a smooth preview of {item.path.name}", done), lambda: this != self._round)
             except (FFmpegError, OSError, ValueError) as e:
@@ -183,7 +187,10 @@ class Copies(QObject):
         if this != self._round:
             return
         if result is not None:
-            (self.sounds if kind == "sound" else self.files)[media_id] = result
+            if kind == "sound":
+                self.sounds[media_id], self.waves[media_id] = result
+            else:
+                self.files[media_id] = result
             self.changed.emit()
         if not self._jobs:
             self.progress.emit("", 1)

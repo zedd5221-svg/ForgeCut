@@ -19,6 +19,7 @@ from ..project.model import MediaItem
 RATE = 48000
 FRAME = 4  # bytes of one moment: two channels of 16 bits
 FADE = 0.006  # seconds; hides the click that a cut can make
+PEAKS = 100  # in every second of a waveform
 
 
 def sound_file(item: MediaItem) -> Path:
@@ -58,10 +59,28 @@ def open_sound(file: Path) -> np.ndarray:
     return np.memmap(file, np.int16, "r", shape=(file.stat().st_size // FRAME, 2))
 
 
+def waveform(item: MediaItem, sound: np.ndarray) -> np.ndarray:
+    """How loud every hundredth of a second is, from 0 to 255. For drawing."""
+    file = sound_file(item).with_suffix(".npy")
+    if file.is_file():
+        try:
+            return np.load(file)
+        except (OSError, ValueError):
+            pass  # damaged; make it again
+    step, parts = RATE // PEAKS, []
+    for at in range(0, len(sound), RATE * 20):
+        piece = np.abs(sound[at : at + RATE * 20].astype(np.int32)).max(axis=1)
+        piece = np.pad(piece, (0, -len(piece) % step))
+        parts.append((piece.reshape(-1, step).max(axis=1) >> 7).clip(0, 255).astype(np.uint8))
+    peaks = np.concatenate(parts) if parts else np.zeros(0, np.uint8)
+    np.save(file, peaks)
+    return peaks
+
+
 class Mixer:
     def __init__(self, arrangement: Arrangement, sounds: dict[str, np.ndarray]):
         """`sounds` is by media id. A file that isn't there is silent."""
-        self._order, self._sounds = arrangement, sounds
+        self._order, self._sounds = arrangement, {} if arrangement.plan.tracks.voice.hidden else sounds
         self._starts = [round(clip.at * RATE) for clip in arrangement.clips] + [round(arrangement.length * RATE)]
         self._smooth = [_continues(a, b) for a, b in zip(arrangement.clips, arrangement.clips[1:])]
 

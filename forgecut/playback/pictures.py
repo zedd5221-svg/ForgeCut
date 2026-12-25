@@ -123,7 +123,7 @@ class Pictures:
         item = scene.media.get(clip.edit.media_id)
         painter = QPainter(canvas)
         try:
-            if item and item.kind == "video":
+            if item and item.kind == "video" and not scene.plan.tracks.video.hidden:
                 limit = source_time(clip, frame, scene.shape.fps) + clip.settings.speed * 0.5 / scene.shape.fps
                 picture = self._read(scene.files.get(item.id, item.path), limit, stale)
                 if stale():

@@ -24,12 +24,14 @@ class Part:
     end: float
     speed: float
     frames: int
+    black: bool = False
 
 
 def parts_of(arrangement: Arrangement, media: dict[str, MediaItem], fps: float) -> list[Part]:
     firsts = frames_of(arrangement, fps)
+    hidden = arrangement.plan.tracks.video.hidden
     return [
-        Part(media[clip.edit.media_id], source_time(clip, a, fps), clip.edit.end, clip.settings.speed, b - a)
+        Part(media[clip.edit.media_id], source_time(clip, a, fps), clip.edit.end, clip.settings.speed, b - a, hidden or media[clip.edit.media_id].kind == "audio")
         for clip, a, b in zip(arrangement.clips, firsts, firsts[1:])
         if b > a
     ]
@@ -51,7 +53,7 @@ def group_args(parts: list[Part], shape: Format) -> list[str | Path]:
     """Pictures of the finished size, one after another, on the standard output."""
     inputs, graph, names = [], [], []
     for run in _runs(parts):
-        if run[0].item.kind == "audio":  # sound alone has a black picture
+        if run[0].black:  # sound alone, or the video track is hidden
             for part in run:
                 names.append(f"p{len(names)}")
                 graph.append(f"color=black:s={shape.width}x{shape.height}:r={shape.fps:.6f},trim=end_frame={part.frames},{_COLORS}[{names[-1]}]")

@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QFormLayout, QScrollArea, QStackedWidget, QTabWidg
 
 from ..project.model import MediaItem
 from .analysis import AnalysisPanel
+from .commands import Commands
 from .subtitles import SubtitlesPanel
 from .widgets import Empty, Panel, clock, file_size, label
 
@@ -50,11 +51,11 @@ class Inspector(QStackedWidget):
 
 
 class SidePanel(Panel):
-    def __init__(self):
+    def __init__(self, commands: Commands):
         super().__init__()
         self.inspector = Inspector()
         self.analysis = AnalysisPanel()
-        self.subtitles = SubtitlesPanel()
+        self.subtitles = SubtitlesPanel(commands)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.tabBar().setDrawBase(False)
@@ -66,10 +67,3 @@ class SidePanel(Panel):
         self.tabs.addTab(Empty("chat", "AI Chat", "Ask for changes in your own words. Coming in Phase 7."), "Chat")
         self.body.setContentsMargins(8, 4, 8, 8)
         self.body.addWidget(self.tabs)
-
-
-class TimelinePlace(Panel):
-    def __init__(self):
-        super().__init__()
-        self.setMinimumHeight(120)
-        self.body.addWidget(Empty("timeline", "Timeline", "Your clips and every edit will show here. Coming in Phase 5."))

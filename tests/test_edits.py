@@ -1,12 +1,18 @@
 """Changing the edit by hand: subtitles, clips, and undo."""
 
+import os
+import random
+import time
+
 import pytest
 
-from forgecut.captions.edits import restyle
+from forgecut.captions.edits import add_line, delete_lines, merge_lines, replace_text, restyle, set_text, set_times, split_line
 from forgecut.captions.look import look_for
 from forgecut.captions.shown import shown_captions
+from forgecut.plan.edits import add_media, delete, drop_media, duplicate, gaps, give_back, move, restore, split, trim, used_by_clips
 from forgecut.plan.schema import Caption, CaptionSettings, Clip, Cut, EditPlan, Format, Word
 from forgecut.plan.timing import Arrangement
+from forgecut.project import autosave
 from forgecut.project.editor import Editor
 from forgecut.project.model import Project
 
@@ -124,3 +130,300 @@ def test_dragging_is_one_step(app, talk):
     assert editor.plan == talk
     editor.use(Project())
     assert not editor.undo_label and not editor.redo_label
+
+
+# The subtitles, one line at a time
+
+
+def shown(plan):
+    return shown_captions(Arrangement(plan))
+
+
+def times(line):
+    return [(w.text, round(w.start, 3), round(w.end, 3)) for w in line.words]
+
+
+def test_fixing_a_word_keeps_every_time(talk):
+    before = shown(talk)[0]
+    better = set_text(talk, before.ids, "This is the fist long sentences here")
+    after = shown(better)[0]
+    assert [w[1:] for w in times(after)] == [w[1:] for w in times(before)] and after.text == "This is the fist long sentences here"
+    assert all(l.made_by == "manual" and l.locked for l in better.layers if l.id in ("a", "c"))
+    assert not next(l for l in better.layers if l.id == "d").locked
+
+
+def test_more_and_fewer_words_share_the_time(talk):
+    line = shown(talk)[0]
+    more = shown(set_text(talk, line.ids, "Oh wow This is the very very first long sentence"))[0]
+    assert more.text == "Oh wow This is the very very first long sentence"
+    assert all(a.end <= b.start + 1e-6 for a, b in zip(more.words, more.words[1:]))
+    kept = {w.text: w for w in more.words}
+    for word in line.words:
+        if word.text in ("is", "first", "long", "sentence"):
+            assert kept[word.text].end <= word.end + 1e-6 and kept[word.text].start >= word.start - 1e-6
+    short = shown(set_text(talk, line.ids, "first"))[0]
+    assert times(short)[0] == ("first", 1.2, 1.6) and short.ids == ("a",)
+    assert set_text(talk, line.ids, "  ") == talk == set_text(talk, line.ids, line.text)
+
+
+def test_a_line_can_move_and_change_its_length(talk):
+    last = shown(talk)[-1]  # 4.0 to 5.2 in the finished video
+    assert (round(last.start, 2), round(last.end, 2)) == (4, 5.2)
+    later = shown(set_times(talk, last.ids, 4.5, 5.7))[-1]
+    assert [w[1] for w in times(later)] == [4.5, 4.9, 5.3]
+    longer = shown(set_times(talk, last.ids, 4, 5.9))[-1]
+    assert longer.end == pytest.approx(5.9) and times(longer) == times(last)
+    squeezed = shown(set_times(talk, last.ids, 4, 4.6))[-1]
+    assert squeezed.end == pytest.approx(4.6) and [w.text for w in squeezed.words] == ["And", "another", "one"]
+    assert all(w.end - w.start > 0.1 for w in squeezed.words)
+    over = shown(set_times(talk, last.ids, 1, 2.2))[-1]  # it can't go over the line before it
+    assert over.start == pytest.approx(3.2) and over.end == pytest.approx(4.4)
+    far = shown(set_times(talk, last.ids, 5.5, 6.7))[-1]
+    assert far.end == pytest.approx(6)
+
+
+def test_moving_a_line_over_a_cut_gives_its_words_to_the_other_clip(talk):
+    plan = delete_lines(talk, ["d"])
+    line = shown(plan)[0]  # 0 to 3.2, the cut is at 2
+    moved = set_times(plan, line.ids, line.start + 1, line.end + 1)
+    after = shown(moved)[0]
+    assert after.text == line.text and after.start == pytest.approx(1) and after.end == pytest.approx(4.2)
+    assert [round(b.start - a.start, 3) for a, b in zip(line.words, after.words)] == pytest.approx([1] * 7, abs=0.41)
+    hidden = next(l for l in moved.layers if l.clip_id == "cut")
+    assert hidden.id == "b"
+
+
+def test_split_and_merge_are_each_others_opposite(talk):
+    line = shown(talk)[0]
+    for word in range(1, 7):
+        parts = split_line(talk, line.ids, word)
+        assert lines(parts) == [" ".join(line.text.split()[:word]), " ".join(line.text.split()[word:]), "And another one"]
+        again = merge_lines(parts, shown(parts)[0].ids, WIDE, fits)
+        assert lines(again) == lines(talk) and times(shown(again)[0]) == times(line)
+    assert split_line(talk, line.ids, 0) == talk == split_line(talk, line.ids, 7)
+
+
+def test_lines_that_can_not_be_one(talk):
+    assert merge_lines(talk, shown(talk)[-1].ids, WIDE, fits) is None  # there is no next one
+    assert merge_lines(restyle(talk, {"size": 0.055}, WIDE, fits), ["a"], WIDE, fits) is None  # too long
+    other = talk.changed(video=(*talk.video, Clip(id="z", media_id="other", start=0, end=2)), layers=(*talk.layers, caption(Clip(id="z", media_id="other", start=0, end=2), "New")))
+    assert merge_lines(other, ["d"], WIDE, fits) is None  # another file
+
+
+def test_adding_and_deleting_lines(talk):
+    plan, new = add_line(talk, 5.3, "New text", look_for("simple", False))
+    assert lines(plan)[-1] == "New text" and shown(plan)[-1].ids == (new,) and shown(plan)[-1].end == pytest.approx(6)
+    plan, _ = add_line(talk, 4.5, "After it", look_for("simple", False))  # inside a line: right after it
+    assert shown(plan)[-1].start == pytest.approx(5.2)
+    plan, _ = add_line(talk, 3.2, "Between two", look_for("simple", False))
+    assert lines(plan)[1] == "Between two" and shown(plan)[1].end == pytest.approx(4)
+    plan, _ = add_line(plan, 3.5, "Next free place", look_for("simple", False))
+    assert shown(plan)[-1].text == "Next free place" and shown(plan)[-1].start == pytest.approx(5.2)
+    assert add_line(plan, 3.5, "No room", look_for("simple", False)) is None
+    assert lines(delete_lines(talk, ["a", "c"])) == ["And another one"]
+    assert add_line(EditPlan(), 0, "Nothing plays", look_for("simple", False)) is None
+
+
+def test_find_and_replace_everywhere(talk):
+    plan, count = replace_text(talk, "an", "x")
+    assert count == 0 and plan == talk  # only whole words
+    plan, count = replace_text(talk, "SENTENCE here", "phrase over there")
+    assert count == 1 and lines(plan)[0] == "This is the first long phrase over there"
+    plan, count = replace_text(talk, "you", "we")  # also in the removed part
+    assert count == 1 and "um well we know" in [" ".join(w.text for w in l.settings.words) for l in plan.layers]
+    assert replace_text(talk, "this", "That", exact=True)[1] == 0
+    plan, count = replace_text(talk, "first long", "")  # words of two clips
+    assert count == 1 and lines(plan)[0] == "This is the sentence here"
+
+
+# The video
+
+
+def video(plan):
+    return [(e.type[1] if e.enabled else e.type, round(e.start, 2), round(e.end, 2)) for e in plan.video]
+
+
+def test_split_keeps_everything_playing_the_same(talk):
+    assert lines(split(talk, "two", 5)) == lines(talk)  # inside a word
+    half = split(talk, "two", 5.2)
+    assert video(half) == [("l", 0, 2), ("u", 2, 4), ("l", 4, 5.2), ("l", 5.2, 8)]
+    assert [times(x) for x in shown(half)] == [times(x) for x in shown(talk)]
+    assert split(talk, "two", 4.01) == talk == split(talk, "two", 7.99)
+
+
+def test_trimming_makes_a_removed_part_and_takes_it_back(talk):
+    short = trim(talk, "two", 4, 6.5, 8)
+    assert video(short)[-2:] == [("l", 4, 6.5), ("u", 6.5, 8)] and short.video[-1].locked
+    assert lines(short)[-1] == "And"
+    shorter = trim(short, "two", 4, 5, 8)
+    assert video(shorter)[-1] == ("u", 5, 8)  # one part, not two
+    back = trim(shorter, "two", 4, 8, 8)
+    assert video(back) == video(talk) and lines(back) == lines(talk)
+
+
+def test_an_edge_brings_back_what_was_cut(talk):
+    wide = trim(talk, "one", 0, 3, 8)
+    assert video(wide) == [("l", 0, 3), ("u", 3, 4), ("l", 4, 8)]
+    assert "um well" in " | ".join(lines(wide)) and wide.kept[0].start == 2 and wide.kept[0].end == 3
+    all_of_it = trim(talk, "one", 0, 99, 8)  # it stops at the clip that plays the rest
+    assert video(all_of_it) == [("l", 0, 4), ("l", 4, 8)]
+    from_right = trim(talk, "two", 1, 8, 8)
+    assert video(from_right) == [("l", 0, 2), ("l", 2, 8)]
+    assert trim(talk, "one", 1.99, 2, 8).video[1].end - trim(talk, "one", 1.99, 2, 8).video[1].start == pytest.approx(0.1)
+
+
+def test_delete_and_restore(talk):
+    less = delete(talk, ["two"])
+    assert video(less) == [("l", 0, 2), ("u", 2, 4), ("u", 4, 8)] and lines(less) == ["This is the first"]
+    assert [g.ids for g in gaps(less)] == [("cut", "two")] and gaps(less)[0].length == 6
+    assert less.video[-1].locked
+    everything = restore(less, ["cut", "two"])
+    assert lines(everything) == ["This is the first um well you know long sentence here", "And another one"] or len(lines(everything)) == 3
+    assert Arrangement(everything).length == 8 and all(not e.enabled and e.locked for e in everything.video[1:])
+    again = delete(everything, ["cut"])
+    assert video(again)[1] == ("u", 2, 4)
+    assert delete(talk, ["d"]).video == talk.video and lines(delete(talk, ["d"])) == ["This is the first long sentence here"]
+
+
+def test_only_a_part_comes_back(talk):
+    first = give_back(talk, ["cut"], 0.5, from_start=True)
+    assert video(first) == [("l", 0, 2.5), ("u", 2.5, 4), ("l", 4, 8)]
+    last = give_back(talk, ["cut"], 0.5, from_start=False)
+    assert video(last) == [("l", 0, 2), ("u", 2, 3.5), ("l", 3.5, 8)]
+    two = delete(talk, ["two"])
+    both = give_back(two, ["cut", "two"], 3, from_start=True)
+    assert video(both) == [("l", 0, 5), ("u", 5, 8)]
+    assert video(give_back(talk, ["cut"], 1.99, from_start=True)) == [("l", 0, 4), ("l", 4, 8)]  # no crumbs
+
+
+def test_order_copies_and_other_files(talk):
+    turned = move(talk, ["two"], 0)
+    assert [e.id for e in turned.video] == ["two", "one", "cut"]
+    assert lines(turned) == ["long sentence here", "And another one", "This is the first"]
+    assert [e.id for e in move(talk, ["one"], 1).video] == ["cut", "two", "one"]
+    double, new = duplicate(talk, ["two"])
+    assert lines(double)[-2:] == ["long sentence here", "And another one"] and len(lines(double)) == 4
+    changed = trim(double, new[0], 4, 6, 8)
+    assert len(lines(changed)) == 3 and lines(changed)[1] == "And another one"  # the first one keeps its words
+    assert delete(double, new) == talk.changed(layers=delete(double, new).layers) and lines(delete(double, new)) == lines(talk)
+    more, clip_id = add_media(talk, "other", 3, 1)
+    assert [e.id for e in more.video] == ["one", "cut", clip_id, "two"] and used_by_clips(more) == {"m", "other"}
+    assert drop_media(more, "m").video == (more.video[2],) and not drop_media(more, "m").layers
+
+
+def covered(plan, step=None, media="m"):
+    """Every moment of the file is either in a clip or in a removed part."""
+    spans = sorted((e.start, e.end) for e in plan.video if e.media_id == media)
+    at = 0
+    for a, b in spans:
+        assert a <= at + 0.001, (step, f"nothing holds {at:.3f} to {a:.3f}")
+        at = max(at, b)
+    return at
+
+
+def in_sync(plan, step=None):
+    order = Arrangement(plan)
+    owners = {e.id: e for e in plan.video}
+    for layer in plan.layers:
+        owner = owners[layer.clip_id]
+        for word in layer.settings.words:
+            middle = (word.start + word.end) / 2
+            assert owner.start - 1e-6 <= middle <= owner.end + 1e-6, (step, word, owner, layer.start, layer.end)
+    lines = shown_captions(order)
+    for a, b in zip(lines, lines[1:]):
+        assert a.end <= b.start + 1e-6, (step, times(a), a.start, a.end, times(b), b.start, b.end)
+    for line in lines:
+        for word in line.words:
+            at = (word.start + word.end) / 2
+            assert -1e-6 <= at <= order.length + 1e-6
+
+
+def test_thousands_of_random_edits_lose_nothing(app):
+    """Whatever the user does: no moment of the video is lost, every word stays with its picture, and undo works."""
+    for seed in range(60):
+        dice = random.Random(seed)
+        clip = Clip(id="c0", media_id="m", start=0, end=30)
+        spoken = [caption(clip, " ".join(f"w{n}_{k}" for k in range(5)), n * 2.0, id=f"s{n}") for n in range(15)]
+        editor = Editor(Project(plan=EditPlan(video=(clip,), layers=tuple(spoken))))
+        seen = [editor.plan]
+        for _ in range(50):
+            plan = before = editor.plan
+            playing = [e for e in plan.video if e.type == "clip" or not e.enabled]
+            cuts = gaps(plan)
+            one = dice.choice(playing) if playing else None
+            what = dice.choice(["split", "split", "trim", "trim", "delete", "restore", "part", "move", "copy", "text", "times"])
+            if what == "split" and one:
+                plan = split(plan, one.id, dice.uniform(one.start, one.end))
+            elif what == "trim" and one:
+                plan = trim(plan, one.id, max(0, one.start + dice.uniform(-2, 2)) if dice.random() < 0.5 else one.start, one.end + dice.uniform(-2, 2), 30)
+            elif what == "delete" and one and len(playing) > 1:
+                plan = delete(plan, [one.id])
+            elif what == "restore" and cuts:
+                plan = restore(plan, dice.choice(cuts).ids)
+            elif what == "part" and cuts:
+                gap = dice.choice(cuts)
+                plan = give_back(plan, gap.ids, dice.uniform(0, gap.length), dice.random() < 0.5)
+            elif what == "move" and one:
+                plan = move(plan, [one.id], dice.randrange(len(playing)))
+            elif what == "copy" and one and len(playing) < 12:
+                plan, _ = duplicate(plan, [one.id])
+            elif rows := shown(plan):
+                line = dice.choice(rows)
+                plan = set_text(plan, line.ids, line.text + " more") if what == "text" else set_times(plan, line.ids, line.start + dice.uniform(-1, 1), line.end + dice.uniform(-1, 1))
+            if editor.apply(plan, what):
+                seen.append(plan)
+            assert covered(plan, (seed, what, video(before), video(plan))) == pytest.approx(30, abs=0.001), (seed, what)
+            in_sync(plan, (seed, what))
+            for tiny in (e for e in plan.video if e.type == "clip" and e.end - e.start < 0.04):  # only from a piece that was tiny
+                assert any(e.end - e.start < 0.06 and e.start < tiny.end and e.end > tiny.start for e in before.video), (seed, what)
+        for before in reversed(seen[:-1]):
+            editor.undo()
+            assert editor.plan == before
+        for after in seen[1:]:
+            editor.redo()
+            assert editor.plan == after
+
+
+def test_long_videos_stay_quick():
+    clips = tuple(Clip(id=f"c{n}", media_id="m", start=n * 3, end=n * 3 + 3) for n in range(1200))
+    plan = EditPlan(video=clips, layers=tuple(caption(c, "five words in this one", c.start) for c in clips))
+    begin = time.perf_counter()
+    plan = trim(plan, "c600", 1801, 1803, 3600)
+    plan = split(plan, "c900", 2701.5)
+    plan = delete(plan, ["c5"])
+    assert time.perf_counter() - begin < 1.5
+
+
+# Undo, selection and autosave
+
+
+def test_the_selection_follows_the_plan(app, talk):
+    editor, told = Editor(Project(plan=talk)), []
+    editor.selection_changed.connect(lambda: told.append(editor.selected))
+    editor.select(["two", "d"])
+    editor.apply(delete_lines(talk, ["d"]), "delete")
+    assert editor.selected == {"two"} and len(told) == 2
+    editor.forget("m")
+    assert not editor.undo_label
+
+
+def test_unsaved_work_comes_back_after_a_crash(app, talk, tmp_path, monkeypatch):
+    project = Project(plan=talk, path=tmp_path / "My film.forgecut")
+    saver = autosave.Autosave(lambda: project)
+    assert saver.save() is None  # nothing changed
+    project.dirty = True
+    saver.save().join()
+    assert saver.save() is None and not project.path.exists()  # the user's own file is not touched
+    assert autosave.find_lost() == []  # this ForgeCut still runs
+    monkeypatch.setattr(autosave, "_alive", lambda _: False)
+    lost = autosave.find_lost()
+    assert [l.name for l in lost] == ["My film"]
+    other = autosave.Autosave(lambda: project)
+    found = other.take_over(lost[0])
+    assert found.plan == talk and found.dirty and found.path == project.path and other.file.exists()
+    other.close()
+    assert autosave.find_lost() == []
+
+
+def test_a_ended_program_is_not_alive():
+    assert autosave._alive(autosave._session()) and not autosave._alive([os.getpid(), 1.0]) and not autosave._alive(None)

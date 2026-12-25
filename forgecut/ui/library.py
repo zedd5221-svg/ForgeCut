@@ -3,14 +3,14 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, QSortFilterProxyModel, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
+from PySide6.QtCore import QAbstractListModel, QMimeData, QModelIndex, QRect, QSize, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QListView, QMenu, QStackedWidget, QStyle, QStyledItemDelegate
 
 from ..project.model import MediaItem
 from . import theme
 from .icons import icon
-from .widgets import Button, Empty, Notice, Panel, clock, label
+from .widgets import MEDIA_TYPE, Button, Empty, Notice, Panel, clock, label
 
 ROLE = Qt.ItemDataRole.UserRole
 
@@ -59,6 +59,21 @@ class LibraryModel(QAbstractListModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             return str(row.path)
         return row if role == ROLE else None
+
+    # Files can be dragged to the timeline.
+
+    def flags(self, index):
+        row = index.data(ROLE) if index.isValid() else None
+        usable = row is not None and row.item is not None and not row.missing
+        return super().flags(index) | (Qt.ItemFlag.ItemIsDragEnabled if usable else Qt.ItemFlag.NoItemFlags)
+
+    def mimeTypes(self):
+        return [MEDIA_TYPE]
+
+    def mimeData(self, indexes):
+        data = QMimeData()
+        data.setData(MEDIA_TYPE, " ".join(index.data(ROLE).item.id for index in indexes).encode())
+        return data
 
     def reset(self, rows: list[Row]) -> None:
         self.beginResetModel()
@@ -146,6 +161,7 @@ class Library(Panel):
     locate_clicked = Signal(object)  # MediaItem
     show_clicked = Signal(object)  # MediaItem
     analyze_clicked = Signal(object)  # MediaItem
+    add_clicked = Signal(object)  # MediaItem, to put on the timeline
     remove_clicked = Signal(object)  # MediaItem
 
     def __init__(self):
@@ -182,8 +198,8 @@ class Library(Panel):
         self.view.customContextMenuRequested.connect(self._menu)
         self.view.selectionModel().currentChanged.connect(self._current_changed)
         self.view.clicked.connect(lambda index: self.clicked.emit(self.row_of(index).item))
-        remove = QShortcut(QKeySequence.StandardKey.Delete, self.view, context=Qt.ShortcutContext.WidgetShortcut)
-        remove.activated.connect(self._remove_current)
+        self.view.setDragEnabled(True)
+        self.view.setDragDropMode(QListView.DragDropMode.DragOnly)
 
         first = Button("Import media", "add", primary=True)
         first.clicked.connect(self.import_clicked)
@@ -230,7 +246,7 @@ class Library(Panel):
         row = self.row_of(index)
         self.selected.emit(row.item if row else None)
 
-    def _remove_current(self) -> None:
+    def remove_current(self) -> None:
         row = self.current()
         if row and row.item:
             self.remove_clicked.emit(row.item)
@@ -243,7 +259,7 @@ class Library(Panel):
         if row.missing:
             choices = {menu.addAction("Locate file…"): self.locate_clicked}
         else:
-            choices = {menu.addAction("Analyze"): self.analyze_clicked, menu.addAction("Show in folder"): self.show_clicked}
+            choices = {menu.addAction("Add to the timeline"): self.add_clicked, menu.addAction("Analyze"): self.analyze_clicked, menu.addAction("Show in folder"): self.show_clicked}
         menu.addSeparator()
         choices[menu.addAction("Remove from project")] = self.remove_clicked
         chosen = menu.exec(self.view.viewport().mapToGlobal(at))

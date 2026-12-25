@@ -27,13 +27,21 @@ class ProjectError(Exception):
 
 
 def save_project(project: Project, path: Path) -> None:
-    """Write a new file beside the old one, then swap them, so a crash can't ruin a project."""
     path = Path(path).absolute()
+    write_project(project, path)
+    project.path = path
+    project.dirty = False
+
+
+def write_project(project: Project, path: Path, **more) -> None:
+    """Write a new file beside the old one, then swap them, so a crash can't ruin a project.
+    `more` is stored with it, and doesn't matter for opening it."""
     media = [{**item.model_dump(mode="json"), "relative": _relative(item.path, path.parent)} for item in project.media]
     rows = {
         "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "media": media,
         "plan": project.plan.model_dump(mode="json"),
+        **more,
     }
     draft = path.with_name(path.name + ".saving")
     try:
@@ -54,8 +62,6 @@ def save_project(project: Project, path: Path) -> None:
         raise ProjectError(
             f"Could not save to {path.parent}. Check that the folder still exists, is not read-only, and has free space."
         ) from e
-    project.path = path
-    project.dirty = False
 
 
 def open_project(path: Path) -> Project:
@@ -75,6 +81,16 @@ def open_project(path: Path) -> Project:
         log.exception("Could not open %s", path)
         raise ProjectError(f"{path.name} is damaged or is not a ForgeCut project.") from e
     return Project(media=media, plan=plan, path=path)
+
+
+def read_extra(path: Path, name: str):
+    """One of the things stored with `more`. None when it isn't there or can't be read."""
+    try:
+        with closing(sqlite3.connect(path)) as db:
+            row = db.execute("SELECT value FROM project WHERE key = ?", (name,)).fetchone()
+        return json.loads(row[0]) if row else None
+    except (sqlite3.Error, ValueError):
+        return None
 
 
 def _relative(file: Path, folder: Path) -> str | None:

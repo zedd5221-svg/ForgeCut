@@ -18,21 +18,52 @@ def settle(layers: tuple[LayerEdit, ...], before: tuple[Clip | Cut, ...], after:
             done.append(layer)
             continue
         place, owner = old[layer.clip_id]
-        others = [edit for _, edit in sorted(enumerate(after), key=lambda p: abs(p[0] - place)) if edit.media_id == owner.media_id]
         mine = now.get(layer.clip_id)
+        if mine and mine.start <= owner.start and mine.end >= owner.end:
+            done.append(layer)  # nothing was taken from it
+            continue
 
         def owner_of(moment: float) -> Clip | Cut | None:
-            for edit in ([mine] if mine else []) + others:
-                if edit.start <= moment < edit.end:
-                    return edit
-            return mine
+            if mine and mine.start <= moment < mine.end:
+                return mine
+            holding = [(n, edit) for n, edit in enumerate(after) if edit.media_id == owner.media_id and edit.start <= moment < edit.end]
+            # The same part can be in the video twice. It goes to the one that didn't have this moment before.
+            return min(holding, key=lambda p: (_had(old, p[1].id, moment), abs(p[0] - place)))[1] if holding else mine
 
         if layer.type != "caption":
             if found := owner_of((layer.start + layer.end) / 2):
                 done.append(layer if found.id == layer.clip_id else layer.model_copy(update={"clip_id": found.id}))
             continue
         done += _divide(layer, owner_of)
+    return _once({layer.id: layer.clip_id for layer in layers}, done)
+
+
+def _once(homes: dict[str, str | None], layers: list[LayerEdit]) -> tuple[LayerEdit, ...]:
+    """A part that was in the video twice can come together again. Then only one of its two subtitles stays:
+    the one that was there already."""
+    new = {l.id for l in layers if l.type == "caption" and l.clip_id is not None and homes.get(l.id) != l.clip_id}
+    if not new:
+        return tuple(layers)
+    busy: dict[str, list[tuple[float, float]]] = {}
+    for layer in layers:
+        if layer.type == "caption" and layer.id not in new:
+            busy.setdefault(layer.clip_id, []).append((layer.start, layer.end))
+    done: list[LayerEdit] = []
+    for layer in layers:
+        if layer.id in new:
+            taken = busy.setdefault(layer.clip_id, [])
+            words = [w for w in layer.settings.words if not any(a < (w.start + w.end) / 2 < b for a, b in taken)]
+            if not words:
+                continue
+            if len(words) < len(layer.settings.words):
+                layer = caption_with(layer, words, words[0].start, words[-1].end)
+            taken.append((layer.start, layer.end))
+        done.append(layer)
     return tuple(done)
+
+
+def _had(old: dict, edit_id: str, moment: float) -> bool:
+    return edit_id in old and old[edit_id][1].start <= moment < old[edit_id][1].end
 
 
 def _divide(caption: Caption, owner_of) -> list[Caption]:

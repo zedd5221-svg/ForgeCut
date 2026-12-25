@@ -11,21 +11,22 @@ from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWin
 from .. import APP_NAME
 from ..analysis.analyzer import Analyzer
 from ..analysis.result import Analysis
-from ..captions.edits import restyle
-from ..captions.layout import fits
 from ..core.paths import PROJECT_SUFFIX, log_dir
 from ..core.settings import Settings
 from ..downloader.queue import Download
 from ..media.importer import Importer, media_in
 from ..media.probe import AUDIO_TYPES, MEDIA_TYPES, VIDEO_TYPES
+from ..plan.edits import Gap, drop_media, used_by_clips
 from ..plan.schema import Clip, EditPlan, MadeBy
-from ..plan.timing import format_of
+from ..plan.timing import Arrangement, format_of
 from ..playback.pictures import Scene
+from ..project.autosave import Autosave, find_lost
 from ..project.editor import Editor
-from ..project.model import MediaInUse, MediaItem, Project
+from ..project.model import MediaItem, Project
 from ..project.store import ProjectError, open_project, save_project
 from ..render.copies import Copies
 from .auto_edit import AutoEdit, Target
+from .commands import Commands
 from .dictionary import DictionaryWindow
 from .downloads import DownloadsWindow
 from .export import ExportWindow
@@ -33,7 +34,8 @@ from .icons import logo
 from .library import Library, Row
 from .pc_check import Choices, PCCheck
 from .preview import Preview
-from .side import SidePanel, TimelinePlace
+from .side import SidePanel
+from .timeline import Timeline
 from .widgets import Button, label, show_in_folder
 
 PROJECT_FILTER = f"ForgeCut projects (*{PROJECT_SUFFIX})"
@@ -68,9 +70,24 @@ class MainWindow(QMainWindow):
         self.copies.changed.connect(self._show_edit)
         self.copies.progress.connect(lambda text, done: self.preview.note.setText(f"{text}… {done:.0%}" if text else ""))
 
+        self.autosave = Autosave(lambda: self.project, self)
         self.library = Library()
         self.preview = Preview()
-        self.side = SidePanel()
+        self.commands = Commands(self.editor, self._media, lambda: self.preview.edit_position, self)
+        self.commands.said.connect(self._say)
+        self.commands.go_to.connect(self._go_to)
+        self.side = SidePanel(self.commands)
+        self.timeline = Timeline(self.commands, self._media, self._snap_points)
+        self.timeline.add_clicked.connect(lambda: self._add_to_timeline(self.preview.item))
+        canvas = self.timeline.canvas
+        canvas.seek.connect(self._go_to)
+        canvas.gap_clicked.connect(self._preview_gap)
+        canvas.edge_moved.connect(self._show_edge)
+        canvas.drag_ended.connect(self.preview.back)
+        canvas.line_opened.connect(self._fix_text)
+        canvas.dropped.connect(lambda ids, to: self.commands.add([self._media()[i] for i in ids if i in self._media()], to))
+        self.preview.edit_moved.connect(self._edit_moved)
+        self.library.add_clicked.connect(self._add_to_timeline)
         self.library.import_clicked.connect(self.choose_media)
         self.library.selected.connect(self._select)
         self.library.clicked.connect(lambda item: self.preview.show_mode(False) if item else None)
@@ -85,7 +102,6 @@ class MainWindow(QMainWindow):
         self.side.analysis.jump.connect(self.preview.seek_file)
         self.preview.moved.connect(self.side.analysis.follow)
         self.preview.mode_changed.connect(lambda _: self._show_analysis())
-        self.side.subtitles.look_changed.connect(self._restyle)
 
         self.downloads = DownloadsWindow(settings, self)
         self.downloads.file_ready.connect(lambda file: self.import_media([file]))
@@ -139,6 +155,24 @@ class MainWindow(QMainWindow):
         self._undo = self._action(edit, "&Undo", QKeySequence.StandardKey.Undo, self.editor.undo)
         self._redo = self._action(edit, "&Redo", None, self.editor.redo)
         self._redo.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        edit.addSeparator()
+        self._action(edit, "Cu&t", QKeySequence.StandardKey.Cut, self.commands.cut)
+        self._action(edit, "&Copy", QKeySequence.StandardKey.Copy, self.commands.copy)
+        self._action(edit, "&Paste", QKeySequence.StandardKey.Paste, self.commands.paste)
+        self._action(edit, "Select &all", QKeySequence.StandardKey.SelectAll, self.commands.select_all)
+
+        line = self._menus.addMenu("Ti&meline")
+        self._action(line, "&Split at the playhead", Qt.Key.Key_S, self.commands.split)
+        self._action(line, "&Duplicate", "Ctrl+Shift+D", self.commands.duplicate)
+        self._action(line, "De&lete", QKeySequence.StandardKey.Delete, self._delete)
+        self._action(line, "&Restore the removed part", None, self.commands.restore)
+        self._action(line, "Add a s&ubtitle", None, self.commands.add_line)
+        line.addSeparator()
+        closer = self._action(line, "Zoom &in", None, lambda: self.timeline.canvas.zoom_by(1.5))
+        closer.setShortcuts([QKeySequence("+"), QKeySequence("="), QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
+        out = self._action(line, "Zoom &out", None, lambda: self.timeline.canvas.zoom_by(1 / 1.5))
+        out.setShortcuts([QKeySequence("-"), QKeySequence("Ctrl+-")])
+        self._action(line, "&Fit everything", "Shift+Z", self.timeline.canvas.fit)
 
         play = self._menus.addMenu("&Playback")
         self._action(play, "&Play or pause", Qt.Key.Key_Space, self.preview.toggle)
@@ -146,6 +180,10 @@ class MainWindow(QMainWindow):
         self._action(play, "&Next frame", Qt.Key.Key_Right, lambda: self.preview.step(1))
         self._action(play, "Go to &start", Qt.Key.Key_Home, self.preview.go_to_start)
         self._action(play, "Go to &end", Qt.Key.Key_End, self.preview.go_to_end)
+        play.addSeparator()
+        self._action(play, "Play &backward", Qt.Key.Key_J, self.preview.backward)
+        self._action(play, "Pa&use", Qt.Key.Key_K, self.preview.pause)
+        self._action(play, "Play, then &faster", Qt.Key.Key_L, self.preview.faster)
         play.addSeparator()
         self._action(play, "&Mute", Qt.Key.Key_M, self.preview.toggle_mute)
 
@@ -202,9 +240,9 @@ class MainWindow(QMainWindow):
         self._columns.setSizes([290, 670, 340])
         self._rows = QSplitter(Qt.Orientation.Vertical)
         self._rows.addWidget(self._columns)
-        self._rows.addWidget(TimelinePlace())
+        self._rows.addWidget(self.timeline)
         self._rows.setStretchFactor(0, 1)
-        self._rows.setSizes([540, 170])
+        self._rows.setSizes([490, 240])
         for splitter in (self._columns, self._rows):
             splitter.setHandleWidth(8)
             splitter.setChildrenCollapsible(False)
@@ -223,8 +261,8 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        for part in (self._brand, self._status):  # a small window needs the room for the menus
-            part.setVisible(self.width() >= 1120)
+        for part, least in ((self._brand, 1180), (self._status, 1180), (self._name, 1080)):  # a small window needs the room for the menus
+            part.setVisible(self.width() >= least)
 
     def _restore_view(self) -> None:
         self.resize(1280, 800)
@@ -234,13 +272,14 @@ class MainWindow(QMainWindow):
         self.preview.set_volume(*self.settings.get("volume", [80, False]))
 
     def _view_parts(self, restoring: bool):
-        parts = (("window", self, "Geometry"), ("columns", self._columns, "State"), ("rows", self._rows, "State"))
+        parts = (("window", self, "Geometry"), ("columns", self._columns, "State"), ("timeline", self._rows, "State"))
         return [(name, getattr(widget, ("restore" if restoring else "save") + what)) for name, widget, what in parts]
 
     # The project file
 
     def new_project(self) -> None:
         if self._ok_to_leave():
+            self.autosave.clear()
             self._use(Project())
 
     def choose_project(self) -> None:
@@ -261,6 +300,7 @@ class MainWindow(QMainWindow):
             self.settings.drop_recent(path)
             self._tell("Could not open the project", str(e))
             return
+        self.autosave.clear()
         self.settings.add_recent(project.path)
         self._use(project)
 
@@ -268,6 +308,7 @@ class MainWindow(QMainWindow):
         self.importer.start_over()
         self.analyzer.start_over()
         self.copies.start_over()
+        self.preview.back()
         self._relinking.clear()
         self.library.notice.hide()
         self.library.search.clear()
@@ -282,6 +323,7 @@ class MainWindow(QMainWindow):
         elif rows:
             self.library.select(rows[0].item.id)
         self.editor.use(project)
+        self.timeline.canvas.fit()
         if project.plan.video:
             self.preview.show_mode(True)
         self.library.view.setFocus()
@@ -305,6 +347,7 @@ class MainWindow(QMainWindow):
         except ProjectError as e:
             self._tell("Could not save the project", str(e))
             return False
+        self.autosave.clear()
         self.settings.add_recent(self.project.path)
         self._show_project_name()
         return True
@@ -329,6 +372,29 @@ class MainWindow(QMainWindow):
             action.triggered.connect(lambda _=False, p=path: self.open_path(p))
         if self._recent.isEmpty():
             self._recent.addAction("No recent projects").setEnabled(False)
+
+    def offer_recovery(self) -> bool:
+        """After a crash: ask about the work that was not saved. True when it was brought back."""
+        for lost in find_lost():
+            box = QMessageBox(QMessageBox.Icon.NoIcon, APP_NAME, f"Bring back your unsaved work on {lost.name}?", parent=self)
+            box.setInformativeText(f"ForgeCut stopped unexpectedly. It kept a copy from {lost.when:%B %d, %H:%M}.")
+            yes = box.addButton("Bring it back", QMessageBox.ButtonRole.AcceptRole)
+            no = box.addButton("Throw it away", QMessageBox.ButtonRole.DestructiveRole)
+            box.setEscapeButton(box.addButton("Ask me later", QMessageBox.ButtonRole.RejectRole))
+            box.setDefaultButton(yes)
+            box.exec()
+            if box.clickedButton() is yes:
+                try:
+                    project = self.autosave.take_over(lost)
+                except (ProjectError, OSError) as e:
+                    self._tell("Could not bring it back", str(e))
+                    continue
+                self._use(project)
+                self._show_project_name()
+                return True
+            if box.clickedButton() is no:
+                lost.file.unlink(missing_ok=True)
+        return False
 
     def _ok_to_leave(self) -> bool:
         """Ask about unsaved changes. False means: stay in this project."""
@@ -434,14 +500,16 @@ class MainWindow(QMainWindow):
         self._show_analysis()
 
     def remove_media(self, item: MediaItem) -> None:
-        try:
-            self.project.remove_media(item.id)
-        except MediaInUse:
-            self._tell("This file is used in your edit", "Remove its clips from the timeline first.")
+        if item.id in used_by_clips(self.project.plan):
+            self._tell("This file is used in your edit", "Delete its clips from the timeline first.")
             return
+        self.project.plan = drop_media(self.project.plan, item.id)  # only removed parts are left of it
+        self.project.remove_media(item.id)
+        self.editor.forget(item.id)
         self.analyzer.forget(item.id)
+        self.copies.forget(item.id)
         self.library.model.remove(self.library.model.find(item.id))
-        self._show_project_name()
+        self._edit_changed()
 
     def locate_media(self, item: MediaItem) -> None:
         types = VIDEO_TYPES if item.kind == "video" else AUDIO_TYPES
@@ -485,17 +553,71 @@ class MainWindow(QMainWindow):
             action.setText(f"{name} {what}".strip())
             action.setEnabled(bool(what))
         self._export_button.setEnabled(bool(self.project.plan.video))
+        self.timeline.show_plan(self.project.plan)
         self.side.subtitles.show_plan(self.project.plan, format_of(self.project.plan, media.get))
         self._show_edit()
         self._show_project_name()
 
     def _show_edit(self) -> None:
         plan = self.project.plan
+        self.timeline.canvas.waves = self.copies.waves
+        self.timeline.canvas.viewport().update()
         self.preview.set_edit(Scene(plan, self._media(), self.copies.files) if plan.video else None, self.copies.sounds)
 
-    def _restyle(self, changes: dict, kind: str) -> None:
+    def _edit_moved(self, seconds: float) -> None:
+        self.timeline.canvas.set_playhead(seconds, self.preview.playing)
+        self.side.subtitles.follow(seconds)
+
+    def _go_to(self, seconds: float) -> None:
+        """Show this moment of the edit."""
+        self.preview.show_edit_at(seconds)
+        self.timeline.canvas.show_moment(self.preview.edit_position)
+
+    def _say(self, text: str) -> None:
+        """Beside the timeline when there is one, because that is where the user looks."""
+        if self.project.plan.video:
+            self.timeline.say(text)
+        else:
+            self.library.notice.show_text(text)
+
+    def _add_to_timeline(self, item: MediaItem | None) -> None:
+        if item is None:
+            self._say("Import a video first, and select it.")
+        elif gone := self._missing_files([item.id]):
+            self._say(f"{gone[0]} was not found. Select it and choose Locate file.")
+        else:
+            self.commands.add([item])
+            self.preview.show_mode(True)
+
+    def _delete(self) -> None:
+        """What is selected in the part of the window that has the keyboard."""
+        self.library.remove_current() if self.library.view.hasFocus() else self.commands.delete()
+
+    def _snap_points(self, media_id: str) -> list[float]:
+        found = self.analyzer.result(media_id)
+        if not found:
+            return []
+        words = found.transcript.words if found.transcript else ()
+        return [*(t for word in words for t in (word.start, word.end)), *(found.cuts or ()), *(found.beats or ())]
+
+    def _preview_gap(self, gap: Gap) -> None:
+        """Play what was removed. The edit itself stays as it is."""
         plan = self.project.plan
-        self.editor.apply(restyle(plan, changes, format_of(plan, self._media().get), fits), "subtitle look", kind)
+        parts = tuple(cut.model_copy(update={"enabled": False}) for cut in gap.cuts)
+        layers = tuple(layer for layer in plan.layers if layer.clip_id in gap.ids)
+        scene = Scene(EditPlan(format=format_of(plan, self._media().get), video=parts, layers=layers), self._media(), self.copies.files)
+        self.preview.show_aside(scene, f"Removed part, {gap.length:.1f} seconds", play=True)
+
+    def _show_edge(self, media_id: str, seconds: float) -> None:
+        """While an edge is dragged: the picture that is there now."""
+        item = self._media().get(media_id)
+        if item:
+            whole = EditPlan(format=format_of(self.project.plan, self._media().get), video=(Clip(media_id=media_id, start=0, end=item.duration),))
+            self.preview.show_aside(Scene(whole, self._media(), self.copies.files), "Edge of the clip", seconds)
+
+    def _fix_text(self, _ids) -> None:
+        self.side.tabs.setCurrentWidget(self.side.subtitles)
+        self.side.subtitles.fix_text()
 
     def _missing_files(self, media_ids) -> list[str]:
         media = self._media()
@@ -546,8 +668,8 @@ class MainWindow(QMainWindow):
 
     def export(self) -> None:
         plan = self.project.plan
-        if not plan.video:
-            self.library.notice.show_text("There is nothing to export yet. Select a video and press Auto Edit first.")
+        if not Arrangement(plan).clips:
+            self._say("Everything is removed, so there is nothing to export." if plan.video else "There is nothing to export yet. Select a video and press Auto Edit first.")
             return
         if gone := self._missing_files(plan.media_ids()):
             self.library.notice.show_text(f"{gone[0]} was not found. Select it and choose Locate file.")
@@ -619,6 +741,7 @@ class MainWindow(QMainWindow):
         if self.pc_check is None:
             self.pc_check = PCCheck(self.choices, self)
             self.pc_check.changed.connect(self._show_analysis)
+            self.pc_check.changed.connect(self._edit_changed)
         self.pc_check.open()
 
     def first_run_check(self) -> None:
@@ -697,6 +820,7 @@ class MainWindow(QMainWindow):
         if not self._ok_to_stop_downloads() or not self._ok_to_stop_export() or not self._ok_to_leave():
             event.ignore()
             return
+        self.autosave.close()
         self.exports.exporter.cancel()
         for name, save in self._view_parts(restoring=False):
             self.settings.set(name, base64.b64encode(save().data()).decode())

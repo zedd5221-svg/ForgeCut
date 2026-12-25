@@ -11,6 +11,9 @@ from . import theme
 from .icons import icon
 
 
+MEDIA_TYPE = "application/x-forgecut-media"  # what is dragged from the library to the timeline
+
+
 class Button(QPushButton):
     """Space always plays the video, so a focused button is pressed with Enter.
     Clicking a button doesn't take the keyboard away from what the user was doing."""

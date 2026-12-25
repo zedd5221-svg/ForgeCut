@@ -1,7 +1,8 @@
 """Every change of the plan goes through here, so everything can be undone and the whole
-window hears about it."""
+window hears about it. It also knows what is selected."""
 
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
@@ -22,12 +23,14 @@ class Step:
 
 class Editor(QObject):
     changed = Signal()
+    selection_changed = Signal()
 
     def __init__(self, project: Project, parent: QObject | None = None):
         super().__init__(parent)
         self.project = project
         self._undo: list[Step] = []
         self._redo: list[Step] = []
+        self.selected: frozenset[str] = frozenset()  # ids of clips, cuts and captions
 
     @property
     def plan(self) -> EditPlan:
@@ -38,7 +41,9 @@ class Editor(QObject):
         self.project = project
         self._undo.clear()
         self._redo.clear()
+        self.selected = frozenset()
         self.changed.emit()
+        self.selection_changed.emit()
 
     def apply(self, plan: EditPlan, label: str, kind: str = "") -> bool:
         """`kind` joins changes of the same thing that follow quickly. False when nothing changed."""
@@ -57,7 +62,22 @@ class Editor(QObject):
     def _set(self, plan: EditPlan) -> None:
         self.project.plan = plan
         self.project.dirty = True
+        there = self.selected & {edit.id for edit in (*plan.video, *plan.layers)}
+        lost, self.selected = there != self.selected, there
         self.changed.emit()
+        if lost:
+            self.selection_changed.emit()
+
+    def select(self, ids: Iterable[str]) -> None:
+        ids = frozenset(ids)
+        if ids != self.selected:
+            self.selected = ids
+            self.selection_changed.emit()
+
+    def forget(self, media_id: str) -> None:
+        """The file left the project, so no step may bring its clips back."""
+        self._undo = [step for step in self._undo if media_id not in step.plan.media_ids()]
+        self._redo = [step for step in self._redo if media_id not in step.plan.media_ids()]
 
     def undo(self) -> None:
         if self._undo:

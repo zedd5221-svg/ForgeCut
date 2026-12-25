@@ -253,11 +253,32 @@ class Format(Model):
     fps: float = Field(gt=0, le=240)
 
 
+class Track(Model):
+    hidden: bool = Field(default=False, description="Not shown, or for sound: muted. In the preview and in the finished video")
+    locked: bool = Field(default=False, description="Nothing on it changes until it is unlocked")
+
+
+class Tracks(Model):
+    video: Track = Track()
+    subtitles: Track = Track()
+    voice: Track = Track()
+
+
+class Kept(Model):
+    """A part of a file the user brought back by hand. Auto Cut leaves it in."""
+
+    media_id: str
+    start: Seconds
+    end: Seconds
+
+
 class EditPlan(Model):
     version: Literal[1] = PLAN_VERSION
     format: Format | None = None
+    tracks: Tracks = Tracks()
     video: tuple[VideoEdit, ...] = ()
     layers: tuple[LayerEdit, ...] = ()
+    kept: tuple[Kept, ...] = ()
 
     @model_validator(mode="after")
     def _ids_add_up(self):
@@ -271,6 +292,10 @@ class EditPlan(Model):
             if layer.clip_id is not None and layer.clip_id not in owners:
                 raise ValueError(f'{layer.type} "{layer.id}" belongs to a clip that does not exist: "{layer.clip_id}"')
         return self
+
+    def changed(self, **parts) -> "EditPlan":
+        """The same plan with other parts, checked like a new one."""
+        return EditPlan(**({name: getattr(self, name) for name in EditPlan.model_fields} | parts))
 
     def media_ids(self) -> set[str]:
         """Every media file this plan uses."""

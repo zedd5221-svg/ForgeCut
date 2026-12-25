@@ -38,6 +38,10 @@ def analysis_dir() -> Path:
     return _made(data_dir() / "analysis")
 
 
+def autosave_dir() -> Path:
+    return _made(data_dir() / "autosave")
+
+
 def models_dir() -> Path:
     return _made(data_dir() / "models")
 
