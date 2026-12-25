@@ -1,12 +1,18 @@
-"""The video preview in the center, with its playback controls."""
+"""The video preview in the center, with its playback controls.
+
+It shows either a file from the library or the edit. Files are played by Qt, the edit by
+our own player, which knows about cuts and subtitles.
+"""
 
 import logging
 
 from PySide6.QtCore import QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtMultimedia import QAudio, QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
-from PySide6.QtWidgets import QHBoxLayout, QSlider, QStackedWidget, QStyle, QWidget
+from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QSlider, QStackedWidget, QStyle, QWidget
 
+from ..playback.pictures import Scene
+from ..playback.player import SPEEDS, EditPlayer
 from ..project.model import MediaItem
 from . import theme
 from .icons import icon
@@ -18,6 +24,12 @@ log = logging.getLogger(__name__)
 class Screen(QWidget):
     """Draws the video itself instead of using Qt's video widget. That one is a
     separate Windows window, and nothing in the app could be drawn on top of it."""
+
+    resized = Signal()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.resized.emit()
 
     def __init__(self):
         super().__init__()
@@ -71,10 +83,10 @@ class SeekBar(QSlider):
         self._cuts: list[float] = []
         self._silences: list[tuple[float, float]] = []
 
-    def set_marks(self, cuts: list[float], silences: list[tuple[float, float]]) -> None:
+    def set_marks(self, cuts: list[float], silences: list[tuple[float, float]], tip: str = "") -> None:
         """In seconds."""
         self._cuts, self._silences = cuts, silences
-        self.setToolTip("Lines: new scenes. Green: silences." if cuts or silences else "")
+        self.setToolTip(tip if cuts or silences else "")
         self.update()
 
     def paintEvent(self, event):
@@ -112,11 +124,15 @@ class SeekBar(QSlider):
 class Preview(Panel):
     locate_clicked = Signal(object)  # MediaItem
     volume_changed = Signal(int, bool)  # 0-100, muted
-    moved = Signal(int)  # to this time, in milliseconds
+    moved = Signal(int)  # to this time of the file, in milliseconds
+    edit_moved = Signal(float)  # to this second of the edit
+    mode_changed = Signal(bool)  # whether the edit is shown now
 
     def __init__(self):
         super().__init__()
         self.item: MediaItem | None = None
+        self._picture: QPixmap | None = None
+        self._missing = False
         self._frame_start = 0  # of the frame on screen, in microseconds
         self._wanted: float | None = None  # middle of the frame being stepped to
         self._loaded = False
@@ -138,9 +154,31 @@ class Preview(Panel):
         self._seek_timer = QTimer(self, interval=40, singleShot=True)
         self._seek_timer.timeout.connect(self._seek_now)
 
+        self.editing = False  # whether the edit is on screen, and not a file
+        self._scene: Scene | None = None
+        self.edit = EditPlayer(self)
+        self.edit.picture.connect(self._edit_picture)
+        self.edit.moved.connect(self._edit_moved)
+        self.edit.playing_changed.connect(self._state_changed)
+
         self._title = OneLine("panelTitle")
-        self.body.addWidget(self._title)
+        self._modes = QButtonGroup(self)
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        top.addWidget(self._title, 1)
+        self.note = label(name="hint")  # what goes on in the background
+        top.addWidget(self.note)
+        for number, (name, tip) in enumerate((("File", "The file from the media library"), ("Edit", "Your edit, with its cuts and subtitles"))):
+            button = Button(name, tip=tip)
+            button.setCheckable(True)
+            button.setProperty("segment", True)
+            button.hide()
+            self._modes.addButton(button, number)
+            top.addWidget(button)
+        self._modes.idClicked.connect(lambda number: self.show_mode(bool(number)))
+        self.body.addLayout(top)
         self.screen_view = Screen()
+        self.screen_view.resized.connect(self._fit_edit)
         self._locate = Button("Locate file", "open", primary=True)
         self._locate.clicked.connect(lambda: self.locate_clicked.emit(self.item))
         self._pages = QStackedWidget()
@@ -148,6 +186,7 @@ class Preview(Panel):
         self._pages.addWidget(self.screen_view)
         self._pages.addWidget(Empty("warning", "File not found", "It was moved, renamed or deleted.", self._locate))
         self._pages.addWidget(Empty("warning", "Can't play this file here", "ForgeCut can't preview this kind of file. The file itself is not changed."))
+        self._pages.addWidget(Empty("timeline", "Nothing plays in your edit", "Everything was removed. Undo (Ctrl+Z) brings it back."))
         self.body.addWidget(self._pages, 1)
 
         self.seek_bar = SeekBar()
@@ -194,7 +233,76 @@ class Preview(Panel):
 
     # What is loaded
 
+    def set_edit(self, scene: Scene | None, sounds: dict) -> None:
+        """The newest version of the edit. None when there is none. It appears when `show_mode` asks for it."""
+        self._scene = scene
+        for button in self._modes.buttons():
+            button.setVisible(scene is not None)
+        self.edit.set_scene(scene, sounds)
+        if self.editing:
+            if scene is None:
+                self.show_mode(False)
+            else:
+                self._show_edit()
+
+    def show_mode(self, editing: bool) -> None:
+        editing = editing and self._scene is not None
+        changed, self.editing = editing != self.editing, editing
+        self._modes.button(int(editing)).setChecked(True)
+        if editing:
+            self.player.pause()
+            self._show_edit()
+        elif changed:
+            self.edit.pause()
+            self.show_item(self.item, self._picture, self._missing)
+        if changed:
+            self.mode_changed.emit(editing)
+
+    def _show_edit(self) -> None:
+        scene = self._scene
+        self._title.setText("Your edit")
+        self._title.setToolTip("")
+        self._pages.setCurrentIndex(1 if scene.frames else 4)
+        ready = scene.frames > 0
+        for control in (self._play, self.seek_bar, self._back, self._forward):
+            control.setEnabled(ready)
+        self.seek_bar.setRange(0, round(self.edit.length * 1000))
+        self.seek_bar.set_marks([clip.at for clip in scene.order.clips[1:]], [], "Lines: where something was cut")
+        self._fit_edit()
+        self._edit_moved(self.edit.position)
+        self.edit.go_to(self.edit.frame) if not self.edit.playing else None
+
+    def _fit_edit(self) -> None:
+        """Pictures are made just as large as they are shown, for the speed."""
+        if self._scene:
+            room = self.screen_view.size() * self.devicePixelRatioF()
+            shape = QSize(self._scene.shape.width, self._scene.shape.height)
+            size = shape.scaled(room, Qt.AspectRatioMode.KeepAspectRatio)
+            if size.width() > shape.width():
+                size = shape
+            self.edit.set_size(size.width(), size.height())
+
+    def _edit_picture(self, image: QImage) -> None:
+        if self.editing:
+            self.screen_view.show_frame(image)
+
+    def _edit_moved(self, seconds: float) -> None:
+        if self.editing:
+            if not self.seek_bar.isSliderDown():
+                self.seek_bar.setValue(round(seconds * 1000))
+            self._show_time(seconds)
+            clip = self._scene.order.clip_at(seconds)
+            if clip and self.item and clip.edit.media_id == self.item.id:
+                self.moved.emit(round(clip.to_source(seconds) * 1000))
+        self.edit_moved.emit(seconds)
+
     def show_item(self, item: MediaItem | None, picture: QPixmap | None = None, missing: bool = False) -> None:
+        self._picture, self._missing = picture, missing
+        if self.editing:  # the user picked a file, so show that
+            self.edit.pause()
+            self.editing = False
+            self.mode_changed.emit(False)
+        self._modes.button(0).setChecked(True)
         self.player.stop()
         self._seek_timer.stop()
         self.item, self._frame_start, self._wanted, self._seek_to = item, 0, None, None
@@ -207,12 +315,28 @@ class Preview(Panel):
         self._pages.setCurrentIndex(0 if not item else 2 if missing else 1)
         self.seek_bar.setRange(0, round(item.duration * 1000) if ready else 0)
         self.seek_bar.setValue(0)
-        self.seek_bar.set_marks([], [])
+        self.set_file_marks([], [])
         self._enable(ready)
         self._show_time(0)
 
+    def set_file_marks(self, cuts: list[float], silences: list[tuple[float, float]]) -> None:
+        """What the analysis found in this file, in seconds."""
+        if not self.editing:
+            self.seek_bar.set_marks(cuts, silences, "Lines: new scenes. Green: silences.")
+
+    def seek_file(self, seconds: float) -> None:
+        """To a moment of the selected file: in the edit when it still plays there, or else in the file."""
+        if self.editing:
+            at = self._scene.order.find(self.item.id, seconds) if self.item else None
+            if at is not None:
+                self.edit.seek(at)
+                return
+            self.show_mode(False)
+        self.seek(round(seconds * 1000))
+
     def set_picture(self, picture: QPixmap) -> None:
-        if self.item and self.item.kind == "audio":
+        self._picture = picture
+        if self.item and self.item.kind == "audio" and not self.editing:
             self.screen_view.show_picture(picture)
 
     def _enable(self, ready: bool) -> None:
@@ -223,7 +347,9 @@ class Preview(Panel):
         self._forward.setEnabled(moving)
 
     def _status_changed(self, status) -> None:
-        if status == QMediaPlayer.MediaStatus.LoadedMedia and self.item:
+        if self.editing:
+            self._loaded = self._loaded or status == QMediaPlayer.MediaStatus.LoadedMedia
+        elif status == QMediaPlayer.MediaStatus.LoadedMedia and self.item:
             self._loaded = True
             self.player.pause()  # shows the first frame
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
@@ -232,7 +358,7 @@ class Preview(Panel):
 
     def _failed(self, _error, detail: str) -> None:
         log.warning("Can't play %s: %s", self.item.path if self.item else None, detail)
-        if self.item:
+        if self.item and not self.editing:
             self._pages.setCurrentIndex(3)
             self._enable(False)
 
@@ -240,20 +366,51 @@ class Preview(Panel):
 
     @property
     def playing(self) -> bool:
-        return self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        return self.edit.playing if self.editing else self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
 
     def toggle(self) -> None:
         if not self._play.isEnabled():
             return
+        if self.editing:
+            self.edit.pause() if self.edit.playing else self.edit.play()
+            return
         if self.playing:
             self.player.pause()
             return
+        self.player.setPlaybackRate(1)
         self._seek_now()
         self._wanted, self._ended = None, False
         self.player.play()  # after the end, this starts over
 
+    def pause(self) -> None:
+        self.edit.pause() if self.editing else self.player.pause()
+
+    def faster(self) -> None:
+        """Plays, and every next press is quicker: 1, 2, 4 times."""
+        if not self._play.isEnabled():
+            return
+        now = (self.edit.speed if self.editing else self.player.playbackRate()) if self.playing else 0
+        speed = next((s for s in SPEEDS if s > now), SPEEDS[-1])
+        if self.editing:
+            self.edit.play(speed)
+        else:
+            if not self.playing:
+                self.toggle()
+            self.player.setPlaybackRate(speed)
+
+    def backward(self) -> None:
+        """Plays the edit backward. Qt can't do that with a file, so there it jumps back a second."""
+        if self.editing:
+            now = self.edit.speed if self.edit.playing else 0
+            self.edit.play(-next((s for s in SPEEDS if s > -now), SPEEDS[-1]))
+        else:
+            self.seek(self.seek_bar.value() - 1000)
+
     def seek(self, ms: int) -> None:
         if not self.seek_bar.isEnabled():
+            return
+        if self.editing:
+            self.edit.seek(ms / 1000)
             return
         self._wanted = None
         self._seek_to = max(0, min(ms, self.seek_bar.maximum()))
@@ -265,12 +422,17 @@ class Preview(Panel):
         self.seek(0)
 
     def go_to_end(self) -> None:
-        if self.item:
+        if self.editing:
+            self.edit.go_to(self._scene.frames)
+        elif self.item:
             self.seek(self.seek_bar.maximum() - round(self._frame_length() / 2000))
 
     def step(self, frames: int) -> None:
         """Move by whole frames. Aims at the middle of a frame so rounding can't miss it."""
         if not self._forward.isEnabled():
+            return
+        if self.editing:
+            self.edit.step(frames)
             return
         self.player.pause()
         self._seek_now()
@@ -302,7 +464,7 @@ class Preview(Panel):
     def _frame_arrived(self, frame: QVideoFrame) -> None:
         # The player sends an empty frame when it stops; keep the last picture instead.
         # A frame can also arrive late, from the file that was open before this one.
-        if not frame.isValid() or not self._loaded or self.item.kind != "video":
+        if self.editing or not frame.isValid() or not self._loaded or self.item.kind != "video":
             return
         self._frame_start = max(0, frame.startTime())
         if self._wanted is not None and abs(self._frame_start + self._frame_length() / 2 - self._wanted) < self._frame_length() / 2:
@@ -310,6 +472,8 @@ class Preview(Panel):
         self.screen_view.show_frame(frame.toImage())
 
     def _position_changed(self, ms: int) -> None:
+        if self.editing:
+            return
         if not self.seek_bar.isSliderDown() and self._seek_to is None and self._wanted is None and not self._ended:
             self._show_position(ms)
 
@@ -319,7 +483,8 @@ class Preview(Panel):
         self.moved.emit(ms)
 
     def _show_time(self, seconds: float) -> None:
-        self._time.setText(f"{clock(seconds)} / {clock(self.item.duration)}" if self.item else "")
+        length = self.edit.length if self.editing else self.item.duration if self.item else None
+        self._time.setText("" if length is None else f"{clock(seconds)} / {clock(length)}")
 
     def _state_changed(self, _state) -> None:
         name, tip = ("pause", "Pause (Space)") if self.playing else ("play", "Play (Space)")
@@ -347,7 +512,9 @@ class Preview(Panel):
     def _show_volume(self) -> None:
         # Ears hear loudness on a curve, so the slider follows it too.
         scale = QAudio.VolumeScale
-        self._sound.setVolume(QAudio.convertVolume(self._volume.value() / 100, scale.LogarithmicVolumeScale, scale.LinearVolumeScale))
+        level = QAudio.convertVolume(self._volume.value() / 100, scale.LogarithmicVolumeScale, scale.LinearVolumeScale)
+        self._sound.setVolume(level)
+        self.edit.set_volume(0 if self._sound.isMuted() else level)
         silent = self._sound.isMuted() or self._volume.value() == 0
         self._mute.setIcon(icon("muted" if silent else "volume"))
         tip = "Unmute (M)" if self._sound.isMuted() else "Mute (M)"

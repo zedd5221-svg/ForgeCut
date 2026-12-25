@@ -1,0 +1,81 @@
+"""Every change of the plan goes through here, so everything can be undone and the whole
+window hears about it."""
+
+import time
+from dataclasses import dataclass
+
+from PySide6.QtCore import QObject, Signal
+
+from ..plan.schema import EditPlan
+from .model import Project
+
+TOGETHER = 1.5  # seconds; typing and dragging are one step, not hundreds
+
+
+@dataclass
+class Step:
+    label: str
+    plan: EditPlan  # the plan on the other side of this step
+    kind: str = ""
+    when: float = 0.0
+
+
+class Editor(QObject):
+    changed = Signal()
+
+    def __init__(self, project: Project, parent: QObject | None = None):
+        super().__init__(parent)
+        self.project = project
+        self._undo: list[Step] = []
+        self._redo: list[Step] = []
+
+    @property
+    def plan(self) -> EditPlan:
+        return self.project.plan
+
+    def use(self, project: Project) -> None:
+        """Another project was opened; its history starts empty."""
+        self.project = project
+        self._undo.clear()
+        self._redo.clear()
+        self.changed.emit()
+
+    def apply(self, plan: EditPlan, label: str, kind: str = "") -> bool:
+        """`kind` joins changes of the same thing that follow quickly. False when nothing changed."""
+        if plan == self.plan:
+            return False
+        now = time.monotonic()
+        last = self._undo[-1] if self._undo else None
+        if kind and last and last.kind == kind and now - last.when < TOGETHER and not self._redo:
+            last.when = now
+        else:
+            self._undo.append(Step(label, self.plan, kind, now))
+        self._redo.clear()
+        self._set(plan)
+        return True
+
+    def _set(self, plan: EditPlan) -> None:
+        self.project.plan = plan
+        self.project.dirty = True
+        self.changed.emit()
+
+    def undo(self) -> None:
+        if self._undo:
+            step = self._undo.pop()
+            self._redo.append(Step(step.label, self.plan))
+            self._set(step.plan)
+
+    def redo(self) -> None:
+        if self._redo:
+            step = self._redo.pop()
+            self._undo.append(Step(step.label, self.plan))
+            self._set(step.plan)
+
+    @property
+    def undo_label(self) -> str:
+        """What undo would take back. Empty when there is nothing."""
+        return self._undo[-1].label if self._undo else ""
+
+    @property
+    def redo_label(self) -> str:
+        return self._redo[-1].label if self._redo else ""

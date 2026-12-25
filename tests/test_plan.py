@@ -69,10 +69,11 @@ def test_two_edits_cannot_share_an_id():
         EditPlan(video=(clip,), layers=(Color(id="same", start=0, end=1),))
 
 
-@pytest.mark.parametrize("owner", ["gone", "x"])
-def test_a_layer_must_belong_to_a_real_clip(owner):
+def test_a_layer_must_belong_to_a_real_clip_or_cut():
+    cut = Cut(id="x", media_id="m", start=0, end=1)
+    assert EditPlan(video=(cut,), layers=(Zoom(clip_id="x", start=0, end=1),))
     with pytest.raises(ValidationError, match="does not exist"):
-        EditPlan(video=(Cut(id="x", media_id="m", start=0, end=1),), layers=(Zoom(clip_id=owner, start=0, end=1),))
+        EditPlan(video=(cut,), layers=(Zoom(clip_id="gone", start=0, end=1),))
 
 
 @pytest.mark.parametrize("times", [[(0, 1), (0.5, 1.5)], [(0, 3)], [(1, 0.5)]])

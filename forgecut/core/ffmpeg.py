@@ -9,6 +9,7 @@ from pathlib import Path
 from .paths import app_dir, temp_dir
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
 
 class FFmpegError(Exception):
@@ -47,16 +48,25 @@ def run_tool(name: str, args: list[str | Path], timeout: float = 60) -> bytes:
     return done.stdout
 
 
-def stream_tool(name: str, args: list[str | Path], size: int, messages: list[str] | None = None) -> Iterator[bytes]:
+def tool_command(name: str, args: list[str | Path]) -> list[str]:
+    exe = find_tool(name)
+    if exe is None:
+        raise FFmpegError(f"{name} is not installed")
+    return [exe, *map(str, args)]
+
+
+def stream_tool(name: str, args: list[str | Path], size: int, messages: list[str] | None = None, background: bool = False) -> Iterator[bytes]:
     """The output in pieces of `size` bytes, for output too big to hold at once. The last
-    piece can be shorter. What the tool wrote about its work is added to `messages`."""
+    piece can be shorter. What the tool wrote about its work is added to `messages`.
+    `background` lets the other programs on the PC go first."""
     exe = find_tool(name)
     if exe is None:
         raise FFmpegError(f"{name} is not installed")
     with tempfile.TemporaryFile(dir=temp_dir()) as errors:
         try:
             process = subprocess.Popen(
-                [exe, *map(str, args)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, creationflags=_NO_WINDOW, bufsize=max(size, 65536)
+                [exe, *map(str, args)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
+                creationflags=_NO_WINDOW | (_LOW_PRIORITY if background else 0), bufsize=max(size, 65536),
             )
         except OSError as e:
             raise FFmpegError(f"{name} could not start: {e}") from e

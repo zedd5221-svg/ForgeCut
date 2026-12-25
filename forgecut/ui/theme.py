@@ -40,6 +40,7 @@ QToolTip {{ background: {RAISED}; border: 1px solid {BORDER_STRONG}; padding: 4p
 #muted, #hint {{ color: {MUTED}; font-size: {SMALL}px; }}
 #emptyTitle {{ font-size: 15px; font-weight: 600; }}
 #emptyText {{ color: {MUTED}; }}
+#bigNumber {{ font-size: 28px; font-weight: 600; }}
 #time {{ font-size: 13px; }}
 #notice {{ background: {ACCENT_SOFT}; border: 1px solid {WARNING}; border-radius: 6px; }}
 #notice QLabel {{ font-size: {SMALL}px; }}
@@ -81,6 +82,12 @@ QCheckBox {{ spacing: 8px; min-height: 28px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {BORDER_STRONG}; border-radius: 4px; background: {WINDOW}; }}
 QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border: 2px solid {ACCENT}; width: 14px; height: 14px; }}
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{{check}}"); }}
+QRadioButton {{ spacing: 8px; min-height: 26px; }}
+QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {BORDER_STRONG}; border-radius: 8px; background: {WINDOW}; }}
+QRadioButton::indicator:hover, QRadioButton::indicator:focus {{ border-color: {ACCENT}; }}
+QRadioButton::indicator:checked {{ width: 6px; height: 6px; border: 5px solid {ACCENT}; background: {ON_ACCENT}; }}
+QCheckBox:disabled, QRadioButton:disabled, QComboBox:disabled {{ color: {DISABLED}; }}
+QPushButton[segment="true"]:checked:disabled {{ background: {RAISED}; border-color: {BORDER}; color: {DISABLED}; }}
 QProgressBar {{ background: {BORDER}; border: none; border-radius: 3px; max-height: 6px; min-height: 6px; }}
 QProgressBar::chunk {{ background: {ACCENT}; border-radius: 3px; }}
 #card {{ background: {RAISED}; border: 1px solid {BORDER}; border-radius: 8px; }}

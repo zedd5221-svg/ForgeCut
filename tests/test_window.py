@@ -13,15 +13,7 @@ from forgecut.core.paths import settings_file
 from forgecut.core.settings import Settings
 from forgecut.project.store import open_project
 from forgecut.ui.main_window import MainWindow
-from forgecut.ui.theme import apply_theme
 from forgecut.ui.widgets import clock
-
-
-@pytest.fixture(scope="session")
-def app():
-    app = QApplication.instance() or QApplication([])
-    apply_theme(app)
-    return app
 
 
 @pytest.fixture

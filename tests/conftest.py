@@ -1,6 +1,7 @@
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts"))
 
 import pytest
 
@@ -37,3 +38,14 @@ def clips(tmp_path_factory):
     (folder / "broken.mp4").write_bytes(b"not a video" * 500)
     (folder / "notes.txt").write_text("hello")
     return folder
+
+
+@pytest.fixture(scope="session")
+def app():
+    from PySide6.QtWidgets import QApplication
+
+    from forgecut.ui.theme import apply_theme
+
+    app = QApplication.instance() or QApplication([])
+    apply_theme(app)
+    return app

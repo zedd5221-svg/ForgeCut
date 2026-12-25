@@ -14,7 +14,7 @@ from forgecut.downloader.queue import DownloadQueue, State, free_name
 from forgecut.downloader.ytdlp import DownloadError, Progress, explain, read_info
 from forgecut.ui.main_window import MainWindow
 
-from .test_window import app, pause, wait, window  # noqa: F401
+from .test_window import pause, wait, window  # noqa: F401
 
 FAKE = str(Path(__file__).with_name("fake_ytdlp.py"))
 YOUTUBE = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"

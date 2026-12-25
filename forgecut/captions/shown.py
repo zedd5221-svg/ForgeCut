@@ -1,0 +1,103 @@
+"""Which subtitles are on screen, and when, in seconds of the finished video."""
+
+from collections import defaultdict
+from dataclasses import dataclass, replace
+
+from ..plan.schema import Caption, CaptionSettings, EditPlan
+from ..plan.timing import Arrangement, Placed
+
+JOIN_GAP = 1.2  # a sentence that goes on after a cut stays one line, unless it pauses this long
+
+
+@dataclass(frozen=True)
+class ShownWord:
+    text: str
+    start: float
+    end: float
+    caption_id: str
+    number: int  # its place in that caption
+
+
+@dataclass(frozen=True)
+class Shown:
+    start: float
+    end: float
+    words: tuple[ShownWord, ...]
+    settings: CaptionSettings  # for the look; use `words` for the text
+
+    @property
+    def text(self) -> str:
+        return " ".join(word.text for word in self.words)
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(word.caption_id for word in self.words))
+
+    def word_at(self, out: float) -> int:
+        """The word that is spoken now, or was spoken last. -1 before the first one."""
+        spoken = -1
+        for number, word in enumerate(self.words):
+            if word.start <= out + 1e-6:
+                spoken = number
+        return spoken
+
+
+def in_clip(clip: Placed, caption: Caption) -> Shown | None:
+    """The part of a caption that plays in its clip. None when nothing does."""
+    start, end = clip.edit.start, clip.edit.end
+    words = tuple(
+        ShownWord(word.text, clip.to_out(max(word.start, start)), clip.to_out(min(word.end, end)), caption.id, number)
+        for number, word in enumerate(caption.settings.words)
+        if start <= (word.start + word.end) / 2 < end
+    )
+    return Shown(clip.to_out(max(caption.start, start)), clip.to_out(min(caption.end, end)), words, caption.settings) if words else None
+
+
+def shown_captions(arrangement: Arrangement) -> list[Shown]:
+    owned: dict[str | None, list[Caption]] = defaultdict(list)
+    for layer in arrangement.plan.layers:
+        if layer.type == "caption" and layer.enabled:
+            owned[layer.clip_id].append(layer)
+    lines: list[Shown] = []
+    last: tuple[Placed, Caption] | None = None
+    for clip in arrangement.clips:
+        for caption in sorted(owned.get(clip.id, ()), key=lambda c: c.start):
+            part = in_clip(clip, caption)
+            if part is None:
+                continue
+            if caption.settings.joined and lines and _goes_on(last, (clip, caption), lines[-1], part):
+                lines[-1] = replace(lines[-1], end=part.end, words=lines[-1].words + part.words)
+            else:
+                lines.append(part)
+            last = clip, caption
+    for caption in owned.get(None, ()):  # not tied to a clip: these times are already of the finished video
+        words = tuple(ShownWord(w.text, w.start, w.end, caption.id, n) for n, w in enumerate(caption.settings.words))
+        lines.append(Shown(caption.start, min(caption.end, arrangement.length), words, caption.settings))
+    lines = [line for line in lines if line.end > line.start]
+    lines.sort(key=lambda line: line.start)
+    return [replace(a, end=min(a.end, b.start)) if b.start > a.start else a for a, b in zip(lines, lines[1:])] + lines[-1:]
+
+
+def _goes_on(last: tuple[Placed, Caption], now: tuple[Placed, Caption], before: Shown, after: Shown) -> bool:
+    """Still the same sentence: not when the clips were put in another order."""
+    return (
+        last[0].edit.media_id == now[0].edit.media_id
+        and last[1].end <= now[1].start + 0.05
+        and now[1].start - last[1].end < 60
+        and after.start - before.end < JOIN_GAP
+    )
+
+
+def srt(plan: EditPlan, lines: list[list[str]] | None = None) -> str:
+    """A subtitle file for other players. `lines` has the text of each caption, already divided into lines."""
+    shown = shown_captions(Arrangement(plan))
+    parts = []
+    for number, line in enumerate(shown):
+        text = "\n".join(lines[number]) if lines else line.text
+        parts.append(f"{number + 1}\n{_srt_time(line.start)} --> {_srt_time(line.end)}\n{text}\n")
+    return "\n".join(parts)
+
+
+def _srt_time(seconds: float) -> str:
+    ms = round(seconds * 1000)
+    return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"

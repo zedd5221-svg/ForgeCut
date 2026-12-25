@@ -42,6 +42,18 @@ def models_dir() -> Path:
     return _made(data_dir() / "models")
 
 
+def numba_dir() -> Path:
+    return _made(data_dir() / "cache" / "numba")
+
+
+def previews_dir() -> Path:
+    return _made(data_dir() / "cache" / "previews")
+
+
+def sound_dir() -> Path:
+    return _made(data_dir() / "cache" / "sound")
+
+
 def temp_dir() -> Path:
     return _made(data_dir() / "cache" / "temp")
 

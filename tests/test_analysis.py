@@ -19,7 +19,7 @@ from forgecut.analysis import models, result, speech
 from forgecut.analysis.analyzer import Analyzer
 from forgecut.analysis.models import AnalysisError, download, find_model, recommend, uses_card
 from forgecut.analysis.result import Analysis, Line, Sound, Span, Transcript, Word
-from forgecut.analysis.scenes import find_cuts
+from forgecut.analysis.scenes import find_scenes
 from forgecut.analysis.sound import RATE, find_silences, read_sound
 from forgecut.analysis.worker import Job, needed
 from forgecut.core.ffmpeg import FFmpegError, run_tool, stream_tool
@@ -28,7 +28,7 @@ from forgecut.core.process import python_exe
 from forgecut.media.probe import probe
 from forgecut.ui import pc_check
 
-from .test_window import add, app, pause, wait, window  # noqa: F401
+from .test_window import add, pause, wait, window  # noqa: F401
 
 FAKE = str(Path(__file__).with_name("fake_worker.py"))
 RTX = Card("NVIDIA GeForce RTX 3050", 4 * GB)
@@ -99,13 +99,15 @@ def test_scene_changes_are_found_at_the_right_time(tmp_path):
     parts = [a for s in ("testsrc2=s=240x320:r=30:d=2", "smptebars=s=240x320:r=30:d=1.5", "mandelbrot=s=240x320:r=30") for a in ("-f", "lavfi", "-i", s)]
     run_tool("ffmpeg", ["-v", "error", *parts, "-filter_complex", graph, "-t", "5", "-c:v", "libx264", "-preset", "ultrafast", file])
     seen = []
-    assert find_cuts(probe(file), seen.append) == (2.0, 3.5)
+    cuts, motion = find_scenes(probe(file), seen.append)
+    assert cuts == (2.0, 3.5)
+    assert min(motion[:8]) > 1 and max(motion[8:14]) < 0.1 and min(motion[15:19]) > 0.1  # the color bars in the middle stand still
     assert seen[0] == 0 and seen == sorted(seen) and seen[-1] <= 1
 
 
 @pytest.mark.parametrize("name", ["phone.mp4", "variable.mp4", "no length.webm"])
 def test_one_scene_has_no_cuts(clips, name):
-    assert find_cuts(probe(clips / name), nothing) == ()
+    assert find_scenes(probe(clips / name), nothing)[0] == ()
 
 
 # Words
@@ -296,7 +298,7 @@ def test_a_full_windows_drive_is_mentioned(monkeypatch):
 # Keeping the results
 
 FOUND = Analysis(
-    sound=Sound(silences=(Span(start=1, end=2),), loudness=-18.5, peak=-1), cuts=(3.2,),
+    sound=Sound(silences=(Span(start=1, end=2),), loudness=-18.5, peak=-1), cuts=(3.2,), motion=(1.5, 0),
     transcript=Transcript(language="tl", asked="auto", model="base", lines=(Line(words=(word(" Kumusta", 0, 1),)),)),
 )  # fmt: skip
 
@@ -323,13 +325,17 @@ def test_only_what_is_missing_is_done(clips, monkeypatch):
 
     monkeypatch.setattr(models.SpeechModel, "ready", True)
     video, music, silent = "normal's [1].mp4", "song.mp3", "silent.mp4"
-    assert parts(video, Analysis()) == ["sound", "scenes", "speech"]
+    assert parts(video, Analysis()) == ["sound", "scenes", "speech", "beats"]
     assert parts(video, FOUND) == []
     assert parts(video, FOUND, model="small") == parts(video, FOUND, language="en") == ["sound", "speech"]
-    assert parts(music, Analysis()) == ["sound", "speech"]
+    assert parts(music, Analysis()) == parts(music, Analysis(motion=(1,))) == ["sound", "speech", "beats"]
+    assert parts(music, FOUND) == ["sound", "beats"] and parts(music, FOUND.model_copy(update={"beats": ()})) == []
+    assert parts(video, FOUND.model_copy(update={"motion": None})) == ["scenes"]
+    no_words = FOUND.transcript.model_copy(update={"lines": ()})
+    assert parts(video, FOUND.model_copy(update={"transcript": no_words})) == ["sound", "beats"]
     assert parts(silent, Analysis()) == ["scenes"]
     monkeypatch.setattr(models.SpeechModel, "ready", False)
-    assert parts(music, Analysis()) == ["sound", "model", "speech"]
+    assert parts(music, Analysis()) == ["sound", "model", "speech", "beats"]
 
 
 # The queue and the window
@@ -420,7 +426,7 @@ def test_the_real_worker_reads_a_silent_video(app, clips):  # noqa: F811
     analyzer, item = Analyzer(), probe(clips / "silent.mp4")
     analyzer.analyze(item, "base", "auto", False)
     wait(lambda: not analyzer.queue, 30)
-    assert analyzer.result(item.id) == Analysis(cuts=())
+    assert analyzer.result(item.id).cuts == () and len(analyzer.result(item.id).motion) == 9
     analyzer.close()
 
 

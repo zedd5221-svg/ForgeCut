@@ -142,6 +142,7 @@ class RowPainter(QStyledItemDelegate):
 class Library(Panel):
     import_clicked = Signal()
     selected = Signal(object)  # MediaItem, or None when nothing is selected
+    clicked = Signal(object)  # MediaItem, also when it was selected already
     locate_clicked = Signal(object)  # MediaItem
     show_clicked = Signal(object)  # MediaItem
     analyze_clicked = Signal(object)  # MediaItem
@@ -180,6 +181,7 @@ class Library(Panel):
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._menu)
         self.view.selectionModel().currentChanged.connect(self._current_changed)
+        self.view.clicked.connect(lambda index: self.clicked.emit(self.row_of(index).item))
         remove = QShortcut(QKeySequence.StandardKey.Delete, self.view, context=Qt.ShortcutContext.WidgetShortcut)
         remove.activated.connect(self._remove_current)
 

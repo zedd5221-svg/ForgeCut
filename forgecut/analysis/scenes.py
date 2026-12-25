@@ -1,4 +1,4 @@
-"""Finding where the picture changes to another scene."""
+"""Finding where the picture changes to another scene, and how much moves in it."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -9,6 +9,7 @@ from scenedetect.detectors import AdaptiveDetector
 
 from ..core.ffmpeg import stream_tool
 from ..project.model import MediaItem
+from .result import MOTION_STEP
 
 LONG_SIDE = 256  # small pictures are enough, and quick
 MOST_FPS = 60
@@ -27,18 +28,25 @@ def frame_args(path: Path, width: int, height: int, fps: float) -> list[str | Pa
     return ["-v", "error", "-i", path, "-map", "0:V:0", "-an", "-sn", "-vf", graph, "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"]
 
 
-def find_cuts(item: MediaItem, progress: Callable[[float], None]) -> tuple[float, ...]:
-    """The seconds at which a new scene starts, without the one at 0."""
+def find_scenes(item: MediaItem, progress: Callable[[float], None]) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """The seconds at which a new scene starts, without the one at 0. And how much the picture
+    changes from one frame to the next (0 to 255), as the average over every MOTION_STEP."""
     width, height = frame_size(item)
     fps = item.fps if 1 <= item.fps <= MOST_FPS else 30
     detector = AdaptiveDetector(min_scene_len=MIN_SCENE)
     size, total = width * height * 3, max(1, item.duration * fps)
-    cuts = []
+    cuts, last = [], None
+    motion: list[list[float]] = [[] for _ in range(int(item.duration / MOTION_STEP) + 1)]
     for number, piece in enumerate(stream_tool("ffmpeg", frame_args(item.path, width, height, fps), size)):
         if len(piece) < size:
             break
         frame = np.frombuffer(piece, np.uint8).reshape(height, width, 3)
         cuts += detector.process_frame(FrameTimecode(number, fps), frame)
+        green = frame[:, :, 1].astype(np.int16)
+        if last is not None and (step := int(number / fps / MOTION_STEP)) < len(motion):
+            motion[step].append(float(np.abs(green - last).mean()) * fps / 30)  # the same movement at any frame rate
+        last = green
         if number % 30 == 0:
             progress(min(1, number / total))
-    return tuple(round(cut.frame_num / fps, 3) for cut in cuts)
+    # The middle value, because the jump to a new scene is not movement.
+    return tuple(round(cut.frame_num / fps, 3) for cut in cuts), tuple(round(float(np.median(part)), 2) if part else 0.0 for part in motion)

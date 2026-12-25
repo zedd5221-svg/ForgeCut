@@ -21,6 +21,7 @@ STEPS = {
     "scenes": "Finding the scenes",
     "model": "Downloading the speech model",
     "speech": "Writing down the words",
+    "beats": "Finding the beat of the music",
 }
 
 

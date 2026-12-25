@@ -15,6 +15,7 @@ from ..core.paths import analysis_dir
 
 VERSION = 1  # raise it when old results must be made again
 SAMPLE = 1024**2
+MOTION_STEP = 0.25  # seconds
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +79,8 @@ class Analysis(_Model):
     version: int = VERSION
     sound: Sound | None = None
     cuts: tuple[float, ...] | None = None  # where a new scene starts; the first scene starts at 0
+    motion: tuple[float, ...] | None = None  # how much the picture changes, for every MOTION_STEP
+    beats: tuple[float, ...] | None = None  # of the music; empty when there is none
     transcript: Transcript | None = None
 
 

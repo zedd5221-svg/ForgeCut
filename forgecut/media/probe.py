@@ -11,6 +11,7 @@ from ..project.model import MediaItem
 VIDEO_TYPES = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv", ".flv", ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".3gp")
 AUDIO_TYPES = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma")
 MEDIA_TYPES = VIDEO_TYPES + AUDIO_TYPES
+_MATRICES = {"bt709": "bt709", "smpte170m": "bt601", "bt470bg": "bt601", "bt2020nc": "bt2020", "bt2020c": "bt2020"}
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +80,8 @@ def _video_details(stream: dict) -> dict:
         rotation=rotation,
         fps=round(average or nominal, 3),
         variable_fps=variable,
+        matrix=_MATRICES.get(stream.get("color_space"), ""),
+        hdr=stream.get("color_transfer") in ("smpte2084", "arib-std-b67"),
         video_codec=stream.get("codec_name", "unknown"),
     )
 

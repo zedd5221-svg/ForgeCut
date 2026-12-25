@@ -24,6 +24,8 @@ class MediaItem(BaseModel):
     rotation: int = 0
     fps: float = 0
     variable_fps: bool = False
+    hdr: bool = False
+    matrix: str = ""  # how its colors are stored, when the file says so: bt709, bt601 or bt2020
     video_codec: str = ""
     audio_codec: str = ""
     sample_rate: int = 0
@@ -36,6 +38,11 @@ class MediaItem(BaseModel):
     @property
     def vertical(self) -> bool:
         return self.height > self.width
+
+    @property
+    def colors(self) -> str:
+        """Many files don't say how their colors are stored. Then players go by the size, and so do we."""
+        return self.matrix or ("bt709" if max(self.width, self.height) >= 1280 or min(self.width, self.height) > 576 else "bt601")
 
 
 class MediaInUse(Exception):

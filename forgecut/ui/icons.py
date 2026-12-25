@@ -29,6 +29,10 @@ _SHAPES = {
     "sliders": '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h7M15 17h5"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="13" cy="17" r="2"/>',
     "list": '<path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.5M4.5 12h.5M4.5 17.5h.5"/>',
     "words": '<path d="M4 6.5h16M4 11h10M4 15.5h13M4 20h7"/>',
+    "magic": '<path d="M4 20L14.5 9.5M17 3.5l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9zM7 4l.6 1.7 1.7.6-1.7.6L7 8.6l-.6-1.7-1.7-.6 1.7-.6z"/>',
+    "export": '<path d="M12 15V4M7.5 8L12 3.5 16.5 8M4.5 13v6.5h15V13"/>',
+    "undo": '<path d="M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-4"/>',
+    "redo": '<path d="M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h4"/>',
     "chat": '<path d="M4 5h16v11.5h-9L7 20v-3.5H4z"/>',
     "timeline": '<path d="M3 6.5h9M15 6.5h6M3 12h5M11 12h10M3 17.5h12"/>',
 }

@@ -8,10 +8,13 @@ How time works
 - `video` is the play order. A Clip is a part that plays, a Cut is a part that was
   removed. Both use seconds in the source file. A Cut takes no time in the finished
   video; turn it off (`enabled=False`) and that part plays again.
-- A layer with a `clip_id` belongs to that clip and also uses seconds in the source
-  file. When the clip is moved, trimmed or restored, the layer stays in sync.
+- A layer with a `clip_id` belongs to that Clip and also uses seconds in the source
+  file. When the clip is moved, trimmed or restored, the layer stays in sync. It can
+  also belong to a Cut: then it is hidden, and comes back when that part is restored.
 - A layer without a `clip_id` (music, a color look over everything) uses seconds in
   the finished video.
+
+`timing.py` turns this into times in the finished video.
 """
 
 from enum import StrEnum
@@ -21,6 +24,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PLAN_VERSION = 1
+TINY = 1e-4  # seconds; adding up times is not exact
 
 Seconds = Annotated[float, Field(ge=0)]
 Fraction = Annotated[float, Field(ge=0, le=1)]
@@ -168,6 +172,7 @@ class Word(Model):
     text: str = Field(min_length=1)
     start: Seconds
     end: Seconds
+    sure: Fraction = Field(default=1, description="How sure the speech model was")
 
 
 class CaptionSettings(Model):
@@ -178,8 +183,9 @@ class CaptionSettings(Model):
     color: HexColor = "#FFFFFF"
     highlight: HexColor = "#FFD24A"
     outline: HexColor = "#000000"
-    x: Fraction = 0.5
+    x: Fraction = Field(default=0.5, description="The middle of the text")
     y: Fraction = 0.85
+    joined: bool = Field(default=False, description="Shown as one line with the caption before it, when nothing plays between them")
 
 
 class Caption(Layer):
@@ -190,7 +196,7 @@ class Caption(Layer):
     def _words_in_order_and_inside(self):
         at = self.start
         for word in self.settings.words:
-            if word.start < at or word.end < word.start or word.end > self.end:
+            if word.start < at - TINY or word.end < word.start or word.end > self.end + TINY:
                 raise ValueError(f'timing of the word "{word.text}" is out of order or outside its caption')
             at = word.end
         return self
@@ -260,9 +266,9 @@ class EditPlan(Model):
             if edit.id in seen:
                 raise ValueError(f'two edits share the id "{edit.id}"')
             seen.add(edit.id)
-        clips = {edit.id for edit in self.video if edit.type == "clip"}
+        owners = {edit.id for edit in self.video}
         for layer in self.layers:
-            if layer.clip_id is not None and layer.clip_id not in clips:
+            if layer.clip_id is not None and layer.clip_id not in owners:
                 raise ValueError(f'{layer.type} "{layer.id}" belongs to a clip that does not exist: "{layer.clip_id}"')
         return self
 

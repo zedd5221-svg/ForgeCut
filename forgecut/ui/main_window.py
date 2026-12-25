@@ -11,14 +11,24 @@ from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWin
 from .. import APP_NAME
 from ..analysis.analyzer import Analyzer
 from ..analysis.result import Analysis
+from ..captions.edits import restyle
+from ..captions.layout import fits
 from ..core.paths import PROJECT_SUFFIX, log_dir
 from ..core.settings import Settings
 from ..downloader.queue import Download
 from ..media.importer import Importer, media_in
 from ..media.probe import AUDIO_TYPES, MEDIA_TYPES, VIDEO_TYPES
+from ..plan.schema import Clip, EditPlan, MadeBy
+from ..plan.timing import format_of
+from ..playback.pictures import Scene
+from ..project.editor import Editor
 from ..project.model import MediaInUse, MediaItem, Project
 from ..project.store import ProjectError, open_project, save_project
+from ..render.copies import Copies
+from .auto_edit import AutoEdit, Target
+from .dictionary import DictionaryWindow
 from .downloads import DownloadsWindow
+from .export import ExportWindow
 from .icons import logo
 from .library import Library, Row
 from .pc_check import Choices, PCCheck
@@ -52,12 +62,18 @@ class MainWindow(QMainWindow):
         self.analyzer = Analyzer(self)
         self.analyzer.changed.connect(self._analysis_changed)
         self.analyzer.failed.connect(self._analysis_failed)
+        self.editor = Editor(self.project, self)
+        self.editor.changed.connect(self._edit_changed)
+        self.copies = Copies(self)
+        self.copies.changed.connect(self._show_edit)
+        self.copies.progress.connect(lambda text, done: self.preview.note.setText(f"{text}… {done:.0%}" if text else ""))
 
         self.library = Library()
         self.preview = Preview()
         self.side = SidePanel()
         self.library.import_clicked.connect(self.choose_media)
         self.library.selected.connect(self._select)
+        self.library.clicked.connect(lambda item: self.preview.show_mode(False) if item else None)
         self.library.locate_clicked.connect(self.locate_media)
         self.library.show_clicked.connect(lambda item: show_in_folder(item.path))
         self.library.analyze_clicked.connect(self.analyze)
@@ -66,13 +82,23 @@ class MainWindow(QMainWindow):
 
         self.side.analysis.analyze_clicked.connect(self._analyze_shown)
         self.side.analysis.cancel_clicked.connect(lambda: self.analyzer.cancel(self.preview.item.id))
-        self.side.analysis.jump.connect(lambda seconds: self.preview.seek(round(seconds * 1000)))
+        self.side.analysis.jump.connect(self.preview.seek_file)
         self.preview.moved.connect(self.side.analysis.follow)
+        self.preview.mode_changed.connect(lambda _: self._show_analysis())
+        self.side.subtitles.look_changed.connect(self._restyle)
 
         self.downloads = DownloadsWindow(settings, self)
         self.downloads.file_ready.connect(lambda file: self.import_media([file]))
         self.downloads.queue.changed.connect(self._show_downloads)
         self.downloads.queue.failed.connect(self._download_failed)
+
+        self.auto = AutoEdit(settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, self)
+        self.auto.finished_edit.connect(self._auto_edited)
+        self.auto.review_clicked.connect(self.watch_edit)
+        self.auto.export_clicked.connect(self.export)
+        self.auto.dictionary_clicked.connect(self.open_dictionary)
+        self.auto.try_again_clicked.connect(self._auto_edit_again)
+        self.exports = ExportWindow(settings, self)
 
         self._build_menus()
         self._build_layout()
@@ -105,7 +131,14 @@ class MainWindow(QMainWindow):
         self._action(file, "&Import media…", "Ctrl+I", self.choose_media)
         self._action(file, "&Download videos…", "Ctrl+D", self.open_downloads)
         file.addSeparator()
+        self._action(file, "&Export video…", "Ctrl+Shift+E", self.export)
+        file.addSeparator()
         self._action(file, "E&xit", None, self.close)
+
+        edit = self._menus.addMenu("&Edit")
+        self._undo = self._action(edit, "&Undo", QKeySequence.StandardKey.Undo, self.editor.undo)
+        self._redo = self._action(edit, "&Redo", None, self.editor.redo)
+        self._redo.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
 
         play = self._menus.addMenu("&Playback")
         self._action(play, "&Play or pause", Qt.Key.Key_Space, self.preview.toggle)
@@ -117,7 +150,9 @@ class MainWindow(QMainWindow):
         self._action(play, "&Mute", Qt.Key.Key_M, self.preview.toggle_mute)
 
         tools = self._menus.addMenu("&Tools")
+        self._action(tools, "Auto &Edit…", "Ctrl+E", self.open_auto_edit)
         self._action(tools, "&Analyze", "Ctrl+T", self.analyze_selected)
+        self._action(tools, "&Names and words…", None, self.open_dictionary)
         self._action(tools, "&PC check…", None, self.open_pc_check)
 
         help_menu = self._menus.addMenu("&Help")
@@ -130,11 +165,11 @@ class MainWindow(QMainWindow):
         mark.setPixmap(logo().pixmap(QSize(24, 24)))
         self._name = label(name="projectName")
         self._status = label(name="muted")
-        open_button = Button("Open", "open", tip="Open a project (Ctrl+O)")
+        open_button = Button(icon_name="open", tip="Open a project (Ctrl+O)")
         open_button.clicked.connect(self.choose_project)
-        save_button = Button("Save", "save", tip="Save the project (Ctrl+S)")
+        save_button = Button(icon_name="save", tip="Save the project (Ctrl+S)")
         save_button.clicked.connect(self.save)
-        import_button = Button("Import media", "add", primary=True, tip="Add videos or music (Ctrl+I)")
+        import_button = Button("Import", "add", tip="Add videos or music (Ctrl+I)")
         import_button.clicked.connect(self.choose_media)
 
         row = QHBoxLayout(header)
@@ -151,7 +186,11 @@ class MainWindow(QMainWindow):
         row.addStretch()
         self._download_button = Button("Download", "download", tip="Download from YouTube or TikTok (Ctrl+D)")
         self._download_button.clicked.connect(self.open_downloads)
-        for button in (open_button, save_button, self._download_button, import_button):
+        self._auto_button = Button("Auto Edit", "magic", primary=True, tip="Cut and add subtitles by itself (Ctrl+E)")
+        self._auto_button.clicked.connect(self.open_auto_edit)
+        self._export_button = Button("Export", "export", tip="Make the finished video (Ctrl+Shift+E)")
+        self._export_button.clicked.connect(self.export)
+        for button in (open_button, save_button, self._download_button, import_button, self._auto_button, self._export_button):
             row.addWidget(button)
 
         self._columns = QSplitter(Qt.Orientation.Horizontal)
@@ -228,6 +267,7 @@ class MainWindow(QMainWindow):
     def _use(self, project: Project) -> None:
         self.importer.start_over()
         self.analyzer.start_over()
+        self.copies.start_over()
         self._relinking.clear()
         self.library.notice.hide()
         self.library.search.clear()
@@ -241,6 +281,9 @@ class MainWindow(QMainWindow):
             self.library.notice.show_text(f"{files} not found. Select it and choose Locate file.")
         elif rows:
             self.library.select(rows[0].item.id)
+        self.editor.use(project)
+        if project.plan.video:
+            self.preview.show_mode(True)
         self.library.view.setFocus()
         self._show_project_name()
 
@@ -420,13 +463,99 @@ class MainWindow(QMainWindow):
         item = found.model_copy(update={"id": media_id})
         self.project.replace_media(item)
         self.analyzer.forget(media_id)
+        self.copies.forget(media_id)
         row.item, row.path, row.missing, row.thumb = item, item.path, False, None
         self.library.model.changed(row)
         self.library.notice.hide()
         self.importer.make_thumbs([item])
         self.library.select(media_id)
         self.library.refresh_current()
+        self._edit_changed()
+
+    # The edit
+
+    def _media(self) -> dict[str, MediaItem]:
+        return {item.id: item for item in self.project.media}
+
+    def _edit_changed(self) -> None:
+        """The plan is not what it was: by Auto Edit, by hand, or by undo."""
+        media, used = self._media(), self.project.plan.media_ids()
+        self.copies.need([media[m] for m in used if m in media], int(self.choices.preview))
+        for action, name, what in ((self._undo, "&Undo", self.editor.undo_label), (self._redo, "&Redo", self.editor.redo_label)):
+            action.setText(f"{name} {what}".strip())
+            action.setEnabled(bool(what))
+        self._export_button.setEnabled(bool(self.project.plan.video))
+        self.side.subtitles.show_plan(self.project.plan, format_of(self.project.plan, media.get))
+        self._show_edit()
         self._show_project_name()
+
+    def _show_edit(self) -> None:
+        plan = self.project.plan
+        self.preview.set_edit(Scene(plan, self._media(), self.copies.files) if plan.video else None, self.copies.sounds)
+
+    def _restyle(self, changes: dict, kind: str) -> None:
+        plan = self.project.plan
+        self.editor.apply(restyle(plan, changes, format_of(plan, self._media().get), fits), "subtitle look", kind)
+
+    def _missing_files(self, media_ids) -> list[str]:
+        media = self._media()
+        return [media[m].path.name for m in media_ids if m in media and not media[m].path.is_file()]
+
+    def open_auto_edit(self) -> None:
+        """For the file on screen when it isn't in the edit yet, or else for the whole edit."""
+        plan, media, item = self.project.plan, self._media(), self.preview.item
+        fresh = item is not None and item.id not in {e.media_id for e in plan.video}
+        if fresh and not (plan.video and self.preview.editing):
+            alone = EditPlan(video=(Clip(media_id=item.id, start=0, end=item.duration, made_by=MadeBy.AUTO),))
+            target = Target(alone, {item.id: item}, base=plan if plan.video else None)
+        elif plan.video:
+            target = Target(plan, {e.media_id: media[e.media_id] for e in plan.video}, any(e.locked for e in (*plan.video, *plan.layers)))
+        else:
+            self.library.notice.show_text("Import a video first, then press Auto Edit.")
+            return
+        self._start_auto(target)
+
+    def _start_auto(self, target: Target) -> None:
+        if gone := self._missing_files(target.media):
+            self.library.notice.show_text(f"{gone[0]} was not found. Select it and choose Locate file.")
+            return
+        for item in target.media.values():
+            self.analyzer.look(item)
+        self.preview.pause()
+        self.auto.show_for(target)
+
+    def _auto_edited(self, plan: EditPlan) -> None:
+        self.editor.apply(plan, "Auto Edit")
+        self.preview.show_mode(True)
+        self.preview.go_to_start()
+
+    def _auto_edit_again(self) -> None:
+        """Other settings for the same video, so take the last result back first."""
+        if self.editor.undo_label == "Auto Edit":
+            self.editor.undo()
+        self._start_auto(self.auto.edited)
+
+    def watch_edit(self) -> None:
+        self.preview.show_mode(True)
+        self.preview.go_to_start()
+        if not self.preview.playing:
+            self.preview.toggle()
+
+    def open_dictionary(self) -> None:
+        DictionaryWindow(self.settings, self.auto if self.auto.isVisible() else self).exec()
+
+    def export(self) -> None:
+        plan = self.project.plan
+        if not plan.video:
+            self.library.notice.show_text("There is nothing to export yet. Select a video and press Auto Edit first.")
+            return
+        if gone := self._missing_files(plan.media_ids()):
+            self.library.notice.show_text(f"{gone[0]} was not found. Select it and choose Locate file.")
+            return
+        self.preview.pause()
+        media = self._media()
+        first = media[plan.video[0].media_id].path.stem
+        self.exports.show_for(plan, media, self.project.path.stem if self.project.path else f"{first} edited")
 
     # Analysis
 
@@ -463,7 +592,7 @@ class MainWindow(QMainWindow):
         work = self.analyzer.work(item.id) if item else None
         self.side.analysis.show_file(item, missing, found, work, self.choices.model, self.settings.get("speech_language", "auto"))
         silences = found.sound.silences if found and found.sound else ()
-        self.preview.seek_bar.set_marks(list(found.cuts or ()) if found else [], [(s.start, s.end) for s in silences])
+        self.preview.set_file_marks(list(found.cuts or ()) if found else [], [(s.start, s.end) for s in silences])
 
     def _analysis_changed(self, media_id: str) -> None:
         row = self.library.model.find(media_id)
@@ -542,12 +671,16 @@ class MainWindow(QMainWindow):
 
     def _ok_to_stop_downloads(self) -> bool:
         active = len(self.downloads.queue.active)
-        if not active:
-            return True
         what = "A video is" if active == 1 else f"{active} videos are"
-        box = QMessageBox(QMessageBox.Icon.NoIcon, APP_NAME, f"{what} still downloading. Stop and close?", parent=self)
+        return not active or self._ok_to_stop(f"{what} still downloading. Stop and close?", "Keep downloading")
+
+    def _ok_to_stop_export(self) -> bool:
+        return not self.exports.exporter.busy or self._ok_to_stop("Your video is still being exported. Stop and close?", "Keep exporting")
+
+    def _ok_to_stop(self, question: str, no: str) -> bool:
+        box = QMessageBox(QMessageBox.Icon.NoIcon, APP_NAME, question, parent=self)
         stop = box.addButton("Stop and close", QMessageBox.ButtonRole.DestructiveRole)
-        stay = box.addButton("Keep downloading", QMessageBox.ButtonRole.RejectRole)
+        stay = box.addButton(no, QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(stay)
         box.setEscapeButton(stay)
         box.exec()
@@ -561,14 +694,18 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def closeEvent(self, event):
-        if not self._ok_to_stop_downloads() or not self._ok_to_leave():
+        if not self._ok_to_stop_downloads() or not self._ok_to_stop_export() or not self._ok_to_leave():
             event.ignore()
             return
+        self.exports.exporter.cancel()
         for name, save in self._view_parts(restoring=False):
             self.settings.set(name, base64.b64encode(save().data()).decode())
         self.downloads.close()
         self.downloads.queue.close()
         self.analyzer.close()
+        self.preview.set_edit(None, {})
+        self.preview.edit.close()
         self.preview.show_item(None)
+        self.copies.close()
         self.importer.close()
         event.accept()
