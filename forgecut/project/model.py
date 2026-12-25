@@ -1,0 +1,69 @@
+"""A project: the media the user added, and the edit plan."""
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..plan.schema import EditPlan, new_id
+
+
+class MediaItem(BaseModel):
+    """One media file. Width and height are as shown, after rotation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str = Field(default_factory=new_id)
+    path: Path
+    kind: Literal["video", "audio"]
+    duration: float
+    size: int
+    modified: int
+    width: int = 0
+    height: int = 0
+    rotation: int = 0
+    fps: float = 0
+    variable_fps: bool = False
+    video_codec: str = ""
+    audio_codec: str = ""
+    sample_rate: int = 0
+    channels: int = 0
+
+    @property
+    def has_audio(self) -> bool:
+        return bool(self.audio_codec)
+
+    @property
+    def vertical(self) -> bool:
+        return self.height > self.width
+
+
+class MediaInUse(Exception):
+    pass
+
+
+class Project:
+    def __init__(self, media: list[MediaItem] | None = None, plan: EditPlan | None = None, path: Path | None = None):
+        self.media = media or []
+        self.plan = plan or EditPlan()
+        self.path = path
+        self.dirty = False
+
+    @property
+    def name(self) -> str:
+        return self.path.stem if self.path else "Untitled project"
+
+    def add_media(self, item: MediaItem) -> None:
+        self.media.append(item)
+        self.dirty = True
+
+    def remove_media(self, media_id: str) -> None:
+        if media_id in self.plan.media_ids():
+            raise MediaInUse(media_id)
+        self.media = [m for m in self.media if m.id != media_id]
+        self.dirty = True
+
+    def replace_media(self, item: MediaItem) -> None:
+        """Swap in new details for the media with the same id, such as after relinking."""
+        self.media = [item if m.id == item.id else m for m in self.media]
+        self.dirty = True

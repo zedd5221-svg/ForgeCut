@@ -1,0 +1,438 @@
+"""The main window: puts the panels together and handles the project file."""
+
+import base64
+import logging
+import subprocess
+from pathlib import Path
+
+from PySide6.QtCore import QSize, QStandardPaths, Qt, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap
+from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar, QMessageBox, QSplitter, QVBoxLayout, QWidget
+
+from .. import APP_NAME
+from ..core.paths import PROJECT_SUFFIX, log_dir
+from ..core.settings import Settings
+from ..media.importer import Importer, media_in
+from ..media.probe import AUDIO_TYPES, MEDIA_TYPES, VIDEO_TYPES
+from ..project.model import MediaInUse, MediaItem, Project
+from ..project.store import ProjectError, open_project, save_project
+from .icons import logo
+from .library import Library, Row
+from .preview import Preview
+from .side import SidePanel, TimelinePlace
+from .widgets import Button, label
+
+PROJECT_FILTER = f"ForgeCut projects (*{PROJECT_SUFFIX})"
+
+log = logging.getLogger(__name__)
+
+
+def _patterns(types: tuple[str, ...]) -> str:
+    return " ".join(f"*{t}" for t in types)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, settings: Settings):
+        super().__init__()
+        self.settings = settings
+        self.project = Project()
+        self._relinking: dict[Path, str] = {}  # new path -> id of the media it stands in for
+        self._failures: list[str] = []  # files the last import could not add
+        self.importer = Importer(self)
+        self.importer.probed.connect(self._probed)
+        self.importer.failed.connect(self._import_failed)
+        self.importer.thumb_ready.connect(self._thumb_ready)
+
+        self.library = Library()
+        self.preview = Preview()
+        self.side = SidePanel()
+        self.library.import_clicked.connect(self.choose_media)
+        self.library.selected.connect(self._select)
+        self.library.locate_clicked.connect(self.locate_media)
+        self.library.show_clicked.connect(self._show_in_folder)
+        self.library.remove_clicked.connect(self.remove_media)
+        self.preview.locate_clicked.connect(self.locate_media)
+
+        self._build_menus()
+        self._build_layout()
+        self.setAcceptDrops(True)
+        self.setMinimumSize(960, 600)
+        self._restore_view()
+        self.preview.volume_changed.connect(lambda percent, muted: self.settings.set("volume", [percent, muted]))
+        self._show_project_name()
+
+    # Building the window
+
+    def _action(self, menu: QMenu, text: str, keys, slot) -> QAction:
+        action = QAction(text, self, triggered=lambda *_: slot())
+        if keys is not None:
+            action.setShortcut(QKeySequence(keys))
+        menu.addAction(action)
+        return action
+
+    def _build_menus(self) -> None:
+        self._menus = QMenuBar()
+        file = self._menus.addMenu("&File")
+        self._action(file, "&New project", QKeySequence.StandardKey.New, self.new_project)
+        self._action(file, "&Open project…", QKeySequence.StandardKey.Open, self.choose_project)
+        self._recent = file.addMenu("Open &recent")
+        self._recent.aboutToShow.connect(self._fill_recent)
+        file.addSeparator()
+        self._action(file, "&Save", QKeySequence.StandardKey.Save, self.save)
+        self._action(file, "Save &as…", "Ctrl+Shift+S", self.save_as)
+        file.addSeparator()
+        self._action(file, "&Import media…", "Ctrl+I", self.choose_media)
+        file.addSeparator()
+        self._action(file, "E&xit", None, self.close)
+
+        play = self._menus.addMenu("&Playback")
+        self._action(play, "&Play or pause", Qt.Key.Key_Space, self.preview.toggle)
+        self._action(play, "P&revious frame", Qt.Key.Key_Left, lambda: self.preview.step(-1))
+        self._action(play, "&Next frame", Qt.Key.Key_Right, lambda: self.preview.step(1))
+        self._action(play, "Go to &start", Qt.Key.Key_Home, self.preview.go_to_start)
+        self._action(play, "Go to &end", Qt.Key.Key_End, self.preview.go_to_end)
+        play.addSeparator()
+        self._action(play, "&Mute", Qt.Key.Key_M, self.preview.toggle_mute)
+
+        help_menu = self._menus.addMenu("&Help")
+        self._action(help_menu, "Open &log folder", None, lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_dir()))))
+
+    def _build_layout(self) -> None:
+        header = QFrame()
+        header.setObjectName("header")
+        mark = QLabel()
+        mark.setPixmap(logo().pixmap(QSize(24, 24)))
+        self._name = label(name="projectName")
+        self._status = label(name="muted")
+        open_button = Button("Open", "open", tip="Open a project (Ctrl+O)")
+        open_button.clicked.connect(self.choose_project)
+        save_button = Button("Save", "save", tip="Save the project (Ctrl+S)")
+        save_button.clicked.connect(self.save)
+        import_button = Button("Import media", "add", primary=True, tip="Add videos or music (Ctrl+I)")
+        import_button.clicked.connect(self.choose_media)
+
+        row = QHBoxLayout(header)
+        row.setContentsMargins(12, 8, 12, 8)
+        row.setSpacing(8)
+        row.addWidget(mark)
+        row.addWidget(label(APP_NAME, "brand"))
+        row.addSpacing(8)
+        row.addWidget(self._menus)
+        row.addStretch()
+        row.addWidget(self._name)
+        row.addWidget(self._status)
+        row.addStretch()
+        for button in (open_button, save_button, import_button):
+            row.addWidget(button)
+
+        self._columns = QSplitter(Qt.Orientation.Horizontal)
+        self.library.setMinimumWidth(230)
+        self.side.setMinimumWidth(250)
+        for panel in (self.library, self.preview, self.side):
+            self._columns.addWidget(panel)
+        self._columns.setStretchFactor(1, 1)
+        self._columns.setSizes([290, 700, 310])
+        self._rows = QSplitter(Qt.Orientation.Vertical)
+        self._rows.addWidget(self._columns)
+        self._rows.addWidget(TimelinePlace())
+        self._rows.setStretchFactor(0, 1)
+        self._rows.setSizes([540, 170])
+        for splitter in (self._columns, self._rows):
+            splitter.setHandleWidth(8)
+            splitter.setChildrenCollapsible(False)
+
+        middle = QWidget()
+        layout = QVBoxLayout(middle)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.addWidget(self._rows)
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(header)
+        column.addWidget(middle, 1)
+        self.setCentralWidget(page)
+
+    def _restore_view(self) -> None:
+        self.resize(1280, 800)
+        for name, restore in self._view_parts(restoring=True):
+            if saved := self.settings.get(name):
+                restore(base64.b64decode(saved))
+        self.preview.set_volume(*self.settings.get("volume", [80, False]))
+
+    def _view_parts(self, restoring: bool):
+        parts = (("window", self, "Geometry"), ("columns", self._columns, "State"), ("rows", self._rows, "State"))
+        return [(name, getattr(widget, ("restore" if restoring else "save") + what)) for name, widget, what in parts]
+
+    # The project file
+
+    def new_project(self) -> None:
+        if self._ok_to_leave():
+            self._use(Project())
+
+    def choose_project(self) -> None:
+        if not self._ok_to_leave():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Open project", str(self._projects_folder()), PROJECT_FILTER)
+        if path:
+            self._open(Path(path))
+
+    def open_path(self, path: Path) -> None:
+        if self._ok_to_leave():
+            self._open(path)
+
+    def _open(self, path: Path) -> None:
+        try:
+            project = open_project(path)
+        except ProjectError as e:
+            self.settings.drop_recent(path)
+            self._tell("Could not open the project", str(e))
+            return
+        self.settings.add_recent(project.path)
+        self._use(project)
+
+    def _use(self, project: Project) -> None:
+        self.importer.start_over()
+        self._relinking.clear()
+        self.library.notice.hide()
+        self.library.search.clear()
+        self.project = project
+        rows = [Row(item.path, item, missing=not item.path.is_file()) for item in project.media]
+        self.library.model.reset(rows)
+        self._select(None)
+        self.importer.make_thumbs([row.item for row in rows if not row.missing])
+        if lost := [row for row in rows if row.missing]:
+            files = "1 file was" if len(lost) == 1 else f"{len(lost)} files were"
+            self.library.notice.show_text(f"{files} not found. Select it and choose Locate file.")
+        elif rows:
+            self.library.select(rows[0].item.id)
+        self.library.view.setFocus()
+        self._show_project_name()
+
+    def save(self) -> bool:
+        return self._save_to(self.project.path) if self.project.path else self.save_as()
+
+    def save_as(self) -> bool:
+        start = self.project.path or self._projects_folder() / f"My project{PROJECT_SUFFIX}"
+        path, _ = QFileDialog.getSaveFileName(self, "Save project", str(start), PROJECT_FILTER)
+        if not path:
+            return False
+        if not path.lower().endswith(PROJECT_SUFFIX):
+            path += PROJECT_SUFFIX
+        return self._save_to(Path(path))
+
+    def _save_to(self, path: Path) -> bool:
+        try:
+            save_project(self.project, path)
+        except ProjectError as e:
+            self._tell("Could not save the project", str(e))
+            return False
+        self.settings.add_recent(self.project.path)
+        self._show_project_name()
+        return True
+
+    def _projects_folder(self) -> Path:
+        if recent := self.settings.recent():
+            if recent[0].parent.is_dir():
+                return recent[0].parent
+        videos = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)
+        folder = Path(videos) / APP_NAME / "Projects"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return Path.home()
+        return folder
+
+    def _fill_recent(self) -> None:
+        self._recent.clear()
+        for path in self.settings.recent():
+            action = self._recent.addAction(path.stem.replace("&", "&&"))
+            action.setToolTip(str(path))
+            action.triggered.connect(lambda _=False, p=path: self.open_path(p))
+        if self._recent.isEmpty():
+            self._recent.addAction("No recent projects").setEnabled(False)
+
+    def _ok_to_leave(self) -> bool:
+        """Ask about unsaved changes. False means: stay in this project."""
+        if not self.project.dirty:
+            return True
+        self.preview.player.pause()
+        box = QMessageBox(QMessageBox.Icon.NoIcon, APP_NAME, f"Save changes to {self.project.name}?", parent=self)
+        box.setInformativeText("Your changes will be lost if you don't save them.")
+        save = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
+        discard = box.addButton("Don't save", QMessageBox.ButtonRole.DestructiveRole)
+        box.setEscapeButton(box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole))
+        box.setDefaultButton(save)
+        box.exec()
+        if box.clickedButton() is save:
+            return self.save()
+        return box.clickedButton() is discard
+
+    def _show_project_name(self) -> None:
+        self._name.setText(self.fontMetrics().elidedText(self.project.name, Qt.TextElideMode.ElideMiddle, 260))
+        self._status.setText("Not saved yet" if not self.project.path else "Unsaved changes" if self.project.dirty else "Saved")
+        self.setWindowTitle(f"{self.project.name}{'*' if self.project.dirty else ''} - {APP_NAME}")
+
+    # Media
+
+    def choose_media(self) -> None:
+        kinds = [f"Video and audio ({_patterns(MEDIA_TYPES)})", f"Video ({_patterns(VIDEO_TYPES)})", f"Audio ({_patterns(AUDIO_TYPES)})"]
+        videos = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)
+        start = self.settings.get("media_folder", videos)
+        paths, _ = QFileDialog.getOpenFileNames(self, "Import media", start, ";;".join(kinds))
+        if paths:
+            self.settings.set("media_folder", str(Path(paths[0]).parent))
+            self.import_media([Path(p) for p in paths])
+
+    def import_media(self, paths: list[Path]) -> None:
+        self.library.notice.hide()
+        self._failures = []
+        have = {str(row.path).lower(): row for row in self.library.model.rows}
+        fresh = []
+        for path in media_in(paths):
+            path = path.absolute()
+            if str(path).lower() not in have:
+                row = have[str(path).lower()] = Row(path)
+                self.library.model.append(row)
+                fresh.append(path)
+        if fresh:
+            self.importer.add(fresh)
+        elif paths:
+            self.library.notice.show_text("Nothing new to add. Those files are already here, or the folder has no media in it.")
+
+    def _waiting_row(self, path: Path) -> Row | None:
+        return next((r for r in self.library.model.rows if r.item is None and r.path == path), None)
+
+    def _probed(self, batch: int, path: Path, item: MediaItem) -> None:
+        if batch != self.importer.batch:
+            return
+        if path in self._relinking:
+            self._relinked(self._relinking.pop(path), item)
+            return
+        row = self._waiting_row(path)
+        if row is None:
+            return
+        row.item = item
+        self.project.add_media(item)
+        self.library.model.changed(row)
+        self._show_project_name()
+        current = self.library.current()
+        if current is None:
+            self.library.select(item.id)
+        elif current is row:
+            self.library.refresh_current()
+
+    def _import_failed(self, batch: int, path: Path, message: str) -> None:
+        if batch != self.importer.batch:
+            return
+        if path in self._relinking:
+            del self._relinking[path]
+            self._tell("Could not use that file", message)
+            return
+        if row := self._waiting_row(path):
+            self.library.model.remove(row)
+        self._failures.append(f"{path.name}: {message}")
+        more = [f"…and {len(self._failures) - 3} more."] if len(self._failures) > 3 else []
+        self.library.notice.show_text("\n".join(["Could not add:", *self._failures[:3], *more]))
+
+    def _thumb_ready(self, batch: int, media_id: str, picture: Path | None) -> None:
+        row = self.library.model.find(media_id)
+        if batch != self.importer.batch or not row or not picture:
+            return
+        row.thumb = QPixmap(str(picture))
+        self.library.model.changed(row)
+        if self.preview.item and self.preview.item.id == media_id:
+            self.preview.set_picture(row.thumb)
+
+    def _select(self, item: MediaItem | None) -> None:
+        row = self.library.model.find(item.id) if item else None
+        if row and row.missing != (not item.path.is_file()):  # it came back, or was deleted meanwhile
+            row.missing = not row.missing
+            self.library.model.changed(row)
+        self.preview.show_item(item, row.thumb if row else None, missing=bool(row and row.missing))
+        self.side.inspector.show_item(item)
+
+    def remove_media(self, item: MediaItem) -> None:
+        try:
+            self.project.remove_media(item.id)
+        except MediaInUse:
+            self._tell("This file is used in your edit", "Remove its clips from the timeline first.")
+            return
+        self.library.model.remove(self.library.model.find(item.id))
+        self._show_project_name()
+
+    def locate_media(self, item: MediaItem) -> None:
+        types = VIDEO_TYPES if item.kind == "video" else AUDIO_TYPES
+        path, _ = QFileDialog.getOpenFileName(self, f"Locate {item.path.name}", str(item.path.parent), f"{item.kind.title()} ({_patterns(types)})")
+        if path:
+            self.relink(item, Path(path).absolute())
+
+    def relink(self, item: MediaItem, path: Path) -> None:
+        self._relinking[path] = item.id
+        self.importer.add([path])
+
+    def _relinked(self, media_id: str, found: MediaItem) -> None:
+        row = self.library.model.find(media_id)
+        if not row:
+            return
+        if found.kind != row.item.kind:
+            self._tell("Could not use that file", f"The project needs a {row.item.kind} file here.")
+            return
+        item = found.model_copy(update={"id": media_id})
+        self.project.replace_media(item)
+        row.item, row.path, row.missing, row.thumb = item, item.path, False, None
+        self.library.model.changed(row)
+        self.library.notice.hide()
+        self.importer.make_thumbs([item])
+        self.library.select(media_id)
+        self.library.refresh_current()
+        self._show_project_name()
+
+    def _show_in_folder(self, item: MediaItem) -> None:
+        # Explorer has its own rules for quotes, so this one is written out by hand.
+        subprocess.Popen(f'explorer /select,"{item.path}"')
+
+    # Drag and drop
+
+    def _dropped(self, event) -> list[Path]:
+        return [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+
+    def dragEnterEvent(self, event):
+        if self._dropped(event):
+            event.acceptProposedAction()
+            self._show_dropping(True)
+
+    def dragLeaveEvent(self, event):
+        self._show_dropping(False)
+
+    def dropEvent(self, event):
+        self._show_dropping(False)
+        paths = self._dropped(event)
+        event.acceptProposedAction()
+        projects = [p for p in paths if p.suffix.lower() == PROJECT_SUFFIX]
+        if projects:
+            self.open_path(projects[0])
+        else:
+            self.import_media(paths)
+
+    def _show_dropping(self, on: bool) -> None:
+        self.library.setProperty("dropping", on)
+        self.library.style().unpolish(self.library)
+        self.library.style().polish(self.library)
+
+    # Messages and closing
+
+    def _tell(self, title: str, text: str) -> None:
+        box = QMessageBox(QMessageBox.Icon.NoIcon, APP_NAME, title, QMessageBox.StandardButton.Ok, self)
+        box.setInformativeText(text)
+        box.exec()
+
+    def closeEvent(self, event):
+        if not self._ok_to_leave():
+            event.ignore()
+            return
+        for name, save in self._view_parts(restoring=False):
+            self.settings.set(name, base64.b64encode(save().data()).decode())
+        self.preview.show_item(None)
+        self.importer.close()
+        event.accept()

@@ -1,0 +1,39 @@
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+
+from forgecut.core.ffmpeg import run_tool
+
+SMALL = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
+PICTURE = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2"]
+TONE = ["-f", "lavfi", "-i", "sine=d=2"]
+
+
+@pytest.fixture(autouse=True)
+def own_data_folder(tmp_path, monkeypatch):
+    """Tests never touch the user's real settings, log or cache."""
+    monkeypatch.setenv("FORGECUT_DATA", str(tmp_path / "forgecut data"))
+
+
+@pytest.fixture(scope="session")
+def clips(tmp_path_factory):
+    """Tiny real files, one for each kind of video the app must handle."""
+    folder = tmp_path_factory.mktemp("clips & 100% #1 ñ")
+
+    def make(name, *args):
+        run_tool("ffmpeg", ["-v", "error", "-y", *args, folder / name])
+
+    make("normal's [1].mp4", *PICTURE, *TONE, *SMALL, "-c:a", "aac", "-shortest")
+    make("silent.mp4", *PICTURE, *SMALL)
+    make("phone.mp4", "-display_rotation", "90", "-i", folder / "silent.mp4", "-c", "copy")
+    make("variable.mp4", *PICTURE, "-vf", "select=not(mod(n\\,3))+lt(n\\,20)", "-fps_mode", "vfr", *SMALL)
+    make("song.mp3", *TONE, "-c:a", "libmp3lame")
+    run_tool("ffmpeg", ["-v", "error", "-y", "-i", folder / "song.mp3", "-i", folder / "silent.mp4", "-map", "0", "-map", "1", "-frames:v", "1",
+                        "-c:a", "copy", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-disposition:v", "attached_pic", folder / "cover art.mp3"])
+    live = run_tool("ffmpeg", ["-v", "error", *PICTURE, "-c:v", "libvpx", "-f", "webm", "-"])  # a pipe can't store the length
+    (folder / "no length.webm").write_bytes(live)
+    (folder / "broken.mp4").write_bytes(b"not a video" * 500)
+    (folder / "notes.txt").write_text("hello")
+    return folder

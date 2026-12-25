@@ -1,0 +1,115 @@
+"""Colors, sizes and the stylesheet. The greys are neutral on purpose: a tinted
+window would change how the user judges the colors of their video."""
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QApplication
+
+WINDOW = "#141413"
+PANEL = "#1C1C1B"
+RAISED = "#282726"
+HOVER = "#333230"
+BORDER = "#363533"
+BORDER_STRONG = "#6E6B66"
+STAGE = "#0B0B0B"
+TEXT = "#EFEDEA"
+MUTED = "#ABA7A1"
+DISABLED = "#6B6863"
+ACCENT = "#FF8A3D"
+ACCENT_HOVER = "#FFA061"
+ACCENT_SOFT = "#3A2A1F"
+ON_ACCENT = "#1B0E04"
+WARNING = "#F2B84B"
+DANGER = "#FF7B6E"
+
+BODY = 14
+SMALL = 12
+
+STYLE = f"""
+* {{ font-family: "Segoe UI Variable Text", "Segoe UI"; font-size: {BODY}px; color: {TEXT}; outline: none; }}
+QMainWindow, QDialog, QMessageBox {{ background: {WINDOW}; }}
+QToolTip {{ background: {RAISED}; border: 1px solid {BORDER_STRONG}; padding: 4px 6px; font-size: {SMALL}px; }}
+
+#header {{ background: {WINDOW}; border-bottom: 1px solid {BORDER}; }}
+#brand {{ font-size: 15px; font-weight: 600; }}
+#projectName {{ font-weight: 600; }}
+#panel {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 8px; }}
+#panel[dropping="true"] {{ border: 2px dashed {ACCENT}; background: {ACCENT_SOFT}; }}
+#panelTitle {{ font-weight: 600; }}
+#muted, #hint {{ color: {MUTED}; font-size: {SMALL}px; }}
+#emptyTitle {{ font-size: 15px; font-weight: 600; }}
+#emptyText {{ color: {MUTED}; }}
+#time {{ font-size: 13px; }}
+#notice {{ background: {ACCENT_SOFT}; border: 1px solid {WARNING}; border-radius: 6px; }}
+#notice QLabel {{ font-size: {SMALL}px; }}
+
+QPushButton {{ background: {RAISED}; border: 1px solid {BORDER}; border-radius: 6px; padding: 0 12px; min-height: 32px; }}
+QPushButton:hover {{ background: {HOVER}; }}
+QPushButton:pressed {{ background: {BORDER}; }}
+QPushButton:focus {{ border: 2px solid {ACCENT}; padding: 0 11px; min-height: 30px; }}
+QPushButton:disabled {{ color: {DISABLED}; background: {PANEL}; }}
+QPushButton[primary="true"] {{ background: {ACCENT}; border-color: {ACCENT}; color: {ON_ACCENT}; font-weight: 600; }}
+QPushButton[primary="true"]:hover {{ background: {ACCENT_HOVER}; }}
+QPushButton[primary="true"]:focus {{ border-color: {TEXT}; }}
+QPushButton[flat="true"] {{ background: transparent; border: 1px solid transparent; padding: 0; min-width: 34px; min-height: 34px; }}
+QPushButton[flat="true"]:hover {{ background: {HOVER}; }}
+QPushButton[flat="true"]:pressed {{ background: {BORDER}; }}
+QPushButton[flat="true"]:focus {{ border: 2px solid {ACCENT}; min-width: 32px; min-height: 32px; }}
+
+QLineEdit {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 0 8px; min-height: 32px;
+  selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
+QLineEdit:focus {{ border: 2px solid {ACCENT}; padding: 0 7px; min-height: 30px; }}
+
+QMenuBar {{ background: transparent; spacing: 2px; }}
+QMenuBar::item {{ padding: 6px 10px; border-radius: 6px; background: transparent; }}
+QMenuBar::item:selected {{ background: {HOVER}; }}
+QMenu {{ background: {RAISED}; border: 1px solid {BORDER_STRONG}; padding: 4px; }}
+QMenu::item {{ padding: 7px 28px 7px 12px; border-radius: 4px; }}
+QMenu::item:selected {{ background: {ACCENT}; color: {ON_ACCENT}; }}
+QMenu::item:disabled {{ color: {DISABLED}; background: transparent; }}
+QMenu::separator {{ height: 1px; background: {BORDER}; margin: 4px 8px; }}
+
+QListView {{ background: transparent; border: 2px solid transparent; border-radius: 6px; }}
+QListView:focus {{ border-color: {BORDER_STRONG}; }}
+
+QTabWidget::pane {{ border: none; }}
+QTabBar {{ background: transparent; }}
+QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 9px 12px; border-bottom: 2px solid transparent; }}
+QTabBar::tab:hover {{ color: {TEXT}; }}
+QTabBar::tab:selected {{ color: {TEXT}; font-weight: 600; border-bottom-color: {ACCENT}; }}
+QTabBar::tab:focus {{ background: {HOVER}; }}
+
+QSlider {{ min-height: 24px; }}
+QSlider::groove:horizontal {{ height: 4px; background: {BORDER}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: 2px; }}
+QSlider::sub-page:horizontal:disabled {{ background: {BORDER}; }}
+QSlider::handle:horizontal {{ width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: {TEXT}; }}
+QSlider::handle:horizontal:hover, QSlider::handle:horizontal:focus {{ background: {ACCENT}; }}
+QSlider::handle:horizontal:disabled {{ background: {DISABLED}; }}
+
+QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
+QScrollBar:vertical {{ width: 10px; background: transparent; }}
+QScrollBar::handle:vertical {{ background: {BORDER_STRONG}; border-radius: 3px; min-height: 28px; margin: 2px; }}
+QScrollBar::handle:vertical:hover {{ background: {MUTED}; }}
+QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ height: 0; background: transparent; }}
+QSplitter::handle {{ background: transparent; }}
+QSplitter::handle:hover {{ background: {BORDER_STRONG}; border-radius: 3px; }}
+"""
+
+
+def apply_theme(app: QApplication) -> None:
+    app.setStyle("Fusion")
+    app.styleHints().setColorScheme(Qt.ColorScheme.Dark)  # also darkens the Windows title bar
+    palette = app.palette()
+    for role, color in {
+        QPalette.ColorRole.Window: WINDOW,
+        QPalette.ColorRole.Base: PANEL,
+        QPalette.ColorRole.Text: TEXT,
+        QPalette.ColorRole.WindowText: TEXT,
+        QPalette.ColorRole.PlaceholderText: MUTED,
+        QPalette.ColorRole.Highlight: ACCENT,
+        QPalette.ColorRole.HighlightedText: ON_ACCENT,
+    }.items():
+        palette.setColor(role, QColor(color))
+    app.setPalette(palette)
+    app.setStyleSheet(STYLE)

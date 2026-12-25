@@ -1,0 +1,6 @@
+# Phase 1. Later phases add their own libraries when they are built.
+PySide6==6.12.1
+pydantic>=2.9,<3
+
+# Tests
+pytest>=8,<10

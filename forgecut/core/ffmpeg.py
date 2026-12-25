@@ -1,0 +1,45 @@
+"""Finding and running FFmpeg. Arguments are always a list, never a shell string."""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+from .paths import app_dir
+
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class FFmpegError(Exception):
+    pass
+
+
+def find_tool(name: str) -> str | None:
+    """`name` is "ffmpeg" or "ffprobe". A copy in `tools` beside the app wins."""
+    bundled = app_dir() / "tools" / f"{name}.exe"
+    return str(bundled) if bundled.is_file() else shutil.which(name)
+
+
+def missing_tools() -> list[str]:
+    return [name for name in ("ffmpeg", "ffprobe") if find_tool(name) is None]
+
+
+def run_tool(name: str, args: list[str | Path], timeout: float = 60) -> bytes:
+    exe = find_tool(name)
+    if exe is None:
+        raise FFmpegError(f"{name} is not installed")
+    try:
+        done = subprocess.run(
+            [exe, *map(str, args)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            creationflags=_NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise FFmpegError(f"{name} took longer than {timeout:g} seconds") from e
+    except OSError as e:
+        raise FFmpegError(f"{name} could not start: {e}") from e
+    if done.returncode != 0:
+        detail = done.stderr.decode("utf-8", "replace").strip()
+        raise FFmpegError(detail[-600:] or f"{name} failed with code {done.returncode}")
+    return done.stdout

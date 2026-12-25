@@ -1,0 +1,273 @@
+"""The edit plan.
+
+Local edits, AI edits and manual edits all change this one plan, and the timeline,
+edit list, preview and export all read from it. Plans never change in place: an
+edit makes a new plan, so undo only has to keep the old one.
+
+How time works
+- `video` is the play order. A Clip is a part that plays, a Cut is a part that was
+  removed. Both use seconds in the source file. A Cut takes no time in the finished
+  video; turn it off (`enabled=False`) and that part plays again.
+- A layer with a `clip_id` belongs to that clip and also uses seconds in the source
+  file. When the clip is moved, trimmed or restored, the layer stays in sync.
+- A layer without a `clip_id` (music, a color look over everything) uses seconds in
+  the finished video.
+"""
+
+from enum import StrEnum
+from typing import Annotated, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+PLAN_VERSION = 1
+
+Seconds = Annotated[float, Field(ge=0)]
+Fraction = Annotated[float, Field(ge=0, le=1)]
+Signed = Annotated[float, Field(ge=-1, le=1)]
+Volume = Annotated[float, Field(ge=0, le=4)]
+HexColor = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$")]
+EditId = Annotated[str, Field(min_length=1, max_length=64)]
+
+
+def new_id() -> str:
+    return uuid4().hex[:12]
+
+
+class MadeBy(StrEnum):
+    AUTO = "auto"
+    AI = "ai"
+    MANUAL = "manual"
+
+
+class Agent(StrEnum):
+    DIRECTOR = "director"
+    CUTTER = "cutter"
+    SUBTITLE = "subtitle"
+    EFFECTS = "effects"
+    COLOR = "color"
+    SOUND = "sound"
+    CHECKER = "checker"
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+
+class Edit(Model):
+    """What every edit has, whatever its type."""
+
+    id: EditId = Field(default_factory=new_id)
+    start: Seconds
+    end: Seconds
+    made_by: MadeBy = MadeBy.MANUAL
+    agent: Agent | None = None
+    reason: str = Field(default="", max_length=300)
+    enabled: bool = True
+    locked: bool = False
+
+    @model_validator(mode="after")
+    def _ends_after_start(self):
+        if self.end <= self.start:
+            raise ValueError(f"end ({self.end:g}) must be after start ({self.start:g})")
+        return self
+
+
+# The video track
+
+
+class Crop(Model):
+    """How much to trim off each side, as a share of the picture."""
+
+    left: Fraction = 0
+    top: Fraction = 0
+    right: Fraction = 0
+    bottom: Fraction = 0
+
+    @model_validator(mode="after")
+    def _leaves_a_picture(self):
+        if self.left + self.right >= 1 or self.top + self.bottom >= 1:
+            raise ValueError("crop removes the whole picture")
+        return self
+
+
+class ClipSettings(Model):
+    speed: float = Field(default=1, ge=0.1, le=10)
+    volume: Volume = 1
+    crop: Crop = Crop()
+    x: Signed = 0
+    y: Signed = 0
+    scale: float = Field(default=1, ge=0.1, le=10)
+    rotation: float = Field(default=0, ge=-180, le=180)
+
+
+class Clip(Edit):
+    type: Literal["clip"] = "clip"
+    media_id: str
+    settings: ClipSettings = ClipSettings()
+
+
+class CutSettings(Model):
+    kind: Literal["silence", "pause", "filler", "repeat", "mistake", "boring", "off_topic", "other"] = "other"
+
+
+class Cut(Edit):
+    type: Literal["cut"] = "cut"
+    media_id: str
+    settings: CutSettings = CutSettings()
+
+
+# The layers
+
+
+class Layer(Edit):
+    clip_id: str | None = None
+
+
+class ZoomSettings(Model):
+    style: Literal["punch", "push"] = "punch"
+    strength: float = Field(default=1.2, ge=1, le=4)
+    focus_x: Fraction = 0.5
+    focus_y: Fraction = 0.5
+
+
+class Zoom(Layer):
+    type: Literal["zoom"] = "zoom"
+    settings: ZoomSettings = ZoomSettings()
+
+
+class FramePoint(Model):
+    time: Seconds
+    x: Fraction
+    y: Fraction
+
+
+class ReframeSettings(Model):
+    """Where the crop window is centered over time."""
+
+    path: tuple[FramePoint, ...] = Field(min_length=1)
+
+
+class Reframe(Layer):
+    type: Literal["reframe"] = "reframe"
+    settings: ReframeSettings
+
+
+class TransitionSettings(Model):
+    kind: Literal["crossfade", "fade_black", "fade_white", "slide", "whip"] = "crossfade"
+
+
+class Transition(Layer):
+    """Leads into the clip it belongs to. Its length is end minus start."""
+
+    type: Literal["transition"] = "transition"
+    settings: TransitionSettings = TransitionSettings()
+
+
+class Word(Model):
+    text: str = Field(min_length=1)
+    start: Seconds
+    end: Seconds
+
+
+class CaptionSettings(Model):
+    words: tuple[Word, ...] = Field(min_length=1)
+    style: Literal["highlight", "bold_reel", "simple", "cinematic"] = "simple"
+    font: str = "Arial"
+    size: float = Field(default=0.05, gt=0, le=0.5, description="Share of the video height")
+    color: HexColor = "#FFFFFF"
+    highlight: HexColor = "#FFD24A"
+    outline: HexColor = "#000000"
+    x: Fraction = 0.5
+    y: Fraction = 0.85
+
+
+class Caption(Layer):
+    type: Literal["caption"] = "caption"
+    settings: CaptionSettings
+
+    @model_validator(mode="after")
+    def _words_in_order_and_inside(self):
+        at = self.start
+        for word in self.settings.words:
+            if word.start < at or word.end < word.start or word.end > self.end:
+                raise ValueError(f'timing of the word "{word.text}" is out of order or outside its caption')
+            at = word.end
+        return self
+
+
+class ColorSettings(Model):
+    look: Literal["none", "teal_orange", "warm_film", "moody", "black_white"] = "none"
+    intensity: Fraction = 1
+    brightness: Signed = 0
+    contrast: Signed = 0
+    saturation: Signed = 0
+    temperature: Signed = 0
+
+
+class Color(Layer):
+    type: Literal["color"] = "color"
+    settings: ColorSettings = ColorSettings()
+
+
+class SoundSettings(Model):
+    media_id: str
+    source_start: Seconds = 0
+    volume: Volume = 1
+    fade_in: Seconds = 0
+    fade_out: Seconds = 0
+
+
+class Sound(Layer):
+    type: Literal["sound"] = "sound"
+    settings: SoundSettings
+
+
+class MusicSettings(SoundSettings):
+    volume: Volume = 0.3
+    duck: Fraction = Field(default=0.6, description="How much to lower the music under speech")
+
+
+class Music(Layer):
+    type: Literal["music"] = "music"
+    settings: MusicSettings
+
+
+VideoEdit = Annotated[Clip | Cut, Field(discriminator="type")]
+LayerEdit = Annotated[
+    Zoom | Reframe | Transition | Caption | Color | Sound | Music, Field(discriminator="type")
+]
+
+
+class Format(Model):
+    """The shape of the finished video. Unset means: same as the first clip."""
+
+    width: int = Field(ge=16, le=8192, multiple_of=2)
+    height: int = Field(ge=16, le=8192, multiple_of=2)
+    fps: float = Field(gt=0, le=240)
+
+
+class EditPlan(Model):
+    version: Literal[1] = PLAN_VERSION
+    format: Format | None = None
+    video: tuple[VideoEdit, ...] = ()
+    layers: tuple[LayerEdit, ...] = ()
+
+    @model_validator(mode="after")
+    def _ids_add_up(self):
+        seen: set[str] = set()
+        for edit in (*self.video, *self.layers):
+            if edit.id in seen:
+                raise ValueError(f'two edits share the id "{edit.id}"')
+            seen.add(edit.id)
+        clips = {edit.id for edit in self.video if edit.type == "clip"}
+        for layer in self.layers:
+            if layer.clip_id is not None and layer.clip_id not in clips:
+                raise ValueError(f'{layer.type} "{layer.id}" belongs to a clip that does not exist: "{layer.clip_id}"')
+        return self
+
+    def media_ids(self) -> set[str]:
+        """Every media file this plan uses."""
+        used = {edit.media_id for edit in self.video}
+        used |= {layer.settings.media_id for layer in self.layers if layer.type in ("sound", "music")}
+        return used
