@@ -8,14 +8,15 @@ from pathlib import Path
 
 import av
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QImage, QPainter, QTransform
 
 from ..captions.layout import Block, lay_out_shown, paint
 from ..captions.shown import Shown, shown_captions
 from ..plan.schema import EditPlan, Format
 from ..plan.timing import Arrangement, format_of, frames_of, source_time
 from ..project.model import MediaItem
-from ..render.picture import fitted
+from ..render.geometry import Shot
+from ..render.picture import layers_by_clip, shot_of
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +89,18 @@ class Scene:
         self.firsts = frames_of(self.order, self.shape.fps)
         self.captions = shown_captions(self.order) if subtitles else []
         self._blocks: dict[int, Block] = {}
+        self._owned = layers_by_clip(plan.layers)
+        self._shots: dict[int, Shot] = {}
+
+    def shot(self, number: int) -> Shot | None:
+        """How a clip is shown. None when there is no picture: sound alone, or a hidden track."""
+        clip = self.order.clips[number]
+        item = self.media.get(clip.edit.media_id)
+        if not item or item.kind != "video" or self.plan.tracks.video.hidden:
+            return None
+        if number not in self._shots:
+            self._shots[number] = shot_of(clip, item, self.shape, self._owned, self.plan.tracks.effects.hidden)
+        return self._shots[number]
 
     @property
     def frames(self) -> int:
@@ -119,20 +132,19 @@ class Pictures:
         canvas.fill(Qt.GlobalColor.black)
         if not scene.order.clips:
             return canvas
-        clip = scene.order.clips[scene.clip_of(frame)]
-        item = scene.media.get(clip.edit.media_id)
+        number = scene.clip_of(frame)
+        clip, shot = scene.order.clips[number], scene.shot(number)
         painter = QPainter(canvas)
         try:
-            if item and item.kind == "video" and not scene.plan.tracks.video.hidden:
-                limit = source_time(clip, frame, scene.shape.fps) + clip.settings.speed * 0.5 / scene.shape.fps
+            if shot:
+                item, moment = shot.item, source_time(clip, frame, scene.shape.fps)
+                limit = moment + clip.settings.speed * 0.5 / scene.shape.fps
                 picture = self._read(scene.files.get(item.id, item.path), limit, stale)
                 if stale():
                     return None
                 if picture:
-                    inside = fitted(item, scene.shape)
-                    wide, high = max(2, round(inside[0] * width / scene.shape.width)), max(2, round(inside[1] * height / scene.shape.height))
                     copy = item.id in scene.files
-                    _draw(painter, picture, 0 if copy else item.rotation, "bt709" if copy else item.colors, (width - wide) // 2, (height - high) // 2, wide, high)
+                    _draw(painter, picture, 0 if copy else item.rotation, "bt709" if copy else item.colors, shot, moment, width, height)
             if found := scene.caption_at(frame):
                 shown, block, spoken = found
                 painter.scale(width / scene.shape.width, height / scene.shape.height)
@@ -169,18 +181,30 @@ class Pictures:
         self._readers.clear()
 
 
-def _draw(painter: QPainter, picture: av.VideoFrame, rotation: int, colors: str, x: int, y: int, width: int, height: int) -> None:
+def _draw(painter: QPainter, picture: av.VideoFrame, rotation: int, colors: str, shot: Shot, moment: float, width: int, height: int) -> None:
+    """`rotation` is how the file itself is turned."""
     turned = rotation in (90, 270)
-    wide, high = (height, width) if turned else (width, height)
-    small = picture.reformat(wide, high, "bgra", src_colorspace=_MATRIX[colors], dst_colorspace="DEFAULT", interpolation="AREA" if picture.width > wide else "BICUBIC")
+    whole = (picture.height, picture.width) if turned else (picture.width, picture.height)  # as it is seen
+    x, y, wide, high = shot.box
+    share_x, share_y = whole[0] / max(1, shot.item.width), whole[1] / max(1, shot.item.height)  # a preview copy is smaller
+    scale = max(width / shot.shape.width, height / shot.shape.height)
+    work = shot.work_size(scale, (max(2, round(wide * share_x)), max(2, round(high * share_y))))
+    # Resize the whole picture, so that the part that stays after cropping has the size it needs.
+    seen = max(2, round(whole[0] * work[0] / (wide * share_x))), max(2, round(whole[1] * work[1] / (high * share_y)))
+    size = (seen[1], seen[0]) if turned else seen
+    small = picture.reformat(*size, "bgra", src_colorspace=_MATRIX[colors], dst_colorspace="DEFAULT", interpolation="AREA" if picture.width > size[0] else "BICUBIC")
     plane = small.planes[0]
-    image = QImage(memoryview(plane), wide, high, plane.line_size, QImage.Format.Format_RGB32)
-    if not rotation:
-        painter.drawImage(x, y, image)
+    image = QImage(memoryview(plane), *size, plane.line_size, QImage.Format.Format_RGB32)
+    if shot.plain and not rotation:
+        painter.drawImage((width - seen[0]) // 2, (height - seen[1]) // 2, image)
         return
+    m = shot.matrix(moment, *work)
+    place = QTransform(m[0, 0], m[1, 0], m[0, 1], m[1, 1], m[0, 2], m[1, 2]) * QTransform.fromScale(width / shot.shape.width, height / shot.shape.height)
+    part = QRectF(x / shot.item.width * seen[0], y / shot.item.height * seen[1], *work)  # of the resized picture, as it is seen
+    upright = QTransform().translate(seen[0] / 2, seen[1] / 2).rotate(rotation).translate(-size[0] / 2, -size[1] / 2)  # from the file to how it is seen
     painter.save()
-    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-    painter.translate(x + width / 2, y + height / 2)
-    painter.rotate(rotation)
-    painter.drawImage(QRectF(-wide / 2, -high / 2, wide, high), image)
+    painter.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing)
+    painter.setTransform(upright * QTransform.fromTranslate(-part.x(), -part.y()) * place)
+    source = upright.inverted()[0].mapRect(part)
+    painter.drawImage(source, image, source)
     painter.restore()

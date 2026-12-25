@@ -11,12 +11,17 @@ from ..captions.layout import fits
 from ..captions.look import look_for, look_of
 from ..captions.shown import Shown, shown_captions
 from ..plan import edits
-from ..plan.schema import EditPlan, Format
-from ..plan.timing import Arrangement, format_of
+from ..plan.describe import when
+from ..plan.schema import Crop, EditPlan, Format
+from ..plan.timing import Arrangement, format_of, plays
 from ..project.editor import Editor
 from ..project.model import MediaItem
 
 TRACK_NAMES = {"video": "Video", "subtitles": "Subtitles", "voice": "Voice"}
+TRACK_OF = {
+    "clip": "video", "cut": "video", "caption": "subtitles", "zoom": "effects", "reframe": "effects", "transition": "effects",
+    "color": "effects", "music": "music", "sound": "sounds",
+}  # fmt: skip
 
 
 class Commands(QObject):
@@ -31,6 +36,9 @@ class Commands(QObject):
     @property
     def plan(self) -> EditPlan:
         return self.editor.plan
+
+    def media(self) -> dict[str, MediaItem]:
+        return self._media()
 
     @property
     def shape(self) -> Format:
@@ -53,10 +61,31 @@ class Commands(QObject):
         return [clip.id for clip in Arrangement(self.plan).clips if clip.id in self.editor.selected]
 
     def selected_cuts(self) -> list[str]:
-        return [e.id for e in self.plan.video if e.id in self.editor.selected and e.type == "cut" and e.enabled]
+        """Everything selected that doesn't play: removed parts, and clips that were turned off."""
+        return [e.id for e in self.plan.video if e.id in self.editor.selected and not plays(e)]
 
     def selected_lines(self) -> list[Shown]:
         return [line for line in shown_captions(Arrangement(self.plan), all_tracks=True) if self.editor.selected & set(line.ids)]
+
+    def selected_layers(self) -> list[str]:
+        """Effects, music and sounds; not the subtitles."""
+        return [l.id for l in self.plan.layers if l.id in self.editor.selected and l.type != "caption"]
+
+    def edits(self, ids: Iterable[str]) -> list:
+        ids = set(ids)
+        return [e for e in (*self.plan.video, *self.plan.layers) if e.id in ids]
+
+    def open_all(self, ids: Iterable[str]) -> bool:
+        """Whether every track these edits are on may be changed."""
+        return all(self.open(track) for track in {TRACK_OF[e.type] for e in self.edits(ids)})
+
+    def jump(self, ids: Iterable[str]) -> None:
+        """Select these edits, and show the first one."""
+        ids = list(ids)
+        self.editor.select(ids)
+        if ids and (at := when(self.plan, ids[0])) is not None:
+            fps = self.shape.fps
+            self.go_to.emit(math.ceil(at * fps - 1e-4) / fps)
 
     def select_all(self) -> None:
         self.editor.select(clip.id for clip in Arrangement(self.plan).clips)
@@ -80,14 +109,54 @@ class Commands(QObject):
         self.editor.select([Arrangement(plan).clip_at(at).id])
 
     def delete(self) -> None:
-        clips, chosen = self.selected_clips(), self.selected_lines()
-        if not clips and not chosen:
+        clips, chosen, layers = self.selected_clips(), self.selected_lines(), self.selected_layers()
+        if not clips and not chosen and not layers:
             self.said.emit("This part is removed already." if self.selected_cuts() else "Click a clip or a subtitle on the timeline first, then delete it.")
             return
-        if (clips and not self.open("video")) or (chosen and not self.open("subtitles")):
+        ids = [*clips, *layers, *(i for line in chosen for i in line.ids)]
+        if self.open_all(ids):
+            what = f"delete {len(clips)} clips" if len(clips) > 1 else "delete clip" if clips else "delete subtitle" if chosen else "delete effect"
+            self.editor.apply(edits.delete(self.plan, ids), what)
+
+    def remove(self, ids: Iterable[str]) -> None:
+        """As if these edits were never made. A removed part comes back."""
+        ids = list(ids)
+        if self.open_all(ids):
+            self.editor.apply(edits.take_away(self.plan, ids), "remove edit" if len(ids) == 1 else f"remove {len(ids)} edits")
+
+    def turn(self, ids: Iterable[str], on: bool) -> None:
+        ids = list(ids)
+        if ids and self.open_all(ids):
+            self.editor.apply(edits.turn(self.plan, ids, on), f"turn {'on' if on else 'off'}" + (f" {len(ids)} edits" if len(ids) > 1 else ""))
+
+    def lock(self, ids: Iterable[str], locked: bool) -> None:
+        self.editor.apply(edits.lock(self.plan, ids, locked), "lock" if locked else "unlock")
+
+    def set_clips(self, ids: Iterable[str], changes: dict, kind: str) -> None:
+        """Speed, volume, place and so on. `kind` keeps a slider that is dragged one step."""
+        ids = list(ids)
+        if not ids or not self.open("video"):
             return
-        what = f"delete {len(clips)} clips" if len(clips) > 1 else "delete clip" if clips else "delete subtitle"
-        self.editor.apply(edits.delete(self.plan, [*clips, *(i for line in chosen for i in line.ids)]), what)
+        plan = self.plan
+        for clip in self.edits(ids):  # every clip has its own crop
+            mine = dict(changes)
+            if sides := {name: value for name, value in changes.items() if name in Crop.model_fields}:
+                old = clip.settings.crop if clip.type == "clip" else Crop()
+                crop = old.model_dump() | sides
+                for name, other in (("left", "right"), ("right", "left"), ("top", "bottom"), ("bottom", "top")):
+                    if name in sides:
+                        crop[name] = min(crop[name], 0.95 - crop[other])
+                mine = {k: v for k, v in changes.items() if k not in sides} | {"crop": crop}
+            plan = edits.set_clips(plan, [clip.id], mine)
+        self.editor.apply(plan, kind, f"clip {kind} {ids[0]}")
+
+    def remove_words(self, parts: list[tuple[str, float, float]]) -> None:
+        if parts and self.open("video"):
+            self.editor.apply(edits.remove_parts(self.plan, parts, "Removed in the transcript"), "remove words")
+
+    def bring_back(self, parts: list[tuple[str, float, float]]) -> None:
+        if parts and self.open("video"):
+            self.editor.apply(edits.bring_back(self.plan, parts), "bring back words")
 
     def trim(self, clip_id: str, start: float, end: float) -> None:
         if self.open("video"):
@@ -186,6 +255,12 @@ class Commands(QObject):
         ids = list(ids)
         if self.open("subtitles"):
             self.editor.apply(lines.set_times(self.plan, ids, start, end), "subtitle timing", f"times {ids[0]}")
+
+    def set_word(self, ids: Iterable[str], number: int, start: float, end: float) -> None:
+        """When one word of a subtitle is spoken."""
+        ids = list(ids)
+        if self.open("subtitles"):
+            self.editor.apply(lines.set_word(self.plan, ids, number, start, end), "word timing", f"word {ids[0]} {number}")
 
     def split_line(self, ids: Iterable[str], at: float | None = None) -> None:
         """At the word that is spoken at this moment, or in the middle."""

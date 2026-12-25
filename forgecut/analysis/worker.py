@@ -56,7 +56,7 @@ def needed(job: Job, found: Analysis) -> list[str]:
     listen = item.has_audio and (text is None or (text.model, text.asked) != (job.model, job.language))
     if listen or (item.has_audio and found.sound is None):
         parts.append("sound")  # listening needs the samples too
-    if item.kind == "video" and (found.cuts is None or found.motion is None):
+    if item.kind == "video" and (found.cuts is None or found.motion is None or found.black is None):
         parts.append("scenes")
     if listen:
         parts += ["speech"] if find_model(job.model).ready else ["model", "speech"]
@@ -87,8 +87,8 @@ def analyze(job: Job, report: Reporter) -> None:
         elif part == "scenes":
             from .scenes import find_scenes
 
-            cuts, motion = find_scenes(job.item, progress)
-            keep(cuts=cuts, motion=motion)
+            cuts, motion, black = find_scenes(job.item, progress)
+            keep(cuts=cuts, motion=motion, black=black)
         elif part == "model":
             download(model, progress)
         elif part == "speech":

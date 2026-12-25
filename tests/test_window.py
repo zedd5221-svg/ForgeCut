@@ -19,6 +19,8 @@ from forgecut.ui.widgets import clock
 @pytest.fixture
 def window(app):
     window = MainWindow(Settings(settings_file()))
+    window.told = []
+    window._tell = lambda title, text: window.told.append((title, text))  # a real message box waits for a click
     window.show()
     yield window
     window.project.dirty = False

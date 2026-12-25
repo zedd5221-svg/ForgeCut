@@ -63,6 +63,7 @@ class Canvas(QAbstractScrollArea):
     edge_moved = Signal(str, float)  # media id, moment of the source at the edge that is dragged
     drag_ended = Signal()
     line_opened = Signal(object)  # ids, to fix its text
+    opened = Signal()  # show what is selected in the Inspector
     dropped = Signal(object, int)  # media ids, before the clip with this number
     placed = Signal()  # the rows are somewhere else
 
@@ -641,6 +642,9 @@ class Canvas(QAbstractScrollArea):
         elif hit.kind == "line":
             self._do.editor.select(hit.ids)
             self.line_opened.emit(hit.ids)
+        elif hit.kind == "clip":
+            self._do.editor.select(hit.ids)
+            self.opened.emit()
 
     def cancel_drag(self) -> bool:
         if not self._drag or self._drag.kind in ("", "seek"):
@@ -685,14 +689,26 @@ class Canvas(QAbstractScrollArea):
             menu.addAction("Split", lambda: do.split_line(hit.ids, self.playhead))
             menu.addAction("Merge with the next one", lambda: do.merge_line(hit.ids))
             menu.addAction("Delete", do.delete)
+            self._common_actions(menu, hit)
         else:
             menu.addAction("Split at the playhead\tS", do.split)
             if hit.kind == "clip":
                 for name, what in (("Cut\tCtrl+X", do.cut), ("Copy\tCtrl+C", do.copy), ("Duplicate\tCtrl+Shift+D", do.duplicate), ("Delete\tDel", do.delete)):
                     menu.addAction(name, what)
+                self._common_actions(menu, hit)
+                menu.addSeparator()
             menu.addAction("Paste\tCtrl+V", do.paste)
             menu.addAction("Add subtitle here", do.add_line)
         return menu
+
+    def _common_actions(self, menu: QMenu, hit: Hit) -> None:
+        do = self._do
+        ids = [i for i in do.editor.selected if do.edits([i])] or list(hit.ids)
+        locked = all(e.locked for e in do.edits(ids))
+        menu.addSeparator()
+        menu.addAction("Settings", self.opened.emit)
+        menu.addAction("Turn off", lambda: do.turn(ids, False))
+        menu.addAction("Unlock" if locked else "Lock", lambda: do.lock(ids, not locked))
 
     # Files dragged from the library
 

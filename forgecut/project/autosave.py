@@ -52,11 +52,11 @@ class Autosave(QObject):
     def save(self) -> threading.Thread | None:
         """Only when something changed. It writes in the background, so nothing stutters."""
         project = self._project()
-        now = (project.plan, tuple(project.media))
-        if not project.dirty or (self._last and self._last[0] is now[0] and self._last[1] == now[1]):
+        now = (project.plan, tuple(project.media), tuple(project.versions), dict(project.extra))
+        if not project.dirty or (self._last and self._last[0] is now[0] and self._last[1:] == now[1:]):
             return None
         self._last = now
-        copy = Project(media=list(project.media), plan=project.plan)
+        copy = Project(media=list(project.media), plan=project.plan, versions=list(project.versions), extra=dict(project.extra))
         thread = threading.Thread(target=self._write, args=(copy, project.path, self._last), daemon=True, name="autosave")
         thread.start()
         return thread

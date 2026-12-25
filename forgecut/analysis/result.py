@@ -16,6 +16,7 @@ from ..core.paths import analysis_dir
 VERSION = 1  # raise it when old results must be made again
 SAMPLE = 1024**2
 MOTION_STEP = 0.25  # seconds
+FACE_STEP = 0.2
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +74,16 @@ class Transcript(_Model):
         return [word for line in self.lines for word in line.words]
 
 
+class Face(_Model):
+    """A face in the picture, as shares of its width and height."""
+
+    x: float  # the left edge
+    y: float  # the top edge
+    w: float
+    h: float
+    sure: float = 1
+
+
 class Analysis(_Model):
     """A part is None until it was looked at. A file without sound never gets the sound parts."""
 
@@ -80,6 +91,8 @@ class Analysis(_Model):
     sound: Sound | None = None
     cuts: tuple[float, ...] | None = None  # where a new scene starts; the first scene starts at 0
     motion: tuple[float, ...] | None = None  # how much the picture changes, for every MOTION_STEP
+    black: tuple[Span, ...] | None = None
+    faces: tuple[tuple[Face, ...], ...] | None = None  # for every FACE_STEP, the largest first
     beats: tuple[float, ...] | None = None  # of the music; empty when there is none
     transcript: Transcript | None = None
 

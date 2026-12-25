@@ -9,7 +9,7 @@ import logging
 from PySide6.QtCore import QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtMultimedia import QAudio, QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QSlider, QStackedWidget, QStyle, QWidget
+from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QSlider, QStackedWidget, QStyle, QVBoxLayout, QWidget
 
 from ..playback.pictures import Scene
 from ..playback.player import SPEEDS, EditPlayer
@@ -127,6 +127,8 @@ class Preview(Panel):
     moved = Signal(int)  # to this time of the file, in milliseconds
     edit_moved = Signal(float)  # to this second of the edit
     mode_changed = Signal(bool)  # whether the edit is shown now
+    before_clicked = Signal(bool)  # show the original, or the edit again
+    other_closed = Signal(float)  # the place where the user was in the other version
 
     def __init__(self):
         super().__init__()
@@ -158,8 +160,10 @@ class Preview(Panel):
         self._scene: Scene | None = None
         self._sounds: dict = {}
         self._aside: float | None = None  # the place in the edit to go back to, while something else is shown
+        self._browsing = False  # the other thing is a whole version, and the user can move around in it
+        self._stop_at: float | None = None  # play only a part
         self.edit = EditPlayer(self)
-        self.edit.ended.connect(self.back)
+        self.edit.ended.connect(lambda: self.back())
         self.edit.picture.connect(self._edit_picture)
         self.edit.moved.connect(self._edit_moved)
         self.edit.playing_changed.connect(self._state_changed)
@@ -179,7 +183,26 @@ class Preview(Panel):
             self._modes.addButton(button, number)
             top.addWidget(button)
         self._modes.idClicked.connect(lambda number: self.show_mode(bool(number)))
+        self.before = Button("Before", tip="Show the original at this moment, without your edits (B)")
+        self.before.setCheckable(True)
+        self.before.setProperty("segment", True)
+        self.before.hide()
+        self.before.clicked.connect(self.before_clicked)
+        top.addWidget(self.before)
         self.body.addLayout(top)
+        self._banner = QFrame()
+        self._banner.setObjectName("notice")
+        self._banner_text = OneLine()
+        self._banner_do, self._banner_back = Button("Restore this version"), Button("Back to your edit")
+        self._banner_do.clicked.connect(lambda: self._banner_action())
+        self._banner_back.clicked.connect(lambda: self.back(leave=True))
+        inside = QHBoxLayout(self._banner)
+        inside.setContentsMargins(10, 4, 6, 4)
+        inside.addWidget(self._banner_text, 1)
+        inside.addWidget(self._banner_do)
+        inside.addWidget(self._banner_back)
+        self._banner.hide()
+        self.body.addWidget(self._banner)
         self.screen_view = Screen()
         self.screen_view.resized.connect(self._fit_edit)
         self._locate = Button("Locate file", "open", primary=True)
@@ -192,6 +215,8 @@ class Preview(Panel):
         self._pages.addWidget(Empty("timeline", "Nothing plays in your edit", "Everything was removed. Undo (Ctrl+Z) brings it back."))
         self.body.addWidget(self._pages, 1)
 
+        self.under = QVBoxLayout()  # the review bar comes here
+        self.body.addLayout(self.under)
         self.seek_bar = SeekBar()
         self.seek_bar.sliderMoved.connect(self.seek)
         self.body.addWidget(self.seek_bar)
@@ -242,11 +267,13 @@ class Preview(Panel):
         self._scene, self._sounds = scene, sounds
         for button in self._modes.buttons():
             button.setVisible(scene is not None)
+        self.before.setVisible(scene is not None)
         if self._aside is not None:
             if same:
                 return  # only a preview copy got ready: finish what is shown now
             self.edit.pause()
         at, self._aside = self._aside, None
+        self._leave_other()
         self.edit.set_scene(scene, sounds, at)
         if self.editing:
             if scene is None:
@@ -267,6 +294,35 @@ class Preview(Panel):
         if play:
             self.edit.play()
 
+    def show_other(self, scene: Scene, title: str, at: float = 0, action=None) -> None:
+        """Another version of the whole edit, until the user goes back. `action` is what the button of a saved version does."""
+        if self._scene is None:
+            return
+        self.show_mode(True)
+        self.edit.pause()
+        self._aside, self._browsing = self.edit.position, True
+        self.edit.set_scene(scene, self._sounds, at)
+        self._show_scene(scene, title)
+        self._banner_text.setText(title)
+        self._banner_action = action
+        self._banner_do.setVisible(action is not None)
+        self._banner.show()
+
+    def _leave_other(self) -> None:
+        self._browsing = False
+        self._banner.hide()
+        self.before.setChecked(False)
+
+    @property
+    def browsing(self) -> bool:
+        """Whether another version is shown."""
+        return self._browsing
+
+    def play_part(self, start: float, end: float) -> None:
+        self.show_edit_at(start)
+        self.edit.play()
+        self._stop_at = end
+
     @property
     def edit_position(self) -> float:
         """Where the playhead is in the edit, also while something else is shown."""
@@ -277,16 +333,23 @@ class Preview(Panel):
         if self.editing:
             self.edit.seek(seconds)
 
-    def back(self) -> None:
-        """To the edit, where it was."""
-        if self._aside is not None:
-            at, self._aside = self._aside, None
-            self.edit.pause()
-            self.edit.set_scene(self._scene, self._sounds, at)
-            self._title.setText("Your edit")
+    def back(self, leave: bool = False) -> None:
+        """To the edit, where it was. Another version stays until the user wants to `leave` it."""
+        self._stop_at = None
+        if self._aside is None or (self._browsing and not leave):
+            return
+        browsing, there = self._browsing, self.edit.position
+        at, self._aside = self._aside, None
+        self.edit.pause()
+        self._leave_other()
+        self.edit.set_scene(self._scene, self._sounds, at)
+        self._title.setText("Your edit")
+        if browsing:
+            self._show_edit()
+            self.other_closed.emit(there)
 
     def show_mode(self, editing: bool) -> None:
-        self.back()
+        self.back(leave=True)
         editing = editing and self._scene is not None
         changed, self.editing = editing != self.editing, editing
         self._modes.button(int(editing)).setChecked(True)
@@ -300,8 +363,10 @@ class Preview(Panel):
             self.mode_changed.emit(editing)
 
     def _show_edit(self) -> None:
-        scene = self._scene
-        self._title.setText("Your edit")
+        self._show_scene(self._scene, "Your edit")
+
+    def _show_scene(self, scene: Scene, title: str) -> None:
+        self._title.setText(title)
         self._title.setToolTip("")
         self._pages.setCurrentIndex(1 if scene.frames else 4)
         ready = scene.frames > 0
@@ -328,19 +393,24 @@ class Preview(Panel):
             self.screen_view.show_frame(image)
 
     def _edit_moved(self, seconds: float) -> None:
-        if self._aside is not None:
+        if self._aside is not None and not self._browsing:
             return
         if self.editing:
             if not self.seek_bar.isSliderDown():
                 self.seek_bar.setValue(round(seconds * 1000))
             self._show_time(seconds)
+            if self._browsing:
+                return
+            if self._stop_at is not None and seconds >= self._stop_at:
+                self._stop_at = None
+                self.edit.pause()
             clip = self._scene.order.clip_at(seconds)
             if clip and self.item and clip.edit.media_id == self.item.id:
                 self.moved.emit(round(clip.to_source(seconds) * 1000))
         self.edit_moved.emit(seconds)
 
     def show_item(self, item: MediaItem | None, picture: QPixmap | None = None, missing: bool = False) -> None:
-        self.back()
+        self.back(leave=True)
         self._picture, self._missing = picture, missing
         if self.editing:  # the user picked a file, so show that
             self.edit.pause()
@@ -370,6 +440,7 @@ class Preview(Panel):
 
     def seek_file(self, seconds: float) -> None:
         """To a moment of the selected file: in the edit when it still plays there, or else in the file."""
+        self.back(leave=True)
         if self.editing:
             at = self._scene.order.find(self.item.id, seconds) if self.item else None
             if at is not None:
@@ -416,7 +487,8 @@ class Preview(Panel):
         if not self._play.isEnabled():
             return
         if self.editing:
-            if self._aside is not None:
+            self._stop_at = None
+            if self._aside is not None and not self._browsing:
                 self.back()
             else:
                 self.edit.pause() if self.edit.playing else self.edit.play()
@@ -473,7 +545,7 @@ class Preview(Panel):
 
     def go_to_end(self) -> None:
         if self.editing:
-            self.edit.go_to(self._scene.frames)
+            self.edit.go_to(self.edit.scene.frames)
         elif self.item:
             self.seek(self.seek_bar.maximum() - round(self._frame_length() / 2000))
 

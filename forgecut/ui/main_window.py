@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWin
 from .. import APP_NAME
 from ..analysis.analyzer import Analyzer
 from ..analysis.result import Analysis
+from ..auto.subtitles import tidy_words
 from ..core.paths import PROJECT_SUFFIX, log_dir
 from ..core.settings import Settings
 from ..downloader.queue import Download
@@ -20,6 +21,7 @@ from ..plan.edits import Gap, drop_media, used_by_clips
 from ..plan.schema import Clip, EditPlan, MadeBy
 from ..plan.timing import Arrangement, format_of
 from ..playback.pictures import Scene
+from ..project.versions import Version
 from ..project.autosave import Autosave, find_lost
 from ..project.editor import Editor
 from ..project.model import MediaItem, Project
@@ -34,6 +36,7 @@ from .icons import logo
 from .library import Library, Row
 from .pc_check import Choices, PCCheck
 from .preview import Preview
+from .review import ReviewBar
 from .side import SidePanel
 from .timeline import Timeline
 from .widgets import Button, label, show_in_folder
@@ -41,6 +44,12 @@ from .widgets import Button, label, show_in_folder
 PROJECT_FILTER = f"ForgeCut projects (*{PROJECT_SUFFIX})"
 
 log = logging.getLogger(__name__)
+
+
+def original(plan: EditPlan, media: dict[str, MediaItem]) -> EditPlan:
+    """The files of an edit as they were, one after another."""
+    ids = [m for m in dict.fromkeys(e.media_id for e in plan.video) if m in media]
+    return EditPlan(format=format_of(plan, media.get), video=tuple(Clip(media_id=m, start=0, end=media[m].duration) for m in ids))
 
 
 def _patterns(types: tuple[str, ...]) -> str:
@@ -76,7 +85,8 @@ class MainWindow(QMainWindow):
         self.commands = Commands(self.editor, self._media, lambda: self.preview.edit_position, self)
         self.commands.said.connect(self._say)
         self.commands.go_to.connect(self._go_to)
-        self.side = SidePanel(self.commands)
+        self._word_cache: dict[str, tuple] = {}
+        self.side = SidePanel(self.commands, self._words_of, self._check_facts)
         self.timeline = Timeline(self.commands, self._media, self._snap_points)
         self.timeline.add_clicked.connect(lambda: self._add_to_timeline(self.preview.item))
         canvas = self.timeline.canvas
@@ -85,6 +95,7 @@ class MainWindow(QMainWindow):
         canvas.edge_moved.connect(self._show_edge)
         canvas.drag_ended.connect(self.preview.back)
         canvas.line_opened.connect(self._fix_text)
+        canvas.opened.connect(lambda: self.side.tabs.setCurrentWidget(self.side.inspector))
         canvas.dropped.connect(lambda ids, to: self.commands.add([self._media()[i] for i in ids if i in self._media()], to))
         self.preview.edit_moved.connect(self._edit_moved)
         self.library.add_clicked.connect(self._add_to_timeline)
@@ -102,6 +113,19 @@ class MainWindow(QMainWindow):
         self.side.analysis.jump.connect(self.preview.seek_file)
         self.preview.moved.connect(self.side.analysis.follow)
         self.preview.mode_changed.connect(lambda _: self._show_analysis())
+        self.preview.before_clicked.connect(self._show_before)
+        self.preview.other_closed.connect(self._left_other)
+        self.review = ReviewBar(self.commands)
+        self.preview.under.addWidget(self.review)
+        self.review.play_part.connect(self._play_part)
+        self.review.fix_wanted.connect(self._fix_reviewed)
+        self.side.subtitles.transcript.analyze_clicked.connect(self._analyze_edit)
+        edits = self.side.edits
+        edits.problems.locate.connect(lambda media_id: self.locate_media(self._media()[media_id]))
+        edits.problems.fix_text.connect(lambda: self._fix_text(()))
+        edits.problems.checked.connect(lambda problems: self.exports.show_problems(problems))
+        edits.versions.preview.connect(self._preview_version)
+        edits.versions.restore.connect(self._restore_version)
 
         self.downloads = DownloadsWindow(settings, self)
         self.downloads.file_ready.connect(lambda file: self.import_media([file]))
@@ -110,11 +134,12 @@ class MainWindow(QMainWindow):
 
         self.auto = AutoEdit(settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, self)
         self.auto.finished_edit.connect(self._auto_edited)
-        self.auto.review_clicked.connect(self.watch_edit)
+        self.auto.review_clicked.connect(self.review_edits)
         self.auto.export_clicked.connect(self.export)
         self.auto.dictionary_clicked.connect(self.open_dictionary)
         self.auto.try_again_clicked.connect(self._auto_edit_again)
         self.exports = ExportWindow(settings, self)
+        self.exports.look_clicked.connect(self._show_problems)
 
         self._build_menus()
         self._build_layout()
@@ -186,9 +211,12 @@ class MainWindow(QMainWindow):
         self._action(play, "Play, then &faster", Qt.Key.Key_L, self.preview.faster)
         play.addSeparator()
         self._action(play, "&Mute", Qt.Key.Key_M, self.preview.toggle_mute)
+        self._action(play, "Show the &original", Qt.Key.Key_B, lambda: self._show_before(not self.preview.before.isChecked()))
 
         tools = self._menus.addMenu("&Tools")
         self._action(tools, "Auto &Edit…", "Ctrl+E", self.open_auto_edit)
+        self._action(tools, "&Review edits", "Ctrl+R", self.review_edits)
+        self._action(tools, "&Check for problems", "Ctrl+K", self.check_edit)
         self._action(tools, "&Analyze", "Ctrl+T", self.analyze_selected)
         self._action(tools, "&Names and words…", None, self.open_dictionary)
         self._action(tools, "&PC check…", None, self.open_pc_check)
@@ -308,7 +336,9 @@ class MainWindow(QMainWindow):
         self.importer.start_over()
         self.analyzer.start_over()
         self.copies.start_over()
-        self.preview.back()
+        self.preview.back(leave=True)
+        self.review.stop()
+        self.side.edits.problems.start_over()
         self._relinking.clear()
         self.library.notice.hide()
         self.library.search.clear()
@@ -503,6 +533,9 @@ class MainWindow(QMainWindow):
         if item.id in used_by_clips(self.project.plan):
             self._tell("This file is used in your edit", "Delete its clips from the timeline first.")
             return
+        if named := next((v.name for v in self.project.versions if not v.auto and item.id in used_by_clips(v.plan)), None):
+            self._tell("This file is used in a saved version", f'Delete the version "{named}" first, in the Edits tab.')
+            return
         self.project.plan = drop_media(self.project.plan, item.id)  # only removed parts are left of it
         self.project.remove_media(item.id)
         self.editor.forget(item.id)
@@ -549,12 +582,17 @@ class MainWindow(QMainWindow):
         """The plan is not what it was: by Auto Edit, by hand, or by undo."""
         media, used = self._media(), self.project.plan.media_ids()
         self.copies.need([media[m] for m in used if m in media], int(self.choices.preview))
+        for media_id in used & media.keys():
+            self.analyzer.look(media[media_id])
         for action, name, what in ((self._undo, "&Undo", self.editor.undo_label), (self._redo, "&Redo", self.editor.redo_label)):
             action.setText(f"{name} {what}".strip())
             action.setEnabled(bool(what))
         self._export_button.setEnabled(bool(self.project.plan.video))
         self.timeline.show_plan(self.project.plan)
         self.side.subtitles.show_plan(self.project.plan, format_of(self.project.plan, media.get))
+        self.side.inspector.refresh()
+        self.side.edits.refresh()
+        self.review.show_stop()
         self._show_edit()
         self._show_project_name()
 
@@ -591,7 +629,15 @@ class MainWindow(QMainWindow):
 
     def _delete(self) -> None:
         """What is selected in the part of the window that has the keyboard."""
-        self.library.remove_current() if self.library.view.hasFocus() else self.commands.delete()
+        edits, transcript = self.side.edits.edits, self.side.subtitles.transcript
+        if self.library.view.hasFocus():
+            self.library.remove_current()
+        elif transcript.text.hasFocus():
+            transcript.remove()
+        elif edits.list.hasFocus():
+            self.commands.remove(edits._chosen())
+        else:
+            self.commands.delete()
 
     def _snap_points(self, media_id: str) -> list[float]:
         found = self.analyzer.result(media_id)
@@ -603,7 +649,7 @@ class MainWindow(QMainWindow):
     def _preview_gap(self, gap: Gap) -> None:
         """Play what was removed. The edit itself stays as it is."""
         plan = self.project.plan
-        parts = tuple(cut.model_copy(update={"enabled": False}) for cut in gap.cuts)
+        parts = tuple(cut.model_copy(update={"enabled": cut.type == "clip"}) for cut in gap.cuts)
         layers = tuple(layer for layer in plan.layers if layer.clip_id in gap.ids)
         scene = Scene(EditPlan(format=format_of(plan, self._media().get), video=parts, layers=layers), self._media(), self.copies.files)
         self.preview.show_aside(scene, f"Removed part, {gap.length:.1f} seconds", play=True)
@@ -647,6 +693,8 @@ class MainWindow(QMainWindow):
         self.auto.show_for(target)
 
     def _auto_edited(self, plan: EditPlan) -> None:
+        if self.project.plan.video:
+            self.editor.keep_version("Before Auto Edit", auto=True)
         self.editor.apply(plan, "Auto Edit")
         self.preview.show_mode(True)
         self.preview.go_to_start()
@@ -657,11 +705,100 @@ class MainWindow(QMainWindow):
             self.editor.undo()
         self._start_auto(self.auto.edited)
 
-    def watch_edit(self) -> None:
-        self.preview.show_mode(True)
-        self.preview.go_to_start()
-        if not self.preview.playing:
+    # Looking at the edit: review, problems, versions, before and after
+
+    def review_edits(self) -> None:
+        """Every cut and effect, one by one. When there are none, just watch it."""
+        if not self.project.plan.video:
+            self._say("There is nothing to review yet. Select a video and press Auto Edit first.")
+        elif not self.review.start():
+            self._say("There are no cuts or effects to review, so here is the whole edit.")
+            self.preview.show_mode(True)
+            self.preview.go_to_start()
             self.preview.toggle()
+
+    def _play_part(self, start: float, end: float) -> None:
+        self.preview.play_part(start, end)
+        self.timeline.canvas.show_moment((start + end) / 2)
+
+    def _fix_reviewed(self) -> None:
+        self.preview.pause()
+        self.side.tabs.setCurrentWidget(self.side.inspector)
+
+    def check_edit(self) -> None:
+        if self.project.plan.video:
+            self._show_problems()
+            self.side.edits.problems.check()
+        else:
+            self._say("There is nothing to check yet. Select a video and press Auto Edit first.")
+
+    def _show_problems(self) -> None:
+        self.side.tabs.setCurrentWidget(self.side.edits)
+        self.side.edits.show_view(self.side.edits.problems)
+
+    def _check_facts(self) -> tuple:
+        """What the check for problems needs, as it is now."""
+        media, used = self._media(), self.project.plan.media_ids()
+        found = {m: self.analyzer.result(m) for m in used}
+        return media, found, {m for m in used if m not in media or not media[m].path.is_file()}, dict(self.copies.sounds)
+
+    def _words_of(self, media_id: str) -> list:
+        """The spoken words of a file, corrected with the user's dictionary."""
+        found, fixes = self.analyzer.result(media_id), self.settings.get("dictionary", {})
+        if not found or not found.transcript:
+            return []
+        known = self._word_cache.get(media_id)
+        if not known or known[0] is not found or known[1] != fixes:
+            known = self._word_cache[media_id] = found, dict(fixes), tidy_words(found, fixes)
+        return known[2]
+
+    def _analyze_edit(self) -> None:
+        """The first file of the edit that has no transcript yet."""
+        media = self._media()
+        for media_id in dict.fromkeys(e.media_id for e in self.project.plan.video):
+            found = self.analyzer.result(media_id)
+            if media_id in media and media[media_id].has_audio and not (found and found.transcript):
+                self.analyze(media[media_id])
+                return
+        self._say("No spoken words were found in these files.")
+
+    def _show_before(self, on: bool) -> None:
+        """The original at the same moment, or the edit again."""
+        plan, order = self.project.plan, Arrangement(self.project.plan)
+        if not on or not plan.video:
+            self.preview.back(leave=True)
+            return
+        media = self._media()
+        self._original = original(plan, media)
+        clip, at = order.clip_at(self.preview.edit_position), 0.0
+        if clip:
+            at = Arrangement(self._original).find(clip.edit.media_id, clip.to_source(self.preview.edit_position)) or 0.0
+        self._other = "before"
+        self.preview.show_other(Scene(self._original, media, self.copies.files), "Before: the original, without your edits", at)
+        self.preview.before.setChecked(True)
+
+    _other = ""
+
+    def _left_other(self, there: float) -> None:
+        """Back in the edit, at the moment the user was looking at in the original."""
+        if self._other == "before" and (clip := Arrangement(self._original).clip_at(there)):
+            at = Arrangement(self.project.plan).nearest(clip.edit.media_id, clip.to_source(there))
+            if at is not None:
+                self.preview.edit.seek(at)
+        self._other = ""
+
+    def _preview_version(self, version: Version) -> None:
+        if not version.plan.video:
+            self._say("This version is empty.")
+            return
+        self.preview.show_other(Scene(version.plan, self._media(), self.copies.files), f"Version: {version.name}", 0, lambda: self._restore_version(version))
+        self.copies.need([m for m in self._media().values() if m.id in version.plan.media_ids()], int(self.choices.preview))
+
+    def _restore_version(self, version: Version) -> None:
+        self.preview.back(leave=True)
+        self.editor.keep_version("Before going back", auto=True)
+        self.editor.apply(version.plan, "restore version")
+        self._say(f'This is "{version.name}" again. Undo (Ctrl+Z) takes that back.')
 
     def open_dictionary(self) -> None:
         DictionaryWindow(self.settings, self.auto if self.auto.isVisible() else self).exec()
@@ -678,6 +815,9 @@ class MainWindow(QMainWindow):
         media = self._media()
         first = media[plan.video[0].media_id].path.stem
         self.exports.show_for(plan, media, self.project.path.stem if self.project.path else f"{first} edited")
+        if not self.exports.exporter.busy:
+            self.exports.checking()
+            self.side.edits.problems.check()
 
     # Analysis
 
@@ -727,6 +867,8 @@ class MainWindow(QMainWindow):
             self.library.model.changed(row)
         if self.preview.item and self.preview.item.id == media_id:
             self._show_analysis()
+        if not work and any(e.media_id == media_id for e in self.project.plan.video):
+            self.side.subtitles.transcript.refresh()
 
     def _analysis_failed(self, media_id: str, message: str) -> None:
         row = self.library.model.find(media_id)
@@ -815,6 +957,12 @@ class MainWindow(QMainWindow):
         box = QMessageBox(QMessageBox.Icon.NoIcon, APP_NAME, title, QMessageBox.StandardButton.Ok, self)
         box.setInformativeText(text)
         box.exec()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and (self.review.active or self.preview.browsing):
+            self.review.stop() if self.review.active else self.preview.back(leave=True)
+        else:
+            super().keyPressEvent(event)
 
     def closeEvent(self, event):
         if not self._ok_to_stop_downloads() or not self._ok_to_stop_export() or not self._ok_to_leave():

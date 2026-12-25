@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..plan.schema import EditPlan, new_id
+from .versions import Version
 
 
 class MediaItem(BaseModel):
@@ -50,10 +51,12 @@ class MediaInUse(Exception):
 
 
 class Project:
-    def __init__(self, media: list[MediaItem] | None = None, plan: EditPlan | None = None, path: Path | None = None):
+    def __init__(self, media: list[MediaItem] | None = None, plan: EditPlan | None = None, path: Path | None = None, versions: list[Version] | None = None, extra: dict | None = None):
         self.media = media or []
         self.plan = plan or EditPlan()
         self.path = path
+        self.versions = versions or []  # the newest first
+        self.extra = extra or {}  # small things that are saved with it: ignored problems, the chat, used tokens
         self.dirty = False
 
     @property

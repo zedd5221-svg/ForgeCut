@@ -99,7 +99,7 @@ def test_scene_changes_are_found_at_the_right_time(tmp_path):
     parts = [a for s in ("testsrc2=s=240x320:r=30:d=2", "smptebars=s=240x320:r=30:d=1.5", "mandelbrot=s=240x320:r=30") for a in ("-f", "lavfi", "-i", s)]
     run_tool("ffmpeg", ["-v", "error", *parts, "-filter_complex", graph, "-t", "5", "-c:v", "libx264", "-preset", "ultrafast", file])
     seen = []
-    cuts, motion = find_scenes(probe(file), seen.append)
+    cuts, motion, black = find_scenes(probe(file), seen.append)
     assert cuts == (2.0, 3.5)
     assert min(motion[:8]) > 1 and max(motion[8:14]) < 0.1 and min(motion[15:19]) > 0.1  # the color bars in the middle stand still
     assert seen[0] == 0 and seen == sorted(seen) and seen[-1] <= 1
@@ -298,7 +298,7 @@ def test_a_full_windows_drive_is_mentioned(monkeypatch):
 # Keeping the results
 
 FOUND = Analysis(
-    sound=Sound(silences=(Span(start=1, end=2),), loudness=-18.5, peak=-1), cuts=(3.2,), motion=(1.5, 0),
+    sound=Sound(silences=(Span(start=1, end=2),), loudness=-18.5, peak=-1), cuts=(3.2,), motion=(1.5, 0), black=(),
     transcript=Transcript(language="tl", asked="auto", model="base", lines=(Line(words=(word(" Kumusta", 0, 1),)),)),
 )  # fmt: skip
 
@@ -330,7 +330,7 @@ def test_only_what_is_missing_is_done(clips, monkeypatch):
     assert parts(video, FOUND, model="small") == parts(video, FOUND, language="en") == ["sound", "speech"]
     assert parts(music, Analysis()) == parts(music, Analysis(motion=(1,))) == ["sound", "speech", "beats"]
     assert parts(music, FOUND) == ["sound", "beats"] and parts(music, FOUND.model_copy(update={"beats": ()})) == []
-    assert parts(video, FOUND.model_copy(update={"motion": None})) == ["scenes"]
+    assert parts(video, FOUND.model_copy(update={"motion": None})) == parts(video, FOUND.model_copy(update={"black": None})) == ["scenes"]
     no_words = FOUND.transcript.model_copy(update={"lines": ()})
     assert parts(video, FOUND.model_copy(update={"transcript": no_words})) == ["sound", "beats"]
     assert parts(silent, Analysis()) == ["scenes"]

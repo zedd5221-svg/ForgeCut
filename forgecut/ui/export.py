@@ -2,11 +2,12 @@
 
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, Qt, QUrl
+from PySide6.QtCore import QStandardPaths, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QProgressBar, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QProgressBar, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import APP_NAME
 from ..captions.ass import write_ass
@@ -56,6 +57,8 @@ def make_job(plan: EditPlan, media: dict[str, MediaItem], shape: Format, out: Pa
 
 
 class ExportWindow(QDialog):
+    look_clicked = Signal()  # at the problems that were found
+
     OPTIONS, WORKING, DONE = range(3)
 
     def __init__(self, settings: Settings, parent: QWidget | None = None):
@@ -111,6 +114,16 @@ class ExportWindow(QDialog):
         column.addLayout(form)
         self._facts = label(name="hint", wrap=True)
         column.addWidget(self._facts)
+        self.found = QFrame()
+        self.found.setObjectName("card")
+        inside = QHBoxLayout(self.found)
+        inside.setContentsMargins(12, 8, 8, 8)
+        self._found_text = label(wrap=True)
+        self.look = Button("Look at them")
+        self.look.clicked.connect(lambda: (self.accept(), self.look_clicked.emit()))
+        inside.addWidget(self._found_text, 1)
+        inside.addWidget(self.look)
+        column.addWidget(self.found)
         self.start = Button("Export", "export", primary=True)
         self.start.setMinimumHeight(42)
         self.start.clicked.connect(self.begin)
@@ -193,6 +206,32 @@ class ExportWindow(QDialog):
         self.name.setFocus()
         self.name.selectAll()
 
+    _problems: list | None = None  # None while the check is busy
+    _seen = _waiting = False
+
+    def checking(self) -> None:
+        """The check for problems has begun."""
+        self._problems, self._seen, self._waiting = None, False, False
+        self._found_text.setText("Checking your edit for problems…")
+        self.look.hide()
+        self.start.setText("Export")
+
+    def show_problems(self, problems: list) -> None:
+        self._problems = problems
+        self.look.setVisible(bool(problems))
+        if problems:
+            counts = Counter(p.title for p in problems).most_common(3)
+            names = ", ".join(f"{name.lower()}" + (f" ({count})" if count > 1 else "") for name, count in counts)
+            self._found_text.setText(f"{'1 problem' if len(problems) == 1 else f'{len(problems)} problems'} found: {names}.")
+            self.start.setText("Export anyway")
+        else:
+            self._found_text.setText("No problems found in your edit.")
+        waiting, self._waiting = self._waiting, False
+        if waiting and self.isVisible() and self.pages.currentIndex() == self.OPTIONS:
+            self.start.setEnabled(True)
+            if not problems:
+                self.begin()
+
     def _choose_folder(self) -> None:
         start = self._folder if self._folder.is_dir() else self._folder.parent
         if folder := QFileDialog.getExistingDirectory(self, "Folder for the video", str(start)):
@@ -213,6 +252,10 @@ class ExportWindow(QDialog):
         self.start.setEnabled(bool(safe_name(self.name.text())))
 
     def begin(self) -> None:
+        if self._problems is None:  # it goes on by itself when nothing is found
+            self._waiting = True
+            self.start.setEnabled(False)
+            return
         name = safe_name(self.name.text())
         try:
             self._folder.mkdir(parents=True, exist_ok=True)

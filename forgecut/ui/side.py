@@ -1,61 +1,26 @@
-"""The right side: a tab for the file, its analysis, the subtitles, the edits and the chat."""
+"""The right side: a tab for what is selected, the analysis, the subtitles, the edits and the chat."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFormLayout, QScrollArea, QStackedWidget, QTabWidget, QWidget
+from collections.abc import Callable
 
-from ..project.model import MediaItem
+from PySide6.QtWidgets import QTabWidget
+
 from .analysis import AnalysisPanel
 from .commands import Commands
+from .edit_list import EditsPanel
+from .inspector import Inspector
 from .subtitles import SubtitlesPanel
-from .widgets import Empty, Panel, clock, file_size, label
-
-
-def media_facts(item: MediaItem) -> list[tuple[str, str]]:
-    facts = [("Length", clock(item.duration))]
-    if item.kind == "video":
-        shape = "Vertical" if item.vertical else "Square" if item.width == item.height else "Horizontal"
-        rate = f"{item.fps:g} fps" + (", changes during the video" if item.variable_fps else "")
-        facts += [("Picture", f"{item.width} × {item.height}"), ("Shape", shape), ("Frame rate", rate), ("Video type", item.video_codec.upper())]
-    if item.has_audio:
-        channels = {1: "mono", 2: "stereo"}.get(item.channels, f"{item.channels} channels")
-        facts.append(("Sound", f"{item.audio_codec.upper()}, {item.sample_rate / 1000:g} kHz, {channels}"))
-    else:
-        facts.append(("Sound", "None"))
-    folder = str(item.path.parent).replace("\\", "\\\u200b")  # lets a long path continue on the next line
-    return [*facts, ("File size", file_size(item.size)), ("Folder", folder)]
-
-
-class Inspector(QStackedWidget):
-    def __init__(self):
-        super().__init__()
-        self._facts = QWidget()
-        self._form = QFormLayout(self._facts)
-        self._form.setContentsMargins(4, 12, 4, 4)
-        self._form.setHorizontalSpacing(16)
-        self._form.setVerticalSpacing(10)
-        self._form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
-        scroll = QScrollArea(widgetResizable=True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        scroll.setWidget(self._facts)
-        self.addWidget(Empty("sliders", "Nothing selected", "Select a file to see its details."))
-        self.addWidget(scroll)
-
-    def show_item(self, item: MediaItem | None) -> None:
-        while self._form.rowCount():
-            self._form.removeRow(0)
-        for name, value in media_facts(item) if item else []:
-            shown = label(value, wrap=True)
-            self._form.addRow(label(name, "muted"), shown)
-        self.setCurrentIndex(1 if item else 0)
+from .widgets import Empty, Panel
 
 
 class SidePanel(Panel):
-    def __init__(self, commands: Commands):
+    def __init__(self, commands: Commands, words: Callable[[str], list], facts: Callable[[], tuple]):
+        """`words` gives the words of a media file. `facts` is what the check for problems needs."""
         super().__init__()
-        self.inspector = Inspector()
+        self.inspector = Inspector(commands)
         self.analysis = AnalysisPanel()
-        self.subtitles = SubtitlesPanel(commands)
+        self.subtitles = SubtitlesPanel(commands, words)
+        self.edits = EditsPanel(commands, facts)
+        self.edits.edits.opened.connect(lambda: self.tabs.setCurrentWidget(self.inspector))
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.tabBar().setDrawBase(False)
@@ -63,7 +28,7 @@ class SidePanel(Panel):
         self.tabs.addTab(self.inspector, "Inspector")
         self.tabs.addTab(self.analysis, "Analysis")
         self.tabs.addTab(self.subtitles, "Subtitles")
-        self.tabs.addTab(Empty("list", "No edits yet", "Every cut, subtitle and effect will be listed here. Coming in Phase 6."), "Edits")
+        self.tabs.addTab(self.edits, "Edits")
         self.tabs.addTab(Empty("chat", "AI Chat", "Ask for changes in your own words. Coming in Phase 7."), "Chat")
         self.body.setContentsMargins(8, 4, 8, 8)
         self.body.addWidget(self.tabs)

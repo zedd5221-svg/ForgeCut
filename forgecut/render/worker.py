@@ -14,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import numpy as np
 from pydantic import BaseModel
 
 from ..core.ffmpeg import FFmpegError, tool_command
@@ -21,7 +22,8 @@ from ..plan.schema import EditPlan, Format
 from ..plan.timing import Arrangement, frames_of
 from ..project.model import MediaItem
 from .encoder import PROCESSOR, Encoder, encode_args, pick_encoder
-from .picture import Part, group_args, groups, parts_of
+from .geometry import place
+from .picture import Part, canvas, group_args, groups, parts_of
 from .sound import RATE, Mixer, open_sound, to_bytes, unpack, used_media
 
 log = logging.getLogger(__name__)
@@ -69,7 +71,7 @@ def export(job: ExportJob, say) -> None:
     if job.ass:
         (job.folder / CAPTIONS).write_text(job.ass, encoding="utf-8")
     draft = job.out.with_name(job.out.name + ".part")
-    parts = parts_of(order, media, job.shape.fps)
+    parts = parts_of(order, media, job.shape)
     say("video", 0)
     encoder = pick_encoder(job.shape, job.card)
     try:
@@ -112,7 +114,7 @@ def _make_video(job: ExportJob, parts: list[Part], total: int, encoder: Encoder,
     say("video", 0, encoder=encoder.name)
     log.info("Exporting %s frames with %s", total, encoder.id)
     size = job.shape.width * job.shape.height * 3 // 2
-    waiting = [(group_args(group, job.shape), sum(p.frames for p in group)) for group in groups(parts)]
+    waiting = groups(parts)
     readers: list[_Reader] = []
     with tempfile.TemporaryFile(dir=job.folder) as errors:
         writer = subprocess.Popen(
@@ -123,9 +125,9 @@ def _make_video(job: ExportJob, parts: list[Part], total: int, encoder: Encoder,
             written = 0
             while waiting or readers:
                 while waiting and len(readers) < 2:  # the next group gets ready while this one is written
-                    readers.append(_Reader(*waiting.pop(0), job.folder))
+                    readers.append(_Reader(waiting.pop(0), job.shape, job.folder))
                 reader = readers.pop(0)
-                for piece in reader.pictures(size):
+                for piece in reader.finished():
                     try:
                         writer.stdin.write(piece)
                     except OSError:
@@ -150,12 +152,28 @@ def _said(errors) -> str:
 class _Reader:
     """One group of clips. Always gives the number of frames it should, also from a damaged file."""
 
-    def __init__(self, args: list, frames: int, folder: Path):
-        self._frames = frames
+    def __init__(self, parts: list[Part], shape: Format, folder: Path):
+        self._parts, self._shape = parts, shape
+        self._frames = sum(part.frames for part in parts)
+        args = group_args(parts, shape)
         self._errors = tempfile.TemporaryFile(dir=folder)
         self._process = subprocess.Popen(
             tool_command("ffmpeg", args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self._errors, creationflags=_NO_WINDOW, bufsize=0
         )
+
+    def finished(self):
+        """The finished frames, without the subtitles."""
+        width, height = canvas(self._parts)
+        pictures = self.pictures(width * height * 3 // 2)
+        if all(part.plain for part in self._parts):
+            yield from pictures
+            return
+        for part in self._parts:
+            wide, high = part.size
+            for number in range(part.frames):
+                picture = np.frombuffer(next(pictures), np.uint8).reshape(-1, width)
+                to = np.eye(3) if part.plain else part.shot.matrix(part.moment(number), wide, high)
+                yield place(picture, wide, high, to, self._shape).data
 
     def pictures(self, size: int):
         last = None

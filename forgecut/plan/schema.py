@@ -7,7 +7,8 @@ edit makes a new plan, so undo only has to keep the old one.
 How time works
 - `video` is the play order. A Clip is a part that plays, a Cut is a part that was
   removed. Both use seconds in the source file. A Cut takes no time in the finished
-  video; turn it off (`enabled=False`) and that part plays again.
+  video; turn it off (`enabled=False`) and that part plays again. A Clip that is turned
+  off doesn't play either.
 - A layer with a `clip_id` belongs to that Clip and also uses seconds in the source
   file. When the clip is moved, trimmed or restored, the layer stays in sync. It can
   also belong to a Cut: then it is hidden, and comes back when that part is restored.
@@ -98,6 +99,8 @@ class Crop(Model):
 class ClipSettings(Model):
     speed: float = Field(default=1, ge=0.1, le=10)
     volume: Volume = 1
+    fade_in: Seconds = Field(default=0, description="Of the sound, in seconds of the finished video")
+    fade_out: Seconds = 0
     crop: Crop = Crop()
     x: Signed = 0
     y: Signed = 0
@@ -113,6 +116,7 @@ class Clip(Edit):
 
 class CutSettings(Model):
     kind: Literal["silence", "pause", "filler", "repeat", "mistake", "boring", "off_topic", "other"] = "other"
+    clip: ClipSettings | None = Field(default=None, description="How the clip was set that this part belonged to, for when it is brought back")
 
 
 class Cut(Edit):
@@ -262,6 +266,9 @@ class Tracks(Model):
     video: Track = Track()
     subtitles: Track = Track()
     voice: Track = Track()
+    effects: Track = Track()
+    music: Track = Track()
+    sounds: Track = Track()
 
 
 class Kept(Model):

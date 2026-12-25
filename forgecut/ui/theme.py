@@ -28,6 +28,9 @@ TRACKS = {
     "video": ("#6FA3F2", "#24374F"),
     "subtitles": ("#C79BF2", "#3D2D4F"),
     "voice": ("#6CC79B", "#1F3D31"),
+    "effects": ("#F2B35E", "#4A3517"),
+    "music": ("#5FC6D6", "#17393F"),
+    "sounds": ("#E58CB4", "#472536"),
 }
 
 BODY = 14
@@ -87,6 +90,10 @@ QLineEdit:disabled, QPlainTextEdit:disabled, QDoubleSpinBox:disabled {{ color: {
 QPlainTextEdit {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 4px;
   selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
 QPlainTextEdit:focus {{ border: 2px solid {ACCENT}; padding: 3px; }}
+QTextEdit {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 6px;
+  selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
+QTextEdit:focus {{ border: 2px solid {ACCENT}; padding: 5px; }}
+#reviewBar {{ background: {RAISED}; border: 1px solid {BORDER_STRONG}; border-radius: 8px; }}
 QComboBox {{ background: {RAISED}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 0 10px; min-height: 32px; }}
 QComboBox:hover {{ background: {HOVER}; }}
 QComboBox:focus {{ border: 2px solid {ACCENT}; padding: 0 9px; min-height: 30px; }}

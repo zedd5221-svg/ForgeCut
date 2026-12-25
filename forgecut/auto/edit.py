@@ -104,7 +104,7 @@ def _regions(plan: EditPlan) -> list[_Region | Clip | Cut]:
             parts.append(edit)
             continue
         last = parts[-1] if parts else None
-        settings = edit.settings if edit.type == "clip" else None
+        settings = edit.settings if edit.type == "clip" else edit.settings.clip
         if isinstance(last, _Region) and last.media_id == edit.media_id and abs(last.end - edit.start) < 0.001 and settings in (None, last.settings):
             parts[-1] = _Region(last.media_id, last.start, edit.end, last.settings)
         else:
@@ -177,8 +177,9 @@ def _kept(part: _Region, gone: list[Removal]) -> list[tuple[float, float]]:
 
 
 def _divide(part: _Region, gone: list[Removal]) -> list[Clip | Cut]:
+    before = None if part.settings == ClipSettings() else part.settings
     edits: list[Clip | Cut] = [
-        Cut(media_id=part.media_id, start=r.start, end=r.end, made_by=MadeBy.AUTO, agent=Agent.CUTTER, reason=r.reason, settings=CutSettings(kind=r.kind))
+        Cut(media_id=part.media_id, start=r.start, end=r.end, made_by=MadeBy.AUTO, agent=Agent.CUTTER, reason=r.reason, settings=CutSettings(kind=r.kind, clip=before))
         for r in gone
     ]
     edits += [

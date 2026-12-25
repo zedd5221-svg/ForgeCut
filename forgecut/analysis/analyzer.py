@@ -67,7 +67,7 @@ class Analyzer(QObject):
 
     def look(self, item: MediaItem) -> None:
         """Read what an earlier analysis found."""
-        if item.id not in self._results:
+        if self._items.get(item.id) != item:
             self._items[item.id] = item
             self._read(item)
 

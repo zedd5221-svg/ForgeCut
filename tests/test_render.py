@@ -103,7 +103,7 @@ def test_many_cuts_stay_in_sync(numbered, tmp_path):
     for n in range(40):
         video += [clip(item, n * 0.29 + 0.0071, n * 0.29 + 0.2013), Cut(media_id=item.id, start=n * 0.29 + 0.2013, end=(n + 1) * 0.29 + 0.0071)]
     plan = EditPlan(video=tuple(video))
-    assert [len(g) for g in groups(parts_of(Arrangement(plan), {item.id: item}, 30))] == [16, 16, 8]
+    assert [len(g) for g in groups(parts_of(Arrangement(plan), {item.id: item}, SMALL))] == [16, 16, 8]
     out = make(plan, [item], tmp_path / "x")
     assert [read_code(p) for p in frames_in(out)] == wanted(plan, 30)
     assert probe(out).duration == pytest.approx(Arrangement(plan).length, abs=0.05)
@@ -253,7 +253,7 @@ def test_the_worker_program_runs_from_a_job_file(numbered, tmp_path):
 
 def test_commands_are_lists_with_the_path_untouched(numbered):
     item = probe(numbered)
-    args = group_args(parts_of(Arrangement(EditPlan(video=(clip(item, 0, 1), clip(item, 1.5, 2), clip(item, 11, 12)))), {item.id: item}, 30), SMALL)
+    args = group_args(parts_of(Arrangement(EditPlan(video=(clip(item, 0, 1), clip(item, 1.5, 2), clip(item, 11, 12)))), {item.id: item}, SMALL), SMALL)
     assert args.count(item.path) == 2 and args.count("-i") == 2  # the clips that are close together share one
     assert find_tool("ffmpeg") and all(str(item.path) not in str(a) or a == item.path for a in args)
 

@@ -196,10 +196,34 @@ def test_the_dictionary_is_used(ready, monkeypatch):
 # Export
 
 
+def export(window):
+    """Open the export window, and wait until the edit was checked for problems."""
+    window.export()
+    wait(lambda: window.exports._problems is not None)
+
+
+def test_the_export_waits_for_the_check_and_shows_what_it_found(ready):
+    auto(ready)
+    ready.export()
+    dialog = ready.exports
+    assert dialog._problems is None
+    dialog.start.click()  # too early: nothing is exported before the check is done
+    assert dialog.pages.currentIndex() == dialog.OPTIONS and not dialog.start.isEnabled() and not dialog.exporter.busy
+    wait(lambda: dialog._problems is not None)
+    if dialog._problems:
+        assert "found" in dialog._found_text.text() and dialog.start.isEnabled() and dialog.start.text() == "Export anyway" and not dialog.exporter.busy
+        dialog.look.click()
+        assert ready.side.tabs.currentWidget() is ready.side.edits and ready.side.edits.views.currentWidget() is ready.side.edits.problems
+        assert not dialog.isVisible()
+    else:
+        assert dialog.exporter.busy
+        dialog.cancel()
+
+
 def test_export_makes_a_video_with_a_free_name(ready):
     auto(ready)
     for number in (1, 2):
-        ready.export()
+        export(ready)
         dialog = ready.exports
         dialog.subtitles.setCurrentIndex(dialog.subtitles.findData("both"))
         dialog.card.setChecked(False)
@@ -218,7 +242,7 @@ def test_export_makes_a_video_with_a_free_name(ready):
 
 def test_a_cancelled_export_leaves_nothing_behind(ready):
     auto(ready)
-    ready.export()
+    export(ready)
     ready.exports.start.click()
     wait(lambda: ready.exports._bar.value() > 0 or not ready.exports.exporter.busy)
     ready.exports.cancel()
@@ -231,7 +255,7 @@ def test_a_cancelled_export_leaves_nothing_behind(ready):
 
 def test_export_problems_are_explained(ready, monkeypatch):
     auto(ready)
-    ready.export()
+    export(ready)
     dialog = ready.exports
     monkeypatch.setattr(export_module.shutil, "disk_usage", lambda _: type("D", (), {"free": 5 * 1024**2})())
     dialog.start.click()
@@ -245,7 +269,7 @@ def test_export_problems_are_explained(ready, monkeypatch):
 
 def test_closing_during_an_export_asks_first(ready, monkeypatch):
     auto(ready)
-    ready.export()
+    export(ready)
     ready.exports.start.click()
     asked = []
     monkeypatch.setattr(MainWindow, "_ok_to_stop", lambda self, question, no: asked.append(question) or False)

@@ -9,9 +9,11 @@ import pytest
 from forgecut.captions.edits import add_line, delete_lines, merge_lines, replace_text, restyle, set_text, set_times, split_line
 from forgecut.captions.look import look_for
 from forgecut.captions.shown import shown_captions
-from forgecut.plan.edits import add_media, delete, drop_media, duplicate, gaps, give_back, move, restore, split, trim, used_by_clips
-from forgecut.plan.schema import Caption, CaptionSettings, Clip, Cut, EditPlan, Format, Word
-from forgecut.plan.timing import Arrangement
+from forgecut.plan.edits import (
+    add_media, bring_back, delete, drop_media, duplicate, gaps, give_back, lock, move, remove_parts, restore, set_clips, split, take_away, trim, turn, used_by_clips,
+)
+from forgecut.plan.schema import Agent, Caption, CaptionSettings, Clip, ClipSettings, Cut, EditPlan, Format, MadeBy, Word
+from forgecut.plan.timing import Arrangement, plays
 from forgecut.project import autosave
 from forgecut.project.editor import Editor
 from forgecut.project.model import Project
@@ -296,6 +298,48 @@ def test_only_a_part_comes_back(talk):
     assert video(give_back(talk, ["cut"], 1.99, from_start=True)) == [("l", 0, 4), ("l", 4, 8)]  # no crumbs
 
 
+def test_a_deleted_clip_comes_back_as_it_was(talk):
+    fast = set_clips(talk, ["two"], {"speed": 2, "volume": 0.5})
+    assert fast.video[2].settings.speed == 2 and fast.video[2].made_by == MadeBy.MANUAL and not fast.video[2].locked
+    gone = delete(fast, ["two"])
+    assert gone.video[2].type == "cut" and Arrangement(gone).length == 2
+    back = Arrangement(restore(gone, ["two"]))
+    assert back.length == Arrangement(fast).length == 4 and back.clips[1].settings == fast.video[2].settings
+    part = give_back(gone, ["cut", "two"], 1, False)
+    assert part.video[-1].type == "clip" and part.video[-1].settings.speed == 2 and part.video[-1].start == 7
+    trimmed = trim(fast, "two", 4, 6, 8)
+    assert trimmed.video[3].settings.clip == fast.video[2].settings
+
+
+def test_turning_edits_off_and_on(talk):
+    off = turn(talk, ["two", "a"], False)
+    assert Arrangement(off).length == 2 and lines(off) == [] and gaps(off)[0].ids == ("cut", "two")
+    assert off.video[2].locked and off.layers[0].locked and not off.layers[3].locked
+    assert turn(off, ["two", "a"], True) == lock(talk, ["two", "a"], True)
+    assert not lock(off, ["two"], False).video[2].locked
+    shown_again = turn(talk, ["cut"], False)  # a cut that is off plays
+    assert Arrangement(shown_again).length == 8 and lines(shown_again)[:2] == ["This is the first", "um well you know long sentence here"]
+    assert restore(off, ["two"]).video[2].enabled
+
+
+def test_removing_words_and_bringing_them_back(talk):
+    less = remove_parts(talk, [("two", 4.4, 4.8), ("two", 4.8, 5.2), ("one", 0.0, 0.4)], "Words you removed")
+    assert video(less) == [("u", 0, 0.4), ("l", 0.4, 2), ("u", 2, 4), ("l", 4, 4.4), ("u", 4.4, 5.2), ("l", 5.2, 8)]
+    assert lines(less) == ["is the first long", "And another one"] and all(e.locked for e in less.video if e.type == "cut" and e.id != "cut")
+    cut = less.video[4]
+    some = bring_back(less, [(cut.id, 4.4, 4.8)])
+    assert video(some)[3:] == [("l", 4, 4.8), ("u", 4.8, 5.2), ("l", 5.2, 8)] and lines(some)[0] == "is the first long sentence"
+    everything = bring_back(some, [(e.id, e.start, e.end) for e in some.video if e.type == "cut"])
+    assert video(everything) == [("l", 0, 8)] and Arrangement(everything).length == 8
+    assert " ".join(lines(everything)) == "This is the first um well you know long sentence here And another one"
+    by_ai = remove_parts(talk, [("two", 6, 8)], "Boring", made_by=MadeBy.AI, agent=Agent.CUTTER, locked=False, kind="boring")
+    assert (by_ai.video[-1].made_by, by_ai.video[-1].settings.kind, by_ai.video[-1].locked) == (MadeBy.AI, "boring", False)
+    parts = split(talk, "two", 6)  # the user split here, so it stays split
+    gone = remove_parts(parts, [("two", 4.5, 5)], "x")
+    again = bring_back(gone, [(gone.video[3].id, 4.5, 5)])
+    assert video(again)[2:] == [("l", 4, 6), ("l", 6, 8)]
+
+
 def test_order_copies_and_other_files(talk):
     turned = move(talk, ["two"], 0)
     assert [e.id for e in turned.video] == ["two", "one", "cut"]
@@ -348,10 +392,10 @@ def test_thousands_of_random_edits_lose_nothing(app):
         seen = [editor.plan]
         for _ in range(50):
             plan = before = editor.plan
-            playing = [e for e in plan.video if e.type == "clip" or not e.enabled]
+            playing = [e for e in plan.video if plays(e)]
             cuts = gaps(plan)
             one = dice.choice(playing) if playing else None
-            what = dice.choice(["split", "split", "trim", "trim", "delete", "restore", "part", "move", "copy", "text", "times"])
+            what = dice.choice(["split", "split", "trim", "trim", "delete", "restore", "part", "move", "copy", "text", "times", "turn", "remove", "back", "set"])
             if what == "split" and one:
                 plan = split(plan, one.id, dice.uniform(one.start, one.end))
             elif what == "trim" and one:
@@ -367,6 +411,20 @@ def test_thousands_of_random_edits_lose_nothing(app):
                 plan = move(plan, [one.id], dice.randrange(len(playing)))
             elif what == "copy" and one and len(playing) < 12:
                 plan, _ = duplicate(plan, [one.id])
+            elif what == "turn" and dice.random() < 0.3:
+                plan = take_away(plan, [dice.choice(plan.video).id])
+            elif what == "turn" and len(playing) > 1:
+                edit = dice.choice([*plan.video, *plan.layers])
+                plan = turn(plan, [edit.id], not edit.enabled)
+            elif what == "remove" and one:
+                spans = [(one.id, at, at + dice.uniform(0.05, 1.5)) for at in (dice.uniform(one.start, one.end) for _ in range(3))]
+                plan = remove_parts(plan, spans, "Words")
+            elif what == "back" and cuts:
+                edit = dice.choice(dice.choice(cuts).cuts)
+                at = dice.uniform(edit.start, edit.end)
+                plan = bring_back(plan, [(edit.id, at, at + dice.uniform(0.05, 1))])
+            elif what == "set" and one:
+                plan = set_clips(plan, [one.id], {"speed": dice.choice([0.5, 1, 2])})
             elif rows := shown(plan):
                 line = dice.choice(rows)
                 plan = set_text(plan, line.ids, line.text + " more") if what == "text" else set_times(plan, line.ids, line.start + dice.uniform(-1, 1), line.end + dice.uniform(-1, 1))

@@ -35,18 +35,20 @@ def _clip_from(edit: Clip | Cut) -> Clip:
     """A cut that was turned off plays, and becomes a real clip when it is changed."""
     if edit.type == "clip":
         return edit
-    return Clip(id=edit.id, media_id=edit.media_id, start=edit.start, end=edit.end, locked=edit.locked)
+    return Clip(id=edit.id, media_id=edit.media_id, start=edit.start, end=edit.end, locked=edit.locked, settings=edit.settings.clip or ClipSettings())
 
 
-def _removed(media_id: str, start: float, end: float, reason: str, **more) -> Cut:
-    return Cut(media_id=media_id, start=start, end=end, reason=reason, locked=True, **more)
+def _removed(clip: Clip, start: float, end: float, reason: str, **more) -> Cut:
+    """It remembers the speed, volume and so on of its clip."""
+    settings = CutSettings(clip=None if clip.settings == ClipSettings() else clip.settings)
+    return Cut(media_id=clip.media_id, start=start, end=end, reason=reason, locked=True, settings=settings, **more)
 
 
 def _without(cuts: Iterable[Clip | Cut], media_id: str, start: float, end: float) -> list[Clip | Cut]:
-    """This part of the file plays again, so no cut covers it any more."""
+    """This part of the file plays again, so no removed part covers it any more."""
     done: list[Clip | Cut] = []
     for edit in cuts:
-        if edit.type != "cut" or plays(edit) or edit.media_id != media_id or edit.start >= end - TINY or edit.end <= start + TINY:
+        if plays(edit) or edit.media_id != media_id or edit.start >= end - TINY or edit.end <= start + TINY:
             done.append(edit)
             continue
         first = True
@@ -102,10 +104,10 @@ def trim(plan: EditPlan, clip_id: str, start: float, end: float, duration: float
     before, after = list(plan.video[:place]), list(plan.video[place + 1 :])
     kept = plan.kept
     if start > old.start + TINY:
-        before = _add_cut(before, _removed(old.media_id, old.start, start, "Trimmed"), at_end=True)
+        before = _add_cut(before, _removed(old, old.start, start, "Trimmed"), at_end=True)
         kept = _forget(kept, old.media_id, old.start, start)
     if end < old.end - TINY:
-        after = _add_cut(after, _removed(old.media_id, end, old.end, "Trimmed"), at_end=False)
+        after = _add_cut(after, _removed(old, end, old.end, "Trimmed"), at_end=False)
         kept = _forget(kept, old.media_id, end, old.end)
     for a, b in ((start, old.start), (old.end, end)):
         if b - a > TINY:
@@ -117,7 +119,7 @@ def trim(plan: EditPlan, clip_id: str, start: float, end: float, duration: float
 def _add_cut(edits: list[Clip | Cut], cut: Cut, at_end: bool) -> list[Clip | Cut]:
     """Trimming twice makes one removed part, not two."""
     beside = edits[-1 if at_end else 0] if edits else None
-    if beside is not None and beside.type == "cut" and beside.enabled and beside.reason == cut.reason and beside.media_id == cut.media_id:
+    if beside is not None and beside.type == "cut" and beside.enabled and (beside.reason, beside.media_id, beside.settings) == (cut.reason, cut.media_id, cut.settings):
         if at_end and abs(beside.end - cut.start) < TINY:
             return [*edits[:-1], beside.model_copy(update={"end": cut.end})]
         if not at_end and abs(beside.start - cut.end) < TINY:
@@ -155,21 +157,154 @@ def delete(plan: EditPlan, ids: Iterable[str]) -> EditPlan:
         elif any(o.media_id == edit.media_id and o.start <= edit.start + TINY and o.end >= edit.end - TINY for o in left):
             gone.add(edit.id)
         else:
-            video.append(_removed(edit.media_id, edit.start, edit.end, "Deleted", id=edit.id, settings=CutSettings(kind="other")))
+            video.append(_removed(edit, edit.start, edit.end, "Deleted", id=edit.id))
             kept = _forget(kept, edit.media_id, edit.start, edit.end)
     layers = tuple(l for l in plan.layers if l.id not in ids and l.clip_id not in gone)
     return _use(plan, video, layers=layers, kept=kept)
 
 
 def restore(plan: EditPlan, ids: Iterable[str]) -> EditPlan:
-    """Removed parts play again, in their old place. The cut stays in the plan, turned off."""
+    """Removed parts play again, in their old place. A cut stays in the plan, turned off."""
     ids = set(ids)
     done = []
     for edit in plan.video:
-        if edit.id in ids and edit.type == "cut" and edit.enabled:
-            edit = edit.model_copy(update={"enabled": False, "locked": True})
+        if edit.id in ids and not plays(edit):
+            edit = edit.model_copy(update={"enabled": edit.type == "clip", "locked": True})
         done.append(edit)
     return _use(plan, done)
+
+
+def take_away(plan: EditPlan, ids: Iterable[str]) -> EditPlan:
+    """As if these edits were never made: removed parts play again, clips get their normal settings, layers go."""
+    ids = set(ids)
+    video, kept = [], plan.kept
+    for edit in plan.video:
+        if edit.id in ids:
+            if not plays(edit):
+                kept = _remember(kept, edit.media_id, edit.start, edit.end)
+            settings = _clip_from(edit).settings if edit.type == "cut" else ClipSettings()  # the settings of the clip around a cut stay
+            edit = _clip_from(edit).model_copy(update={"enabled": True, "settings": settings, "made_by": MadeBy.MANUAL, "agent": None, "reason": "", "locked": False})
+        video.append(edit)
+    return _use(plan, video, layers=tuple(l for l in plan.layers if l.id not in ids), kept=kept)
+
+
+def turn(plan: EditPlan, ids: Iterable[str], on: bool) -> EditPlan:
+    """Edits can be turned off without losing them. A cut that is off plays; a clip that is off doesn't."""
+    ids = set(ids)
+
+    def turned(edit):
+        return edit.model_copy(update={"enabled": on, "locked": True}) if edit.id in ids and edit.enabled != on else edit
+
+    return plan.changed(video=tuple(map(turned, plan.video)), layers=tuple(map(turned, plan.layers)))
+
+
+def lock(plan: EditPlan, ids: Iterable[str], locked: bool) -> EditPlan:
+    """The AI and Auto Edit leave locked edits alone."""
+    ids = set(ids)
+
+    def changed(edit):
+        return edit.model_copy(update={"locked": locked}) if edit.id in ids else edit
+
+    return plan.changed(video=tuple(map(changed, plan.video)), layers=tuple(map(changed, plan.layers)))
+
+
+def set_clips(plan: EditPlan, ids: Iterable[str], changes: dict) -> EditPlan:
+    """Speed, volume, crop, place, size and turn of these clips."""
+    ids = set(ids)
+    video = []
+    for edit in plan.video:
+        if edit.id in ids and plays(edit):
+            clip = _clip_from(edit)
+            settings = ClipSettings.model_validate(clip.settings.model_dump() | changes)
+            if settings != clip.settings:
+                edit = clip.model_copy(update={"settings": settings, "made_by": MadeBy.MANUAL, "agent": None})
+        video.append(edit)
+    return _use(plan, video)
+
+
+def remove_parts(plan: EditPlan, parts: Iterable[tuple[str, float, float]], reason: str, **maker) -> EditPlan:
+    """Takes parts out of clips: the clip, and the first and last moment in its file. `maker` is what the new
+    cuts say about who made them; without it they are the user's own."""
+    wanted: dict[str, list[tuple[float, float]]] = {}
+    for clip_id, start, end in sorted(parts, key=lambda p: p[1]):
+        wanted.setdefault(clip_id, []).append((start, end))
+    kind = maker.pop("kind", "other")
+    video: list[Clip | Cut] = []
+    kept = plan.kept
+    for edit in plan.video:
+        if edit.id not in wanted or not plays(edit):
+            video.append(edit)
+            continue
+        clip, joined = _clip_from(edit), []
+        for start, end in wanted[edit.id]:
+            start, end = max(start, edit.start), min(end, edit.end)
+            if end - start < TINY:
+                continue
+            start = edit.start if start - edit.start < SHORTEST / 2 else start  # no crumbs
+            end = edit.end if edit.end - end < SHORTEST / 2 else end
+            if joined and start - joined[-1][1] < SHORTEST / 2:
+                joined[-1][1] = max(end, joined[-1][1])
+            else:
+                joined.append([start, end])
+        at, first = edit.start, True
+        for start, end in (*joined, (edit.end, edit.end)):
+            if start - at > TINY:
+                video.append(clip.model_copy(update={"start": at, "end": start} | ({} if first else {"id": new_id()})))
+                first = False
+            if end - start > TINY:
+                cut = _removed(clip, start, end, reason)
+                video.append(cut.model_copy(update={"settings": cut.settings.model_copy(update={"kind": kind}), **maker}))
+                kept = _forget(kept, edit.media_id, start, end)
+            at = end
+    return _use(plan, video, kept=kept)
+
+
+def bring_back(plan: EditPlan, parts: Iterable[tuple[str, float, float]]) -> EditPlan:
+    """The opposite: parts of what was removed play again. They join the clips they were taken from."""
+    wanted: dict[str, list[tuple[float, float]]] = {}
+    for edit_id, start, end in sorted(parts, key=lambda p: p[1]):
+        wanted.setdefault(edit_id, []).append((start, end))
+    video: list[Clip | Cut] = []
+    kept, new = plan.kept, set()
+    for edit in plan.video:
+        if edit.id not in wanted or plays(edit):
+            video.append(edit)
+            continue
+        clip = _clip_from(edit).model_copy(update={"enabled": True, "made_by": MadeBy.MANUAL, "agent": None, "reason": "", "locked": False})
+        at, first = edit.start, True
+        for start, end in (*wanted[edit.id], (edit.end, edit.end)):
+            start, end = max(start, at), min(end, edit.end)
+            if TINY < end - start < SHORTEST / 2:  # no crumbs
+                start = max(at, end - SHORTEST / 2)
+                end = min(edit.end, start + SHORTEST / 2)
+            if start - at > TINY:
+                video.append(edit.model_copy(update={"start": at, "end": start} | ({} if first else {"id": new_id()})))
+                first = False
+            if end - start > TINY:
+                video.append(clip.model_copy(update={"id": new_id(), "start": start, "end": end}))
+                new.add(video[-1].id)
+                kept = _remember(kept, edit.media_id, start, end)
+            at = max(at, end)
+    return _use(plan, _joined(video, new), kept=kept)
+
+
+def _joined(video: list[Clip | Cut], new: set[str]) -> list[Clip | Cut]:
+    """A new clip that goes on where its neighbour stops becomes a part of it. Other clips stay apart,
+    because the user can have split them on purpose."""
+    done: list[Clip | Cut] = []
+    grown = False
+    for edit in video:
+        last = done[-1] if done else None
+        if (
+            last and (grown or edit.id in new) and edit.type == last.type == "clip" and edit.enabled and last.enabled
+            and edit.media_id == last.media_id and abs(edit.start - last.end) < TINY and edit.settings == last.settings
+        ):  # fmt: skip
+            done[-1] = last.model_copy(update={"end": edit.end, "locked": last.locked or edit.locked})
+            grown = edit.id in new
+        else:
+            done.append(edit)
+            grown = edit.id in new
+    return done
 
 
 def give_back(plan: EditPlan, cut_ids: Iterable[str], seconds: float, from_start: bool) -> EditPlan:
@@ -192,7 +327,7 @@ def give_back(plan: EditPlan, cut_ids: Iterable[str], seconds: float, from_start
         if clip is None:
             if b - a < SHORTEST and rest:
                 break  # not worth a clip of its own
-            new = [Clip(media_id=cut.media_id, start=a, end=b)]
+            new = [_clip_from(cut).model_copy(update={"id": new_id(), "start": a, "end": b, "enabled": True, "locked": False})]
             video[place : place + 1] = [*new, *rest] if from_start else [*rest, *new]
         else:
             video[clip] = _clip_from(video[clip]).model_copy(update={"end": b} if from_start else {"start": a})
@@ -271,10 +406,10 @@ def used_by_clips(plan: EditPlan) -> set[str]:
 
 @dataclass(frozen=True)
 class Gap:
-    """What was removed between two clips. `index` is the number of the clip after it."""
+    """What doesn't play between two clips: cuts, and clips that were turned off. `index` is the number of the clip after it."""
 
     index: int
-    cuts: tuple[Cut, ...]
+    cuts: tuple[Clip | Cut, ...]
 
     @property
     def length(self) -> float:
@@ -293,6 +428,6 @@ def gaps(plan: EditPlan) -> list[Gap]:
                 found.append(Gap(index, tuple(now)))
                 now = []
             index += 1
-        elif edit.type == "cut":
+        else:
             now.append(edit)
     return [*found, Gap(index, tuple(now))] if now else found

@@ -188,20 +188,20 @@ class TextBox(QPlainTextEdit):
         self.insertPlainText(" ".join(source.text().split()))
 
 
-class Lines(QWidget):
-    """The list of subtitles, and what can be done with the one that is selected."""
+class LineBox(QWidget):
+    """The text and the times of one subtitle, to change them."""
+
+    next_wanted = Signal()
 
     def __init__(self, commands: Commands):
         super().__init__()
         self._do = commands
-        self.lines: list[Shown] = []
+        self.line: Shown | None = None
         self._base: tuple[EditPlan, tuple[str, ...]] | None = None  # the plan before the user began to type
         self._typing = self._showing = False
-        self.list = TimeList()
-        self.list.jump.connect(lambda _: self._open(self.list.currentIndex().row()))
         self.text = TextBox()
         self.text.textChanged.connect(self._typed)
-        self.text.next_wanted.connect(lambda: self._open(self.number + 1))
+        self.text.next_wanted.connect(self.next_wanted)
         self.start, self.end = TimeBox("Start"), TimeBox("End")
         for box in (self.start, self.end):
             box.valueChanged.connect(lambda _, box=box: self._retimed(box))
@@ -210,6 +210,57 @@ class Lines(QWidget):
         times.addWidget(self.start, 1)
         times.addWidget(label("to", "muted"))
         times.addWidget(self.end, 1)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        column.addWidget(self.text)
+        column.addLayout(times)
+
+    def show_line(self, line: Shown | None) -> None:
+        self.line = line
+        locked = self._do.plan.tracks.subtitles.locked
+        for part in (self.text, self.start, self.end):
+            part.setEnabled(line is not None and not locked)
+        self._showing = True
+        self.start.setValue(line.start if line else 0)
+        self.end.setValue(line.end if line else 0)
+        if not self._typing:
+            self._base = (self._do.plan, line.ids) if line else None
+            if self.text.toPlainText() != (line.text if line else ""):
+                self.text.setPlainText(line.text if line else "")
+                self.text.moveCursor(QTextCursor.MoveOperation.End)
+        self._showing = False
+
+    def _typed(self) -> None:
+        """Always worked out from the plan before the typing, so half-typed words don't disturb the times."""
+        if self._showing or self._base is None:
+            return
+        self._typing = True
+        plan, ids = self._base
+        self._do.type_text(plan, ids, self.text.toPlainText())
+        self._typing = False
+
+    def _retimed(self, box: TimeBox) -> None:
+        if not self._showing and self.line:
+            start, end, length = self.start.value(), self.end.value(), self.line.end - self.line.start
+            if end - start < SHORTEST_LINE:  # a start after the end: the whole subtitle goes there
+                start, end = (start, start + length) if box is self.start else (end - length, end)
+            self._do.set_times(self.line.ids, start, end)
+            self.show_line(self.line)  # what was possible
+
+
+class Lines(QWidget):
+    """The list of subtitles, and what can be done with the one that is selected."""
+
+    def __init__(self, commands: Commands):
+        super().__init__()
+        self._do = commands
+        self.lines: list[Shown] = []
+        self.list = TimeList()
+        self.list.jump.connect(lambda _: self._open(self.list.currentIndex().row()))
+        self.box = LineBox(commands)
+        self.box.next_wanted.connect(lambda: self._open(self.number + 1))
+        self.text, self.start, self.end = self.box.text, self.box.start, self.box.end
         self.buttons = {}
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -247,8 +298,7 @@ class Lines(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(6)
         column.addWidget(self.list, 1)
-        column.addWidget(self.text)
-        column.addLayout(times)
+        column.addWidget(self.box)
         column.addLayout(row)
         column.addSpacing(4)
         column.addLayout(fields)
@@ -281,35 +331,10 @@ class Lines(QWidget):
         else:
             self.list.clearSelection()
         locked = self._do.plan.tracks.subtitles.locked
-        for part in (self.text, self.start, self.end, self.buttons["Split"], self.buttons["Merge"], self.buttons["Delete"]):
-            part.setEnabled(line is not None and not locked)
+        for name in ("Split", "Merge", "Delete"):
+            self.buttons[name].setEnabled(line is not None and not locked)
         self.buttons["Add"].setEnabled(not locked)
-        self._showing = True
-        self.start.setValue(line.start if line else 0)
-        self.end.setValue(line.end if line else 0)
-        if not self._typing:
-            self._base = (self._do.plan, line.ids) if line else None
-            if self.text.toPlainText() != (line.text if line else ""):
-                self.text.setPlainText(line.text if line else "")
-                self.text.moveCursor(QTextCursor.MoveOperation.End)
-        self._showing = False
-
-    def _typed(self) -> None:
-        """Always worked out from the plan before the typing, so half-typed words don't disturb the times."""
-        if self._showing or self._base is None:
-            return
-        self._typing = True
-        plan, ids = self._base
-        self._do.type_text(plan, ids, self.text.toPlainText())
-        self._typing = False
-
-    def _retimed(self, box: TimeBox) -> None:
-        if not self._showing and self.current:
-            start, end, length = self.start.value(), self.end.value(), self.current.end - self.current.start
-            if end - start < SHORTEST_LINE:  # a start after the end: the whole subtitle goes there
-                start, end = (start, start + length) if box is self.start else (end - length, end)
-            self._do.set_times(self.current.ids, start, end)
-            self.show_selected()  # what was possible
+        self.box.show_line(line)
 
     def _open(self, number: int) -> None:
         if 0 <= number < len(self.lines):
@@ -327,7 +352,10 @@ class Lines(QWidget):
 
 
 class SubtitlesPanel(QStackedWidget):
-    def __init__(self, commands: Commands):
+    def __init__(self, commands: Commands, words):
+        """`words` gives the spoken words of a media file, for the transcript."""
+        from .transcript import Transcript
+
         super().__init__()
         self._do = commands
         self.lines = Lines(commands)
@@ -356,18 +384,20 @@ class SubtitlesPanel(QStackedWidget):
         scroll.setWidget(page)
 
         self.views = QStackedWidget()
+        self.transcript = Transcript(commands, words)
         self.views.addWidget(self.lines)
+        self.views.addWidget(self.transcript)
         self.views.addWidget(scroll)
         self.segments = QButtonGroup(self)
         row = QHBoxLayout()
         row.setSpacing(6)
-        for number, name in enumerate(("Text", "Look")):
+        for number, name in enumerate(("Text", "Transcript", "Look")):
             button = Button(name)
             button.setCheckable(True)
             button.setProperty("segment", True)
             self.segments.addButton(button, number)
             row.addWidget(button, 1)
-        self.segments.idToggled.connect(lambda number, on: self.views.setCurrentIndex(number) if on else None)
+        self.segments.idToggled.connect(lambda _, on: self._show_view() if on else None)
         self.segments.button(0).setChecked(True)
         main = QWidget()
         inside = QVBoxLayout(main)
@@ -378,17 +408,28 @@ class SubtitlesPanel(QStackedWidget):
 
         self._first = Button("Add a subtitle", "add")
         self._first.clicked.connect(commands.add_line)
-        self.addWidget(Empty("words", "No subtitles yet", "Press Auto Edit to make them from the speech in your video, or add them yourself.", self._first))
+        self.none = Empty("words", "No subtitles yet", "Press Auto Edit to make them from the speech in your video, or add them yourself.", self._first)
+        self.views.addWidget(self.none)
+        self.addWidget(Empty("words", "No subtitles yet", "Import a video first."))
         self.addWidget(main)
         commands.editor.selection_changed.connect(self.show_selection)
 
     def show_plan(self, plan: EditPlan, shape: Format) -> None:
         self._vertical = shape.height > shape.width
         lines = shown_captions(Arrangement(plan), all_tracks=True)
-        self._first.setEnabled(bool(plan.video))
         self.lines.show_lines(lines)
-        self.setCurrentIndex(1 if any(layer.type == "caption" for layer in plan.layers) else 0)
+        self._any = any(layer.type == "caption" for layer in plan.layers)
+        self.setCurrentIndex(1 if plan.video else 0)
+        self.transcript.refresh()
+        self._show_view()
         self._show_look()
+
+    _any = False
+
+    def _show_view(self) -> None:
+        """The transcript is there without subtitles too."""
+        number = self.segments.checkedId()
+        self.views.setCurrentIndex(number if self._any or number == 1 else self.views.indexOf(self.none))
 
     def show_selection(self) -> None:
         self.lines.show_selected()
@@ -413,6 +454,7 @@ class SubtitlesPanel(QStackedWidget):
         self.lines.fix()
 
     def follow(self, seconds: float) -> None:
+        self.transcript.follow(seconds)
         if self.isVisible() and self.views.currentIndex() == 0:
             now = next((n for n, line in enumerate(self.lines.lines) if line.start <= seconds + 0.02 < line.end), -1)
             if now != self.lines.list.rows.playing:

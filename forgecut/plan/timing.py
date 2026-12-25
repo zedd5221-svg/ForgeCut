@@ -23,7 +23,7 @@ class Placed:
 
     @property
     def settings(self) -> ClipSettings:
-        return self.edit.settings if self.edit.type == "clip" else ClipSettings()
+        return (self.edit.settings if self.edit.type == "clip" else self.edit.settings.clip) or ClipSettings()
 
     @property
     def id(self) -> str:

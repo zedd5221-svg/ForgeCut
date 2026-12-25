@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, Signal
 
 from ..plan.schema import EditPlan
 from .model import Project
+from .versions import Version, added
 
 TOGETHER = 1.5  # seconds; typing and dragging are one step, not hundreds
 
@@ -24,6 +25,8 @@ class Step:
 class Editor(QObject):
     changed = Signal()
     selection_changed = Signal()
+    versions_changed = Signal()
+    remembered = Signal()
 
     def __init__(self, project: Project, parent: QObject | None = None):
         super().__init__(parent)
@@ -44,6 +47,7 @@ class Editor(QObject):
         self.selected = frozenset()
         self.changed.emit()
         self.selection_changed.emit()
+        self.versions_changed.emit()
 
     def apply(self, plan: EditPlan, label: str, kind: str = "") -> bool:
         """`kind` joins changes of the same thing that follow quickly. False when nothing changed."""
@@ -58,6 +62,24 @@ class Editor(QObject):
         self._redo.clear()
         self._set(plan)
         return True
+
+    def keep_version(self, name: str, auto: bool = False) -> None:
+        """A copy of the edit as it is now, to go back to."""
+        self.project.versions = added(self.project.versions, Version(name, self.plan, auto))
+        self.project.dirty = True
+        self.versions_changed.emit()
+
+    def drop_version(self, version_id: str) -> None:
+        self.project.versions = [v for v in self.project.versions if v.id != version_id]
+        self.project.dirty = True
+        self.versions_changed.emit()
+
+    def remember(self, name: str, value) -> None:
+        """Something small that belongs to the project, but is not a part of the edit."""
+        if self.project.extra.get(name) != value:
+            self.project.extra = {**self.project.extra, name: value}
+            self.project.dirty = True
+            self.remembered.emit()
 
     def _set(self, plan: EditPlan) -> None:
         self.project.plan = plan
@@ -78,6 +100,8 @@ class Editor(QObject):
         """The file left the project, so no step may bring its clips back."""
         self._undo = [step for step in self._undo if media_id not in step.plan.media_ids()]
         self._redo = [step for step in self._redo if media_id not in step.plan.media_ids()]
+        self.project.versions = [v for v in self.project.versions if media_id not in v.plan.media_ids()]
+        self.versions_changed.emit()
 
     def undo(self) -> None:
         if self._undo:

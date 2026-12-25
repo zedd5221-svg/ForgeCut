@@ -165,6 +165,30 @@ def set_times(plan: EditPlan, ids: Iterable[str], start: float, end: float) -> E
     return _swap(plan, line.ids, [_by_hand(c) for c in _in_clips(order, cut, start, end, line)])
 
 
+SHORTEST_WORD = 0.04
+
+
+def set_word(plan: EditPlan, ids: Iterable[str], number: int, start: float, end: float) -> EditPlan:
+    """When one word of a line is spoken, in seconds of the finished video. It stays between its neighbours."""
+    line = find_line(plan, ids)
+    if line is None or not 0 <= number < len(line.words):
+        return plan
+    word = line.words[number]
+    caption = next(l for l in plan.layers if l.id == word.caption_id)
+    clip = Arrangement(plan).clip(caption.clip_id)
+    if clip:
+        start, end = clip.to_source(start), clip.to_source(end)
+    words = list(caption.settings.words)
+    low = words[word.number - 1].end if word.number else caption.start
+    high = words[word.number + 1].start if word.number + 1 < len(words) else caption.end
+    if high - low < SHORTEST_WORD:
+        return plan
+    start = min(max(start, low), high - SHORTEST_WORD)
+    end = max(min(end, high), start + SHORTEST_WORD)
+    words[word.number] = words[word.number].model_copy(update={"start": start, "end": end})
+    return _swap(plan, [caption.id], [_by_hand(caption_with(caption, words, caption.start, caption.end))])
+
+
 def _neighbours(plan: EditPlan, line: Shown) -> tuple[float, float]:
     order = Arrangement(plan)
     others = [l for l in shown_captions(order, all_tracks=True) if not set(l.ids) & set(line.ids)]
