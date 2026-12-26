@@ -1,0 +1,23 @@
+{
+  "id": "local_news",
+  "name": "Local news",
+  "about": "Fast and strong, with headlines and quotes. The example is invented",
+  "look": "dark",
+  "accent": "#FF3D2E",
+  "land": "#FF3D2E",
+  "pattern": "lines",
+  "print": "dots",
+  "font": "Impact",
+  "often": [
+    "headline",
+    "quote",
+    "number",
+    "map"
+  ],
+  "shape": "9:16",
+  "music": "serious",
+  "voice": "am_fenrir",
+  "speed": 1.1,
+  "cover": "many",
+  "text": "The bridge is open\n\nOur town has a new bridge at last. It is 320 meters long and cost $4 million.\n\"Now everyone is home ten minutes earlier,\" said Ana Reyes, the mayor.\nAbout 40% of the people use it every day.\nBut where will all the cars park?"
+}

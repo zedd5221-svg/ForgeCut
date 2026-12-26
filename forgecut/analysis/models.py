@@ -4,7 +4,6 @@ They are downloaded once, from Hugging Face, and then work without internet. Eac
 is pinned to an exact version and checked, so everyone gets the same files.
 """
 
-import hashlib
 import importlib.util
 import logging
 import shutil
@@ -14,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..core.fetch import Damaged, fetch
 from ..core.paths import models_dir
 from ..core.pc import GB, PC
 
@@ -123,7 +123,7 @@ def download(model: SpeechModel, progress: Callable[[float], None]) -> None:
                 small = model.folder / f"{name}.part"
                 small.write_bytes(data)
                 small.replace(model.folder / name)
-        _get_main_file(model, draft, have, progress)
+        _get_main_file(model, draft, progress)
     except urllib.error.HTTPError as e:
         log.warning("Model download failed: %s", e)
         raise AnalysisError("The speech model could not be downloaded: the website refused it. Try again later.") from e
@@ -133,22 +133,11 @@ def download(model: SpeechModel, progress: Callable[[float], None]) -> None:
     draft.replace(model.folder / MAIN_FILE)
 
 
-def _get_main_file(model: SpeechModel, draft: Path, have: int, progress: Callable[[float], None]) -> None:
-    if have > model.size:
-        draft.unlink()
-        have = 0
-    if have < model.size:
-        with _open(model, MAIN_FILE, have) as answer, draft.open("ab" if have and answer.status == 206 else "wb") as out:
-            while piece := answer.read(1024**2):
-                out.write(piece)
-                progress(min(1, out.tell() / model.size))
-    if draft.stat().st_size < model.size:
-        raise ConnectionError("the download stopped early")
-    with draft.open("rb") as file:
-        right = hashlib.file_digest(file, "sha256").hexdigest() == model.sha256
-    if not right:
-        draft.unlink()
-        raise AnalysisError("The speech model arrived damaged. Try again.")
+def _get_main_file(model: SpeechModel, draft: Path, progress: Callable[[float], None]) -> None:
+    try:
+        fetch(lambda start: _open(model, MAIN_FILE, start), draft, model.size, model.sha256, progress)
+    except Damaged as e:
+        raise AnalysisError("The speech model arrived damaged. Try again.") from e
 
 
 def _open(model: SpeechModel, name: str, start: int = 0):

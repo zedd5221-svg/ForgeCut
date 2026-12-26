@@ -1,0 +1,25 @@
+{
+  "id": "life",
+  "name": "A life",
+  "about": "The story of a person: portraits, dates and quotes on dark pages",
+  "look": "night",
+  "accent": "#E9C15A",
+  "page": "#1B1620",
+  "other": "#EFE6D8",
+  "land": "#E9C15A",
+  "map": "dark",
+  "pattern": "none",
+  "print": "two",
+  "font": "Georgia",
+  "often": [
+    "portrait",
+    "timeline",
+    "quote",
+    "year"
+  ],
+  "shape": "9:16",
+  "music": "calm",
+  "voice": "bf_emma",
+  "speed": 0.95,
+  "text": "Marie Curie\n\nMarie Curie was born in Warsaw in 1867. In 1891 she moved to Paris, because women could not study at the university at home.\nIn 1903 she won the Nobel Prize in Physics. In 1911 she won the Nobel Prize in Chemistry.\nNobody before her had won it two times. In the First World War, she drove to the hospitals with X-ray machines in her car."
+}

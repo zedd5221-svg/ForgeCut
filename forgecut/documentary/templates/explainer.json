@@ -1,0 +1,18 @@
+{
+  "id": "explainer",
+  "name": "Explainer",
+  "about": "Paper, night maps and red marks. Good for almost every subject",
+  "look": "paper",
+  "accent": "",
+  "pattern": "grid",
+  "print": "bw",
+  "often": [
+    "share",
+    "headline"
+  ],
+  "shape": "9:16",
+  "music": "curious",
+  "voice": "am_michael",
+  "speed": 1.0,
+  "text": "How coffee went around the world\n\nCoffee comes from Ethiopia. From there it was carried to Yemen, and people drank it to stay awake.\nIn the 1690s, Dutch ships carried coffee plants from India to Indonesia.\nToday, Brazil grows about 1 in 3 of all coffee beans in the world.\nPeople drink about 2 billion cups every day.\nOne small bean changed the mornings of the world."
+}

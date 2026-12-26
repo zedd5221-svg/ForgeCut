@@ -19,6 +19,11 @@ MEANS_ELSE = {  # places with the name of something that is said more often
     "world", "internet", "university city", "independence", "liberty", "enterprise", "commerce", "paradise", "hope", "home", "moon", "mars", "war", "peace", "young", "old", "new", "big", "large", "long", "great", "after", "before", "during", "when", "where", "how", "what", "who", "all", "every", "even", "still", "because", "its", "his", "her", "their", "our", "my", "your", "will", "can", "as", "by", "on", "for", "from", "with", "if", "let", "just",
     "ang", "sa", "ng", "mga", "si", "ito", "at", "ay", "kung", "dito", "noong", "para", "pero", "hindi", "isang", "bakit", "ano", "sino", "rizal", "aurora", "quirino", "roxas", "marcos", "quezon", "magsaysay", "laurel", "mabini", "bonifacio", "luna", "legazpi", "washington", "philadelphia museum", "male", "natal", "chief", "army", "navy", "sea", "bay", "island", "islands", "lake", "river", "center", "valley", "hill", "park", "street", "road", "beach", "point",
 }  # fmt: skip
+NO_PERSON = {  # a name with one of these is of a place, a group or a thing
+    "war", "sea", "empire", "party", "university", "company", "world", "street", "church", "act", "treaty", "republic", "bank", "airport", "ocean", "island", "islands", "city", "bay", "river", "state", "states",
+    "army", "government", "congress", "senate", "revolution", "museum", "association", "mount", "mountain", "mountains", "mt", "volcano", "lake", "cape", "port", "gulf", "strait", "desert", "forest", "valley", "park", "beach",
+    "bridge", "tower", "wall", "temple", "palace", "castle", "fort", "road", "canal", "dam", "station", "prize", "award", "cup", "league", "games", "festival", "school", "college", "hospital", "institute", "council", "court",
+}  # fmt: skip
 PEOPLES = {  # of a country, by the word for its people or its language
     "filipino": "PHL", "filipinos": "PHL", "filipina": "PHL", "philippine": "PHL", "pilipino": "PHL", "pinoy": "PHL", "spanish": "ESP", "spaniards": "ESP", "espanyol": "ESP", "american": "USA", "americans": "USA", "amerikano": "USA", "japanese": "JPN", "hapones": "JPN", "chinese": "CHN", "british": "GBR", "french": "FRA", "german": "DEU",
     "germans": "DEU", "russian": "RUS", "russians": "RUS", "indian": "IND", "indians": "IND", "korean": "KOR", "koreans": "KOR", "mexican": "MEX", "mexicans": "MEX", "italian": "ITA", "italians": "ITA", "dutch": "NLD", "portuguese": "PRT", "vietnamese": "VNM", "indonesian": "IDN", "malaysian": "MYS", "thai": "THA", "brazilian": "BRA", "canadian": "CAN",
@@ -279,7 +284,7 @@ def people_in(s: Sentence, places: Sequence[Here]) -> list[tuple[str, int]]:
         while words and (plain(words[0]) in COMMON | set(MONTHS) or plain(words[0]) in ("the",)):
             words, start = words[1:], start + 1
         titled = bool(words) and plain(words[0]) in TITLES
-        group = any(plain(w) in ("war", "sea", "empire", "party", "university", "company", "world", "street", "church", "street", "act", "treaty", "republic", "bank", "airport", "ocean", "island", "islands", "city", "bay", "river", "state", "states", "army", "government", "congress", "senate", "revolution", "museum", "association") for w in words)
+        group = any(plain(w) in NO_PERSON for w in words)
         if 2 <= len(words) <= 4 and not group and not all(w.isupper() for w in words) and (titled or len([w for w in words if plain(w) not in TITLES]) >= 2):
             found.append((" ".join(f"{w}." if w.lower() in ("dr", "mr", "mrs", "ms", "gen", "prof", "pres", "sen", "jr", "sr") else w for w in words), start))
         n = max(end, n + 1)

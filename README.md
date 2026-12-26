@@ -179,10 +179,27 @@ Give ForgeCut a text, a video or a sound, and it makes an explainer video of it:
 
 ![A documentary made of a text](docs/documentary.png)
 
-1. **Paste a text**, or choose **A video or a sound**. A text is read aloud by a voice on this PC. In a video with a speaker, the pictures come over the strongest sentences, and the speaker is seen in between.
+1. **Choose a template**, or leave it to chance. Then **paste a text**, or choose **A video or a sound**. A text is read aloud by a voice on this PC. In a video with a speaker, the pictures come over the strongest sentences, and the speaker is seen in between.
 2. Press **Make my documentary**. Every sentence becomes a scene: "from Manila to Acapulco" is a route on a map, "12% of the people" is 12 of 100 dots, and three years with numbers are a chart.
 3. **Click a scene** on the right to show it in another way, change its words, or choose your own picture for it. **Make another one** gives other scenes for the same words.
 4. Press **Use it**. Every map, page, chart, label, sound and subtitle is now a layer of its own on the timeline.
+
+### Templates
+
+![The templates](docs/templates.png)
+
+A template decides the colors, letters, maps, scenes, music, voice and shape. **8 of them come with ForgeCut:** Explainer, History, In numbers, A place, A life, How it works, Local news, and Kasaysayan in Tagalog. Each has an example text, so you can press **Make my documentary** at once and see how it works. The **Example text** button puts it in later, and Ctrl+Z brings your own text back.
+
+- **Make your own:** change anything, also under **More of the look** (pages, maps, letters, and which scenes come more often or never). Then press **Save mine…** and give it a name. It is in the list from then on. Save it under the same name to change it.
+- **Give it to others:** press **Choose…**, select it, and press **Save as a file…**. It is one small file, with its example text. It holds no pictures, videos or keys.
+- **Add one from somebody:** press **Add from a file…**, or drop the file on the window. It holds only choices, so it can't run anything. A damaged or foreign file is refused.
+- **Add one to ForgeCut itself,** for everyone who downloads it: put the file in `forgecut/documentary/templates`, and give it the same `id` as its file name, such as `"id": "travel"` in `travel.json`. It needs no code.
+
+### Natural voices
+
+The first time, press **Get the natural voices** below the voice. ForgeCut downloads them once (125 MB, from GitHub and PyPI), checks them, and then they work without internet. Until then, a voice of Windows reads the text.
+
+### Good to know about documentaries
 
 - **Nothing is sent anywhere.** The voice, the map of the world, the drawings, the music and the sounds are all on this drive, and no AI service is needed.
 - **Choices:** 6 looks, your own color, 4 shapes, 10 voices and those of Windows, how fast they speak, 3 moods of music, and how much of a video is covered. ForgeCut makes the music and the sounds itself, so they are free to use.
@@ -265,8 +282,8 @@ Press **Export** and choose a size. The video is saved as an MP4. Subtitles can 
 ## Good to know
 
 - Your original videos are never changed. A `.forgecut` project only points to them.
-- The maps are made with free data of [Natural Earth](https://www.naturalearthdata.com). The voices are [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) (Apache 2.0) with [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (GPL 3). They are in `data/models/voice`. Without them, a voice of Windows reads the text.
-- Settings, preview copies, speech models, analysis results, your own effects and genres, what is always in your resources, unsaved work and the log are in the `data` folder here. Deleting it only resets the app.
+- The maps are made with free data of [Natural Earth](https://www.naturalearthdata.com). The voices are [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) (Apache 2.0) with [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (GPL 3). They are not a part of ForgeCut: the button **Get the natural voices** puts them in `data/models/voice`.
+- Settings, preview copies, speech models, analysis results, your own effects, genres and templates, what is always in your resources, unsaved work and the log are in the `data` folder here. Deleting it only resets the app.
 
 ## Tests
 

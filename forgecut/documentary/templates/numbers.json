@@ -1,0 +1,25 @@
+{
+  "id": "numbers",
+  "name": "In numbers",
+  "about": "Clear white pages with charts, dots and large numbers",
+  "look": "light",
+  "accent": "#0E8F6E",
+  "land": "#0E8F6E",
+  "pattern": "dots",
+  "print": "dots",
+  "often": [
+    "columns",
+    "line",
+    "share",
+    "number",
+    "compare"
+  ],
+  "never": [
+    "headline"
+  ],
+  "shape": "1:1",
+  "music": "curious",
+  "voice": "af_heart",
+  "speed": 1.05,
+  "text": "Eight billion people\n\nIn 1950 there were 2.5 billion people, in 1987 there were 5 billion, and in 2022 there were 8 billion.\nAbout 60% of all people live in Asia.\nIndia has 1.4 billion people, while Brazil has 0.2 billion people.\nMore than half of all people live in cities now. How many of us will there be when you are old?"
+}

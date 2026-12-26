@@ -35,13 +35,22 @@ class Wishes:
     source: str = ""
     captions: bool = True
     cover: str = "normal"  # only for a video with a speaker
+    page: str = ""  # colors
+    other: str = ""
+    land: str = ""
+    map: str = ""
+    font: str = ""
+    pattern: str = ""
+    print: str = ""
+    often: tuple[str, ...] = ()  # kinds of scenes
+    never: tuple[str, ...] = ()
 
 
 def design_of(wishes: Wishes, shape: Format) -> Design:
     chance = random.Random(wishes.seed * 7 + 3)
     look, pattern, print_ = chance.choice(tuple(LOOKS)), chance.choice(("grid", "grid", "dots", "lines")), chance.choice(("bw", "bw", "dots", "two"))
     ratio = shape.width / shape.height
-    return Design(wishes.look or look, wishes.accent, ratio < 0.9, 0.9 <= ratio < 1.2, wishes.captions, wishes.source, pattern, print_)
+    return Design(wishes.look or look, wishes.accent, ratio < 0.9, 0.9 <= ratio < 1.2, wishes.captions, wishes.source, wishes.pattern or pattern, wishes.print or print_, wishes.page, wishes.other, wishes.land, wishes.map, wishes.font)
 
 
 def line_starts(plan: EditPlan, found: dict[str, Analysis]) -> list[float]:
@@ -86,7 +95,7 @@ def ground_of_plan(plan: EditPlan, media: dict[str, MediaItem], found: dict[str,
 
 
 def scenes_for(ground: Ground, wishes: Wishes, own: Sequence[Own] = ()) -> tuple[Scene, ...]:
-    return storyboard(ground.beats, ground.length, wishes.seed, own, MOST[wishes.cover] if ground.speaker else None, wishes.title.strip())
+    return storyboard(ground.beats, ground.length, wishes.seed, own, MOST[wishes.cover] if ground.speaker else None, wishes.title.strip(), wishes.often, wishes.never)
 
 
 def is_ours(layer: Layer) -> bool:

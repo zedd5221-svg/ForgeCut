@@ -1,0 +1,28 @@
+{
+  "id": "how_it_works",
+  "name": "How it works",
+  "about": "Friendly pages with drawings, points and boxes, for school or a product",
+  "look": "light",
+  "accent": "#7A3FF2",
+  "page": "#F6F2FF",
+  "other": "#2A1B52",
+  "land": "#7A3FF2",
+  "map": "light",
+  "pattern": "dots",
+  "print": "color",
+  "font": "Trebuchet MS",
+  "often": [
+    "things",
+    "list",
+    "boxes",
+    "number"
+  ],
+  "never": [
+    "timeline"
+  ],
+  "shape": "16:9",
+  "music": "curious",
+  "voice": "am_puck",
+  "speed": 1.05,
+  "text": "Why it rains\n\nThe sun warms the sea. A little water rises into the air, and we can't see it.\nHigh up it is cold. There, the water becomes a cloud.\nWater comes in three ways: ice, water and steam.\nWhen the drops in a cloud are heavy, they fall. That is rain, and rivers carry it back to the sea."
+}

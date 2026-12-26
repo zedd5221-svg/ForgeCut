@@ -1,0 +1,24 @@
+{
+  "id": "kasaysayan",
+  "name": "Kasaysayan",
+  "about": "Sa Tagalog, na walang boses: mga salita, mapa at petsa sa screen",
+  "look": "paper",
+  "accent": "#1C5BB8",
+  "page": "#FBF3DF",
+  "other": "#7A1420",
+  "land": "#F2B91D",
+  "map": "night",
+  "pattern": "grid",
+  "print": "two",
+  "often": [
+    "map",
+    "year",
+    "timeline",
+    "headline"
+  ],
+  "shape": "9:16",
+  "music": "serious",
+  "voice": "silent",
+  "speed": 0.9,
+  "text": "Ang araw ng kalayaan\n\nNoong 1521, dumating si Ferdinand Magellan sa Pilipinas.\nNoong Hunyo 12, 1898, idineklara ang kalayaan sa Kawit, Cavite.\nNoong 1946, kinilala ng Amerika ang kalayaan ng bansa.\nNgayon, mahigit 110 milyong tao ang nakatira sa Pilipinas."
+}

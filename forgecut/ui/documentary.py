@@ -30,9 +30,13 @@ from ..core.process import Run, python_exe
 from ..core.settings import Settings
 from ..documentary import make, sounds
 from ..documentary.director import KINDS, LOOKS, Scene, main_text, replaced
+from ..documentary.getting import Stopped, get_voices, whole_size
 from ..documentary.make import MOST, SHAPES, Ground, Wishes
 from ..documentary.speak import LONGEST, SILENT, WINDOWS, SpeakJob, windows_voices
-from ..documentary.voice import KNOWN, NORMAL, ready
+from ..documentary.template import FINE, STYLE, Template, TemplateError, all_templates, is_own, save_own
+from ..documentary.voice import KNOWN, NORMAL, VoiceError, ready
+from ..fx.documentary import PATTERNS, PRINTS
+from ..fx.maps import CAPS, MAPS
 from ..media.probe import AUDIO_TYPES, IMAGE_TYPES, VIDEO_TYPES, MediaError, probe
 from ..plan.schema import EditPlan, Format
 from ..plan.timing import Arrangement
@@ -45,7 +49,8 @@ from .analysis import STEPS, LanguageBox, TimeList
 from .coding import SHAPE_NAMES, Base, Stage, _card, _row
 from .fields import Field
 from .icons import icon
-from .subtitles import Choice, ColorButton, Slide
+from .subtitles import Choice, ColorButton, FontBox, Slide
+from .templates import FREE, Kinds, Pictures, TemplateGallery, Thumb
 from .widgets import Button, Notice, OneLine, clock, file_size, label
 
 log = logging.getLogger(__name__)
@@ -109,6 +114,8 @@ class DocumentaryWindow(QDialog):
     _voice_line = Signal(object, str)  # Run, text
     _voice_ended = Signal(object, int, str)
     _voices_found = Signal(object)
+    _getting = Signal(float)  # how much of the natural voices is there
+    _got = Signal(str)  # they are there, or what went wrong
     _read = Signal(int, object, object, object)  # round, MediaItem, Analysis, its sound
     _arranged = Signal(int, object, object)  # round, Ground or None, pictures
     _tune_ready = Signal(object, object)  # key, sound
@@ -137,12 +144,19 @@ class DocumentaryWindow(QDialog):
         self._began = False  # it listens because this window asked for it
         self._picture_for = -1  # the scene that waits for a file
         self._windows: list[str] | None = None
+        self._stop_getting: threading.Event | None = None  # there while the natural voices are downloaded
+        self.template = FREE  # what was chosen last
+        self._fine: dict = {}  # the part of the look that is under "More of the look", see `FINE`
+        self.pictures = Pictures(self)
+        self.gallery: TemplateGallery | None = None
         self._read.connect(self._heard)
         self._arranged.connect(self._ground_ready)
         self._tune_ready.connect(self._tune_arrived)
         self._voice_line.connect(self._voice_said)
         self._voice_ended.connect(self._voice_stopped)
         self._voices_found.connect(self._show_windows)
+        self._getting.connect(lambda share: self._get_bar.setValue(round(1000 * share)))
+        self._got.connect(self._voices_here)
         analyzer.changed.connect(self._analysis_changed)
         analyzer.failed.connect(self._analysis_failed)
         self.player = EditPlayer(self)
@@ -162,6 +176,8 @@ class DocumentaryWindow(QDialog):
         column.setSpacing(12)
         column.addLayout(sides, 1)
         column.addLayout(self._make_bottom())
+        for button in self.findChildren(Button):  # Enter in a line of text presses no button
+            button.setAutoDefault(False)
         self._load()
 
     # Building the window
@@ -173,6 +189,7 @@ class DocumentaryWindow(QDialog):
         column.setSpacing(10)
         self.notice = Notice()
         column.addWidget(self.notice)
+        self._make_template(column)
 
         self.source = Choice("Made from")
         self.source.addItem("A text or information", "text")
@@ -187,7 +204,20 @@ class DocumentaryWindow(QDialog):
         self.text.files.connect(self.take_path)
         self.long = label("", "hint", wrap=True)
         self.voice = Choice("Voice")
-        self.voice.activated.connect(lambda _: self._text_changed())
+        self.voice.activated.connect(lambda _: self._voice_chosen())
+        self.example = Button("Example text", "note", tip="Puts in the text of the template. Ctrl+Z in the text brings yours back")
+        self.example.clicked.connect(self._put_example)
+        self.get = Button(f"Get the natural voices ({file_size(whole_size())})", "download", tip="Ten voices that sound like people. They are downloaded once, from GitHub and PyPI, and then work without internet")
+        self.get.clicked.connect(self._get_voices)
+        self._get_bar = QProgressBar(maximum=1000, textVisible=False)
+        cancel = Button("Cancel")
+        cancel.clicked.connect(lambda: self._stop_getting.set() if self._stop_getting else None)
+        self._getting_line = QWidget()
+        getting = QVBoxLayout(self._getting_line)
+        getting.setContentsMargins(0, 0, 0, 0)
+        getting.setSpacing(5)
+        getting.addWidget(label("Getting the natural voices. You can go on meanwhile.", "muted", wrap=True))
+        getting.addLayout(_row(self._get_bar, cancel))
         self.speed = Field("Speed of the voice", 0.7, 1.35, 1.0, 100, " %", long_name=True)
         self.speed.changed.connect(lambda _: self._text_changed())
         self.read = Button("Make my documentary", "magic", primary=True, tip="Reads the text aloud and makes a picture for every sentence")
@@ -196,7 +226,9 @@ class DocumentaryWindow(QDialog):
         texts = QVBoxLayout(self._texts)
         texts.setContentsMargins(0, 0, 0, 0)
         texts.setSpacing(7)
-        for part in (self.text, self.long, self.voice, self.speed, self.read):
+        texts.addWidget(self.text)
+        texts.addLayout(_row(self.long, self.example))
+        for part in (self.voice, self.get, self._getting_line, self.speed, self.read):
             texts.addWidget(part)
 
         self.file_name = OneLine("muted")
@@ -240,7 +272,10 @@ class DocumentaryWindow(QDialog):
         for key, name in SHAPE_NAMES.items():
             self.shapes.addItem(name, key)
         self.shapes.activated.connect(lambda _: self._arrange())
-        _card("Look", self.look, _row(label("Strong color", "muted"), self.accent, self.usual), self.shapes, column=column)
+        self.more_look = Button("More of the look", "down", tip="Pages, maps, letters, and which scenes you want")
+        self.more_look.setCheckable(True)
+        self.more_look.toggled.connect(self._show_finer)
+        _card("Look", self.look, _row(label("Strong color", "muted"), self.accent, self.usual), self.shapes, self.more_look, self._make_finer(), column=column)
 
         self.title, self.credit = QLineEdit(maxLength=90), QLineEdit(maxLength=90)
         for box, name, text in ((self.title, "Title", "Title at the beginning, or nothing"), (self.credit, "Source", "Where the numbers are from, or nothing")):
@@ -280,6 +315,75 @@ class DocumentaryWindow(QDialog):
         scroll.setWidget(inside)
         scroll.setFixedWidth(376)
         return scroll
+
+    def _make_template(self, column: QVBoxLayout) -> None:
+        """What everything begins with, and saving your own."""
+        self.thumb = Thumb(self.pictures)
+        self.template_name, self.template_about = OneLine("emptyTitle", Qt.TextElideMode.ElideRight), label("", "hint", wrap=True)
+        texts = QVBoxLayout()
+        texts.setSpacing(2)
+        texts.addWidget(self.template_name)
+        texts.addWidget(self.template_about)
+        texts.addStretch()
+        top = _row(self.thumb, stretch=())
+        top.setSpacing(10)
+        top.addLayout(texts, 1)
+        self.choose_template = Button("Choose…", "grid", tip="Ready-made templates, yours, and those of others")
+        self.choose_template.clicked.connect(self._open_gallery)
+        self.back = Button(icon_name="reset", tip="As the template was")
+        self.back.clicked.connect(lambda: self.use_template(self.template))
+        self.save_template = Button("Save mine…", "save", tip="Everything that is chosen here becomes a template of your own")
+        self.save_template.clicked.connect(self._ask_name)
+        self.own_name = QLineEdit(maxLength=40, placeholderText="Name of your template")
+        self.own_name.setAccessibleName("Name of your template")
+        self.own_name.returnPressed.connect(self._save_template)
+        self.own_text = QCheckBox("With my text as its example")
+        self.own_text.setChecked(True)
+        save, cancel = Button("Save", primary=True), Button("Cancel")
+        save.clicked.connect(self._save_template)
+        cancel.clicked.connect(lambda: self._naming.hide())
+        self._naming = QWidget()
+        naming = QVBoxLayout(self._naming)
+        naming.setContentsMargins(0, 0, 0, 0)
+        naming.setSpacing(6)
+        naming.addLayout(_row(self.own_name, save, cancel))
+        naming.addWidget(self.own_text)
+        self._naming.hide()
+        _card("Template", top, _row(self.choose_template, self.save_template, self.back), self._naming, column=column)
+
+    def _make_finer(self) -> QWidget:
+        self.finer = QWidget()
+        column = QVBoxLayout(self.finer)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(7)
+        self.colors: dict[str, tuple[ColorButton, Button]] = {}
+        for key, name in (("page", "Page"), ("other", "Page now and then"), ("land", "Land on a map")):
+            button, usual = ColorButton(name), Button(icon_name="reset", tip="The color of the look")
+            button.picked.connect(lambda color, k=key: self._wish(**{k: color}))
+            usual.clicked.connect(lambda _=False, k=key: self._wish(**{k: ""}))
+            self.colors[key] = button, usual
+            column.addLayout(_row(label(name, "muted"), button, usual))
+        self.maps, self.pattern, self.print = Choice("Maps"), Choice("Pattern of the page"), Choice("Pictures are printed")
+        for box, key, name, usual, choices in ((self.maps, "map", "Maps", "As in the look", MAPS), (self.pattern, "pattern", "Pattern", "Left to chance", PATTERNS), (self.print, "print", "Pictures", "Left to chance", PRINTS)):
+            box.addItem(usual, "")
+            for value, shown in choices.items():
+                box.addItem(shown, value)
+            box.activated.connect(lambda _, b=box, k=key: self._wish(**{k: b.currentData()}))
+            column.addLayout(_row(label(name, "muted"), box, stretch=(1,)))
+        self.font_box, self.usual_font = FontBox("Letters"), Button(icon_name="reset", tip="The usual letters")
+        self.font_box.activated.connect(lambda _: self._wish(font=self.font_box.currentText()))
+        self.usual_font.clicked.connect(lambda: self._wish(font=""))
+        column.addLayout(_row(label("Letters", "muted"), self.font_box, self.usual_font, stretch=(1,)))
+        self.kinds = Kinds()
+        self.kinds.changed.connect(lambda often, never: self._wish(often=often, never=never))
+        column.addWidget(label("Scenes: a star comes more often, a cross never. Click to change.", "hint", wrap=True))
+        column.addWidget(self.kinds)
+        self.finer.hide()
+        return self.finer
+
+    def _show_finer(self, on: bool) -> None:
+        self.finer.setVisible(on)
+        self.more_look.setText("Less" if on else "More of the look")
 
     def _make_middle(self) -> QVBoxLayout:
         column = QVBoxLayout()
@@ -383,6 +487,8 @@ class DocumentaryWindow(QDialog):
         room = self.screen().availableGeometry() if self.screen() else None
         self.resize(min(1300, room.width() - 40) if room else 1300, min(820, room.height() - 60) if room else 820)
         self.open()
+        if self.from_text:
+            self.text.setFocus()
         if item is None and self.item is None and not self.text.toPlainText().strip():
             clips = Arrangement(base.plan).clips
             item = base.media.get(clips[0].edit.media_id) if clips else None
@@ -409,6 +515,8 @@ class DocumentaryWindow(QDialog):
     def close_player(self) -> None:
         """When the app closes."""
         self._round += 1
+        if self._stop_getting:
+            self._stop_getting.set()
         self._stop_voice(wait=True)
         self.player.close()
 
@@ -423,7 +531,10 @@ class DocumentaryWindow(QDialog):
 
     def take_path(self, path: Path) -> None:
         """Dropped or pasted here: a video, a sound, or a text file."""
-        if path.suffix.lower() in (".txt", ".md"):
+        if path.suffix.lower() == ".json":
+            self._open_gallery()
+            self.gallery.take(path)
+        elif path.suffix.lower() in (".txt", ".md"):
             try:
                 self.text.setPlainText(path.read_text(encoding="utf-8-sig", errors="replace")[: LONGEST + 1])
             except OSError:
@@ -434,7 +545,96 @@ class DocumentaryWindow(QDialog):
         elif path.suffix.lower() in FILES:
             self.path_given.emit(path)
         else:
-            self.notice.show_text("Drop a video, a sound or a text file here.")
+            self.notice.show_text("Drop a video, a sound, a text file or a template here.")
+
+    # Templates
+
+    def as_template(self) -> Template:
+        """Everything that is chosen now."""
+        chosen = {
+            "look": self.look.currentData() or "", "accent": self._accent, **self._fine, "captions": self.captions.isChecked(), "cover": self.cover.currentData(), "shape": self.shapes.currentData(),
+            "music": self.music.currentData() or "", "sounds": self.effects.isChecked(), "voice": self._wanted_voice, "speed": round(self.speed.box.value() / 100, 2),
+        }  # fmt: skip
+        return Template(id=self.template.id, name=self.template.name, about=self.template.about, text=self.template.text, **chosen)
+
+    def _open_gallery(self) -> None:
+        if self.gallery is None:
+            self.gallery = TemplateGallery(self.pictures, self)
+            self.gallery.chosen.connect(self.use_template)
+            self.gallery.finished.connect(lambda _: self._templates_seen())
+        self.player.pause()
+        self.gallery.open_for(self.template.id, self._is_example())
+
+    def _templates_seen(self) -> None:
+        """One that was deleted there is only what is chosen here."""
+        if self.template.id and self.template.id not in {t.id for t in all_templates()}:
+            self.template = FREE
+            self._show_template()
+
+    def _is_example(self) -> bool:
+        """The user has not written anything yet."""
+        text = self.text.toPlainText().strip()
+        return not text or text in {t.text.strip() for t in all_templates()}
+
+    def use_template(self, template: Template, with_text: bool = False) -> None:
+        """Everything that it says is put into the window. It can be changed afterwards."""
+        self.template = template
+        self._put_in(template)
+        if with_text:
+            self.source.setCurrentIndex(0)
+            self._put_example()
+        self._show_source()
+        if self.item is not None:
+            self._arrange()
+        else:
+            self._show_now()
+
+    def _put_example(self) -> None:
+        cursor = self.text.textCursor()
+        cursor.select(cursor.SelectionType.Document)
+        cursor.insertText(self.template.text)
+        cursor.setPosition(0)
+        self.text.setTextCursor(cursor)
+
+    def _put_in(self, chosen: Template) -> None:
+        self._showing = True
+        self._accent, self._fine = chosen.accent, {name: getattr(chosen, name) for name in FINE}
+        self.speed.show_value(chosen.speed)
+        for box, value in ((self.look, chosen.look), (self.shapes, chosen.shape), (self.cover, chosen.cover), (self.music, chosen.music)):
+            box.setCurrentIndex(max(0, box.findData(value)))
+        self.captions.setChecked(chosen.captions)
+        self.effects.setChecked(chosen.sounds)
+        self._showing = False
+        self._fill_voices(chosen.voice)
+
+    def _show_template(self) -> None:
+        now = self.as_template()
+        changed = now != self.template.model_copy(update={"id": now.id})
+        self.thumb.show_template(now)
+        self.template_name.setText(f"{self.template.name}, changed" if changed and self.template.id else self.template.name if not changed else "My own choice")
+        self.template_about.setText(self.template.about if self.template.id or not changed else "Save it to use it again")
+        self.back.setVisible(changed)
+        self.example.setVisible(bool(self.template.text) and self.text.toPlainText().strip() != self.template.text.strip())
+
+    def _ask_name(self) -> None:
+        self._naming.show()
+        self.own_name.setText(self.template.name if is_own(self.template.id) else "")
+        self.own_text.setVisible(bool(self.text.toPlainText().strip()))
+        self.own_name.setFocus()
+
+    def _save_template(self) -> None:
+        if not self.own_name.text().strip():
+            self.own_name.setFocus()
+            return
+        text = self.text.toPlainText().strip()[:LONGEST] if self.own_text.isChecked() else ""
+        about = self.template.about if is_own(self.template.id) else f"Made from {self.template.name}" if self.template.id else "My own"
+        try:
+            self.template = save_own(self.as_template().model_copy(update={"text": text}), self.own_name.text(), about)
+        except TemplateError as e:
+            self.notice.show_text(str(e))
+            return
+        self._naming.hide()
+        self._show_template()
 
     # What it is made from
 
@@ -543,6 +743,7 @@ class DocumentaryWindow(QDialog):
         self.read.setEnabled(bool(re.search(r"\w", text)) and not link and len(text) <= LONGEST and self.run is None and not (same and self.versions))
         self.read.setText("Make it with this text" if self.versions and self._spoken else "Make my documentary")
         self.speed.setEnabled(self.voice.currentData() is not None)
+        self._show_template()
 
     def speak(self) -> None:
         """Reads the text aloud in a program of its own."""
@@ -609,8 +810,38 @@ class DocumentaryWindow(QDialog):
 
     def _show_windows(self, voices: list[str]) -> None:
         self._windows = voices
-        chosen = self.voice.currentData()
-        self._fill_voices(chosen if chosen else self._wanted_voice)
+        self._fill_voices(self._wanted_voice)
+
+    def _voice_chosen(self) -> None:
+        self._wanted_voice = self.voice.currentData()
+        self._text_changed()
+
+    def _get_voices(self) -> None:
+        """The natural voices, for a PC that doesn't have them yet. It goes on when this window is closed."""
+        self.notice.hide()
+        self._stop_getting = stop = threading.Event()
+        self._get_bar.setValue(0)
+
+        def work():
+            try:
+                get_voices(lambda share: _tell(self._getting, share), stop)
+                _tell(self._got, "")
+            except Stopped:
+                _tell(self._got, "")
+            except VoiceError as e:
+                _tell(self._got, str(e))
+            except Exception:  # noqa: BLE001 - the window must hear about it
+                log.exception("The voices could not be downloaded")
+                _tell(self._got, "The voices could not be downloaded. The log has details.")
+
+        threading.Thread(target=work, daemon=True, name="voices").start()
+        self._fill_voices(self._wanted_voice)
+
+    def _voices_here(self, problem: str) -> None:
+        self._stop_getting = None
+        if problem:
+            self.notice.show_text(problem)
+        self._fill_voices(self._wanted_voice)
 
     def _fill_voices(self, chosen: str) -> None:
         self._showing = True
@@ -624,6 +855,8 @@ class DocumentaryWindow(QDialog):
         self._wanted_voice = chosen
         self.voice.setCurrentIndex(max(0, self.voice.findData(chosen)))
         self._showing = False
+        self.get.setVisible(not ready() and self._stop_getting is None)
+        self._getting_line.setVisible(self._stop_getting is not None)
         self._text_changed()
 
     # A file of the user
@@ -770,7 +1003,7 @@ class DocumentaryWindow(QDialog):
         return self.versions[self.at] if self.versions else None
 
     def _wishes(self, seed: int) -> Wishes:
-        return Wishes(seed, self.look.currentData() or "", self._accent, self.title.text().strip(), self.credit.text().strip(), self.captions.isChecked(), self.cover.currentData())
+        return Wishes(seed, self.look.currentData() or "", self._accent, self.title.text().strip(), self.credit.text().strip(), self.captions.isChecked(), self.cover.currentData(), **self._fine)
 
     @property
     def design(self) -> make.Design:
@@ -808,13 +1041,14 @@ class DocumentaryWindow(QDialog):
             return
         if "accent" in changes:
             self._accent = changes["accent"]
+        self._fine |= {k: v for k, v in changes.items() if k in FINE}
         if self.now is None or self.ground is None:
             self._show_colors()
             return
         new = replace(self.now.wishes, **changes)
         if new == self.now.wishes:
             return
-        if changes.keys() <= {"look", "accent", "source"}:  # the same scenes
+        if changes.keys() <= {"source", *STYLE} - {"often", "never", "captions", "cover"}:  # the same scenes
             self.versions[self.at] = replace(self.now, wishes=new)
             self._show_now()
         else:
@@ -829,7 +1063,7 @@ class DocumentaryWindow(QDialog):
             self.title.setText(wishes.title)
             self.credit.setText(wishes.source)
             self.cover.setCurrentIndex(max(0, self.cover.findData(wishes.cover)))
-            self._accent = wishes.accent
+            self._accent, self._fine = wishes.accent, {name: getattr(wishes, name) for name in FINE}
             self._showing = False
             self._show_now()
 
@@ -930,9 +1164,19 @@ class DocumentaryWindow(QDialog):
 
     def _show_colors(self) -> None:
         wishes = self.now.wishes if self.now else self._wishes(1)
-        look = make.design_of(wishes, Format(width=1080, height=1920, fps=30)).look
+        design = make.design_of(wishes, Format(width=1080, height=1920, fps=30))
+        look = design.look
         self.accent.set_color(self._accent or LOOKS[look].accent)
         self.usual.setEnabled(bool(self._accent))
+        for key, (button, usual) in self.colors.items():
+            button.set_color(getattr(design.of, key) if key != "land" else self._fine["land"] or self._accent or design.of.land)
+            usual.setEnabled(bool(self._fine[key]))
+        for box, key in ((self.maps, "map"), (self.pattern, "pattern"), (self.print, "print")):
+            box.setCurrentIndex(max(0, box.findData(self._fine[key])))
+        self.font_box.show_font(self._fine["font"] or CAPS)
+        self.usual_font.setEnabled(bool(self._fine["font"]))
+        self.kinds.show_kinds(self._fine["often"], self._fine["never"])
+        self._show_template()
         self.look.setItemText(0, f"Surprise me ({LOOKS[look].name})" if self.now and not wishes.look else "Surprise me")
 
     def _fit_picture(self) -> None:
@@ -1075,26 +1319,24 @@ class DocumentaryWindow(QDialog):
 
     def _keep(self) -> None:
         """What the next one starts with."""
-        kept = {
-            "text": self.text.toPlainText()[:LONGEST], "voice": self.voice.currentData() or NORMAL, "speed": self.speed.box.value(), "look": self.look.currentData(), "shape": self.shapes.currentData(), "captions": self.captions.isChecked(),
-            "cover": self.cover.currentData(), "mine": self.mine.isChecked(), "music": self.music.currentData(), "sounds": self.effects.isChecked(), "cut": self.cut.isChecked(),
-        }  # fmt: skip
+        chosen = self.as_template().model_dump(mode="json", exclude={"id", "name", "about", "text"})
+        kept = {"text": self.text.toPlainText()[:LONGEST], "mine": self.mine.isChecked(), "cut": self.cut.isChecked(), "template": self.template.id, "chosen": chosen}
         self._settings.set("documentary_window", kept)
 
     def _load(self) -> None:
         kept = self._settings.get("documentary_window", {})
         kept = kept if isinstance(kept, dict) else {}
-        self._accent, self._tune, self._wanted_voice = "", None, NORMAL
+        self._tune, chosen = None, kept.get("chosen")
+        self.template = next((t for t in all_templates() if t.id == kept.get("template")), FREE)
+        try:
+            now = Template(name="Kept", **chosen) if isinstance(chosen, dict) else self.template
+        except (ValueError, TypeError):  # from another version of ForgeCut
+            now = self.template
         self._showing = True
         self.text.setPlainText(str(kept.get("text", "")))
-        speed = kept.get("speed", 100)
-        self.speed.show_value(min(1.35, max(0.7, speed / 100)) if isinstance(speed, (int, float)) else 1.0)
-        for box, name, normal in ((self.look, "look", ""), (self.shapes, "shape", "9:16"), (self.cover, "cover", "normal"), (self.music, "music", "curious")):
-            box.setCurrentIndex(max(0, box.findData(kept.get(name, normal))))
-        for box, name in ((self.captions, "captions"), (self.mine, "mine"), (self.effects, "sounds"), (self.cut, "cut")):
-            box.setChecked(kept.get(name) is not False)
-        self._showing = False
-        self._fill_voices(str(kept.get("voice", NORMAL)))
+        self.mine.setChecked(kept.get("mine") is not False)
+        self.cut.setChecked(kept.get("cut") is not False)
+        self._put_in(now)
         self._show_now()
         self._show_source()
 

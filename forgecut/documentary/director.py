@@ -8,6 +8,7 @@ import random
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 
 from ..auto.effects import COMMON
 from ..auto.graphics import Sentence, find_lists
@@ -15,13 +16,15 @@ from ..auto.overlays import Own
 from ..auto.speech import END, plain
 from ..auto.things import find_thing, forms
 from ..fx.documentary import INK, PAPER, RED, YELLOW
+from ..fx.kinds import KINDS as EFFECTS
 from ..fx.writing import ink_on
 from ..world import atlas
-from . import MAP_GROUND
+from . import MAP_GROUND, is_light
 from .facts import Facts, Figure, bare, facts_of, strong_words
 
 LONG, TOO_LONG, SHORT = 6.2, 9.0, 1.8  # seconds of a beat
 OVER = 0.4  # seconds in which the next page comes over the one before
+PRINTED = ("doc_headline", "doc_quote")  # these look like print, whatever font the rest has
 FIRST = 0.12  # a chart never starts at the same moment as its page, or it could end up below it
 
 KINDS = {
@@ -54,6 +57,39 @@ LOOKS = {
 }
 
 
+@lru_cache(maxsize=256)
+def look_with(name: str, page: str = "", other: str = "", land: str = "", ground: str = "") -> Look:
+    """A look with some colors of the user. The lines and the marker go with the page."""
+    look = LOOKS[name]
+    if page:
+        dark = not is_light(page)
+        look = replace(look, page=page, lines=_between(page, "#FFFFFF" if dark else "#4A4030", 0.3), dark=dark, marker=look.marker if dark == look.dark else "#8A5A00" if dark else YELLOW)
+    return replace(look, other=other or look.other, land=land or look.land, map=ground or look.map)
+
+
+def _between(one: str, two: str, share: float) -> str:
+    return "#" + "".join(f"{round(int(one[n : n + 2], 16) * (1 - share) + int(two[n : n + 2], 16) * share):02X}" for n in (1, 3, 5))
+
+
+def _light(color: str) -> float:
+    parts = [int(color[n : n + 2], 16) / 255 for n in (1, 3, 5)]
+    return sum(w * (p / 12.92 if p <= 0.04 else ((p + 0.055) / 1.055) ** 2.4) for w, p in zip((0.2126, 0.7152, 0.0722), parts))
+
+
+@lru_cache(maxsize=512)
+def seen_on(color: str, ground: str) -> str:
+    """The color, or a darker or lighter one of its kind when it can hardly be seen on this ground."""
+
+    def apart(one: str) -> float:
+        a, b = _light(one), _light(ground)
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+    if apart(color) >= 1.9:
+        return color
+    to = INK if is_light(ground) else "#FFFFFF"
+    return next((made for n in range(1, 11) if apart(made := _between(color, to, n / 10)) >= 3), to)
+
+
 @dataclass(frozen=True)
 class Design:
     """How all scenes look."""
@@ -66,10 +102,15 @@ class Design:
     source: str = ""
     pattern: str = "grid"
     print: str = "bw"
+    page: str = ""  # these colors, the map and the font are the user's, instead of those of the look
+    other: str = ""
+    land: str = ""
+    map: str = ""
+    font: str = ""
 
     @property
     def of(self) -> Look:
-        return LOOKS[self.look]
+        return look_with(self.look, self.page, self.other, self.land, self.map)
 
     @property
     def strong(self) -> str:
@@ -228,8 +269,9 @@ def with_marks(s: Sentence, strong: set[int]) -> str:
 # --- what to show ---
 
 
-def storyboard(beats: Sequence[Beat], length: float, seed: int = 0, own: Sequence[Own] = (), over: float | None = None, title: str = "") -> tuple[Scene, ...]:
-    """A scene for every beat. `over` is for a video with a speaker: the share of it that may be covered, at most."""
+def storyboard(beats: Sequence[Beat], length: float, seed: int = 0, own: Sequence[Own] = (), over: float | None = None, title: str = "", often: Sequence[str] = (), never: Sequence[str] = ()) -> tuple[Scene, ...]:
+    """A scene for every beat. `over` is for a video with a speaker: the share of it that may be covered, at most.
+    `often` and `never` are kinds of scenes."""
     if not beats:
         return ()
     chance, scenes = random.Random(seed), []
@@ -241,13 +283,13 @@ def storyboard(beats: Sequence[Beat], length: float, seed: int = 0, own: Sequenc
     for a, b in zip(beats, beats[1:]):
         edges.append(max(a.end - 0.05, b.start - 0.14) if b.start - a.end < 1.2 or over is None else b.start - 0.14)
     ends = [*edges[1:], length]
-    shows = None if over is None else _covered(beats, edges, ends, over, chance, bool(title), len(named) > 0)
+    shows = None if over is None else _covered(beats, edges, ends, over, chance, bool(title), often, never)
     for n, beat in enumerate(beats):
         start, end = edges[n], max(edges[n] + 0.4, ends[n])
         if over is not None:
             end = min(end, beat.end + 0.7)
         picture = _picture_of(beat, named, used)
-        scores = _scores(beat, seen, people, event, picture is not None, bool(others), used)
+        scores = _liked(_scores(beat, seen, people, event, picture is not None, bool(others), used), often, never)
         for k, scene in enumerate(reversed(scenes[-4:])):
             if scene.kind in scores and scene.kind != "speaker":
                 scores[scene.kind] -= (1.5, 0.8, 0.4, 0.2)[k]
@@ -279,10 +321,10 @@ def storyboard(beats: Sequence[Beat], length: float, seed: int = 0, own: Sequenc
     return tuple(scenes)
 
 
-def _covered(beats: Sequence[Beat], edges: Sequence[float], ends: Sequence[float], share: float, chance: random.Random, title: bool, named: bool) -> set[int]:
+def _covered(beats: Sequence[Beat], edges: Sequence[float], ends: Sequence[float], share: float, chance: random.Random, title: bool, often: Sequence[str], never: Sequence[str]) -> set[int]:
     """Which beats of a video get a scene: the ones with the most to show. In between the speaker is seen again."""
     whole = ends[-1]
-    worth = [max(_scores(b, set(), (), ("", ""), False, False, ()).values()) + chance.uniform(-0.5, 0.5) for b in beats]
+    worth = [max(_liked(_scores(b, set(), (), ("", ""), False, False, ()), often, never).values()) + chance.uniform(-0.5, 0.5) for b in beats]
     done, used = set(), 0.0
     for n in sorted(range(len(beats)), key=lambda k: -worth[k]):
         long = ends[n] - edges[n]
@@ -299,6 +341,11 @@ def _covered(beats: Sequence[Beat], edges: Sequence[float], ends: Sequence[float
         done.add(n)
         used += long
     return done
+
+
+def _liked(scores: dict[str, float], often: Sequence[str], never: Sequence[str]) -> dict[str, float]:
+    """What the user wants to see more, or not at all. Words are always possible."""
+    return {kind: score + 1.6 * (kind in often) for kind, score in scores.items() if kind not in never} or {"words": 0.0}
 
 
 def _picture_of(beat: Beat, named: Sequence[Own], used: Sequence[str]) -> Own | None:
@@ -542,6 +589,12 @@ def main_text(scene: Scene, d: Design) -> str:
 
 
 def parts_of(scene: Scene, d: Design) -> list[Part]:
+    """The layers of a scene, in the order they lie on each other."""
+    parts = _parts_of(scene, d)
+    return [replace(p, settings=p.settings | {"font": d.font}) if "font" in EFFECTS[p.kind].knobs and p.kind not in PRINTED else p for p in parts] if d.font else parts
+
+
+def _parts_of(scene: Scene, d: Design) -> list[Part]:
     """From the lowest layer to the highest one."""
     if scene.kind == "speaker":
         return _beside_the_speaker(scene, d)
@@ -557,6 +610,7 @@ def parts_of(scene: Scene, d: Design) -> list[Part]:
     marker = look.marker if dark == look.dark else (YELLOW if not dark else "#A8501C")
     page = Part("doc_page", {"color": ground, "color2": ("#59606C" if dark else "#B9B1A2") if scene.other else look.lines, "shape": d.pattern, "seed": scene.seed, "strength": 0.25 if dark else 0.5})
     at = {"x": 0.5, "y": middle}
+    strong = seen_on(d.strong, ground)  # for words and thin lines on the page. A label has its own ground
 
     def when(n: int) -> float:
         """The moment of a word, in the scene. A little early, because a layer needs time to come."""
@@ -565,13 +619,13 @@ def parts_of(scene: Scene, d: Design) -> list[Part]:
     on = {} if ink_on(ground_of(scene, d)) == "#FFFFFF" else {"color": INK, "strength": 0.0}  # what is written on it
 
     def corner(rows: str, start: float = 0.3) -> Part:
-        return Part("doc_year", {"text": rows, "color2": d.strong, "x": 0.07, "y": 0.1 if d.tall else 0.14, "size": 0.4} | on, start)
+        return Part("doc_year", {"text": rows, "color2": seen_on(d.strong, ground_of(scene, d)), "x": 0.07, "y": 0.1 if d.tall else 0.14, "size": 0.4} | on, start)
 
     source = [Part("doc_source", {"text": f"Source: {d.source}", "y": 0.985 if not d.tall else 0.93}, 0.5)] if d.source else []
 
     if scene.kind in ("map", "route"):
         way = "along" if scene.kind == "route" or ">" in text else "in" if not {h.place.name for h in f.places} <= scene.seen else chance.choice(("drift", "in", "out"))
-        parts = [Part("doc_map", {"text": text, "way": way, "skin": look.map, "color": d.accent or look.land, "color2": INK if look.map in ("light", "paper") else "#FFFFFF", "color3": d.strong if d.strong != look.land else "#FF4B3A"}, main=True)]
+        parts = [Part("doc_map", {"text": text, "way": way, "skin": look.map, "color": (land := d.land or d.accent or look.land), "color2": INK if look.map in ("light", "paper") else "#FFFFFF", "color3": d.strong if d.strong != land else "#FF4B3A"}, main=True)]
         if f.years:
             parts.append(corner(f.years[0].shown if f.years[0].date == f.years[0].shown else f"{f.years[0].shown}\n{f.years[0].date.rsplit(' ', 1)[0].rstrip(',')}", when(f.years[0].first)))
         if f.figures and long > 2.5:
@@ -586,7 +640,7 @@ def parts_of(scene: Scene, d: Design) -> list[Part]:
     if scene.kind == "headline":
         return [page, Part("doc_headline", {"text": text, "color3": YELLOW if look.marker != "#A9D1FF" else look.marker, "angle": chance.choice((-2.2, -1.4, 1.2, 1.8)), "amount": 0.45 if d.captions else 0.6}, FIRST, main=True)]
     if scene.kind == "quote":
-        return [page, Part("doc_quote", {"text": text, "color": ink, "color2": marker, "color3": d.strong} | at, FIRST, main=True)]
+        return [page, Part("doc_quote", {"text": text, "color": ink, "color2": marker, "color3": strong} | at, FIRST, main=True)]
     if scene.kind == "words":
         many = max(1, len(text.split()))
         each = (beat.words[min(many, len(beat.words)) - 1].start - beat.words[0].start) / max(1, many - 1)
@@ -594,20 +648,20 @@ def parts_of(scene: Scene, d: Design) -> list[Part]:
         return [page, Part("doc_words", {"text": text, "color": ink, "color2": marker, "speed": round(speed, 2), "size": 0.55 if many <= 9 else 0.42} | at, when(0), main=True)]
     if scene.kind == "number":
         first = main_figure(f).first if f.figures else 0
-        return [page, Part("doc_number", {"text": text, "color": ink, "color2": d.strong, "color3": quiet} | at, when(first) if when(first) < min(1.2, 0.3 * long) else FIRST, main=True), *source, *_year_corner(f, corner, when)]
+        return [page, Part("doc_number", {"text": text, "color": ink, "color2": strong, "color3": quiet} | at, when(first) if when(first) < min(1.2, 0.3 * long) else FIRST, main=True), *source, *_year_corner(f, corner, when)]
     if scene.kind == "share":
         shape = chance.choice(("dots", "people", "people", "squares")) if any(w in text.lower() for w in ("people", "families", "workers", "tao", "women", "men", "students", "children", "voters", "filipinos")) else chance.choice(("dots", "squares"))
-        return [page, Part("doc_dots", {"text": text, "shape": shape, "color": "#4A515D" if dark else "#C3BDB0", "color2": d.strong, "color3": ink} | at, FIRST, main=True), *source]
+        return [page, Part("doc_dots", {"text": text, "shape": shape, "color": "#4A515D" if dark else "#C3BDB0", "color2": strong, "color3": ink} | at, FIRST, main=True), *source]
     if scene.kind in ("columns", "line", "compare"):
         kind = {"columns": "doc_columns", "line": "doc_line", "compare": "doc_compare"}[scene.kind]
-        colors = {"color": d.strong, "color2": quiet, "color3": ink} if scene.kind == "line" else {"color": chart, "color2": d.strong, "color3": ink}
+        colors = {"color": strong, "color2": quiet, "color3": ink} if scene.kind == "line" else {"color": chart, "color2": strong, "color3": ink}
         shape = {"shape": chance.choice(("circles", "squares", "circles", "bars")), "size": (0.3 if d.tall else 0.43) if d.captions else 0.6} if scene.kind == "compare" else {"size": 0.6 if d.captions else 0.72}
         return [page, Part(kind, {"text": text} | colors | shape | at, FIRST, main=True), *source]
     if scene.kind == "timeline":
-        return [page, Part("doc_timeline", {"text": text, "color": ink, "color2": d.strong} | at, FIRST, main=True)]
+        return [page, Part("doc_timeline", {"text": text, "color": ink, "color2": strong} | at, FIRST, main=True)]
     if scene.kind == "year":
         rows = text.split("\n")
-        return [page, Part("doc_number", {"text": f"{rows[0]}\n{', '.join(rows[1:])}".strip(), "color": ink, "color2": d.strong, "color3": quiet, "size": 0.62} | at, FIRST, main=True)]
+        return [page, Part("doc_number", {"text": f"{rows[0]}\n{', '.join(rows[1:])}".strip(), "color": ink, "color2": strong, "color3": quiet, "size": 0.62} | at, FIRST, main=True)]
     if scene.kind == "portrait":
         far = {"x": 0.5, "y": middle - 0.04}
         return [page, Part("doc_portrait", {"text": text, "media_id": scene.picture, "color3": d.strong, "size": 0.62} | far, FIRST, main=True), *_year_corner(f, corner, when)]

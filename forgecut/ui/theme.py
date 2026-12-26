@@ -142,6 +142,8 @@ QProgressBar {{ background: {BORDER}; border: none; border-radius: 3px; max-heig
 QProgressBar::chunk {{ background: {ACCENT}; border-radius: 3px; }}
 #card {{ background: {RAISED}; border: 1px solid {BORDER}; border-radius: 8px; }}
 #card QPushButton {{ background: {HOVER}; }}
+#card QPushButton[primary="true"]:enabled {{ background: {ACCENT}; }}
+#card QPushButton[primary="true"]:enabled:hover {{ background: {ACCENT_HOVER}; }}
 #cardTitle {{ font-weight: 600; }}
 #mine {{ background: {ACCENT_SOFT}; border: 1px solid {BORDER}; border-radius: 8px; }}
 QPushButton[row="true"] {{ min-height: 24px; min-width: 0; text-align: left; background: transparent; }}

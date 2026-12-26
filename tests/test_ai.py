@@ -242,7 +242,8 @@ def test_every_service_is_found_by_itself():
 
 
 @pytest.mark.parametrize("name", SERVICES)
-def test_a_question_and_its_answer(ai, name):
+def test_a_question_and_its_answer(ai, name, monkeypatch):
+    monkeypatch.setenv("USERNAME", "somebody-private")
     provider = service(ai, name)
     models = provider.models()
     assert models and not any("embedding" in m.id for m in models if name != "custom" and name != "openrouter")
@@ -252,7 +253,7 @@ def test_a_question_and_its_answer(ai, name):
     assert read_answer(reply.text).say == "Héllo ✓" and (reply.tokens_in, reply.tokens_out) == (900, 100) and sizes[-1] == len(reply.text)
     sent = json.dumps(ai.asked[-1])
     assert "Be good" in sent and "/9hqcGVn" in sent and '"bring_back"' in sent and KEY not in sent
-    assert not any(word in str(ai.seen_headers).lower() for word in ("sarco", "mldummy", "@"))  # nothing about the user
+    assert not any(word in str(ai.seen_headers).lower() for word in ("somebody-private", str(Path.home()).lower(), "@"))  # nothing about the user
 
 
 @pytest.mark.parametrize("name", SERVICES)

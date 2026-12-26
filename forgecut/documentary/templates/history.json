@@ -1,0 +1,18 @@
+{
+  "id": "history",
+  "name": "History",
+  "about": "An old atlas with photos, dates and a calm voice",
+  "look": "old",
+  "pattern": "lines",
+  "print": "two",
+  "often": [
+    "timeline",
+    "photo",
+    "year"
+  ],
+  "shape": "16:9",
+  "music": "serious",
+  "voice": "bm_george",
+  "speed": 0.95,
+  "text": "The wall in the middle of a city\n\nOn August 13, 1961, soldiers closed the border in the middle of Berlin. A wall was built, and families were divided.\nThe wall stood for 28 years. Many people tried to cross it, and some of them died.\nOn November 9, 1989, the border was opened. People climbed on the wall and danced.\nOn October 3, 1990, Germany was one country again. Today, only a few pieces of the wall are left."
+}

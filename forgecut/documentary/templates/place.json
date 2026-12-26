@@ -1,0 +1,24 @@
+{
+  "id": "place",
+  "name": "A place",
+  "about": "Bright maps, islands and mountains, for a country or a city",
+  "look": "blue",
+  "accent": "#FFB23D",
+  "page": "#0D3B3E",
+  "other": "#F4EFE2",
+  "land": "#FFB23D",
+  "map": "blue",
+  "pattern": "none",
+  "print": "color",
+  "often": [
+    "map",
+    "route",
+    "things",
+    "photo"
+  ],
+  "shape": "9:16",
+  "music": "calm",
+  "voice": "af_bella",
+  "speed": 1.0,
+  "text": "Japan in one minute\n\nJapan is a country in the Pacific Ocean.\nIt has more than 14,000 islands. Most people live on Honshu, and the capital is Tokyo.\nMount Fuji is 3,776 meters high. In winter, there is snow on the mountain.\nFrom Tokyo to Osaka, the train takes about 2.5 hours. People eat rice, fish and noodles."
+}

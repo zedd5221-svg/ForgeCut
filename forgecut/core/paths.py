@@ -52,6 +52,11 @@ def genres_dir() -> Path:
     return _made(data_dir() / "genres")
 
 
+def documentaries_dir() -> Path:
+    """Templates of documentaries that the user saved or brought in."""
+    return _made(data_dir() / "documentaries")
+
+
 def effects_dir() -> Path:
     """Effects and transitions that the user saved."""
     return _made(data_dir() / "effects")
