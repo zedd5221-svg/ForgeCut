@@ -118,13 +118,13 @@ class Copies(QObject):
         self._thread: threading.Thread | None = None
         self._made.connect(self._arrived)
 
-    def need(self, items: list[MediaItem], height: int, clean: Collection[str] = ()) -> None:
-        """`clean` are the ids of the files whose sound is also needed without noise."""
+    def need(self, items: list[MediaItem], height: int, clean: Collection[str] = (), silent: Collection[str] = ()) -> None:
+        """`clean` are the ids of the files whose sound is also needed without noise, and `silent` of those that are only looked at."""
         with self._check:
             for kind in ("sound", "clean", "picture"):  # the sound is quick, and without it the edit is silent
                 for item in items:
                     mark = (kind, item.id, height if kind == "picture" else 0)
-                    wanted = item.kind == "video" if kind == "picture" else item.has_audio and (kind == "sound" or item.id in clean)
+                    wanted = item.kind == "video" if kind == "picture" else item.has_audio and item.id not in silent and (kind == "sound" or item.id in clean)
                     if wanted and mark not in self._have and item.path.is_file():
                         self._have.add(mark)
                         self._jobs.append((kind, item, height))

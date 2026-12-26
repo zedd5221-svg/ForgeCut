@@ -1,11 +1,12 @@
 """The Subtitles tab: the text and timing of every subtitle, and how they look."""
 
 import re
+from functools import lru_cache
 
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QTextCursor, QValidator
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QStandardItem, QStandardItemModel, QTextCursor, QValidator
 from PySide6.QtWidgets import (
-    QButtonGroup, QColorDialog, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QScrollArea, QSlider, QStackedWidget,
+    QApplication, QButtonGroup, QColorDialog, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QScrollArea, QSlider, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -29,6 +30,10 @@ class ColorButton(Button):
         self.setProperty("flat", False)
         self.setFixedWidth(52)
         self.clicked.connect(self._choose)
+
+    def set_name(self, name: str) -> None:
+        self._name = name
+        self.set_color(self._color)
 
     def set_color(self, color: str) -> None:
         self._color = color
@@ -73,6 +78,31 @@ class Choice(QComboBox):
         event.ignore()
 
 
+@lru_cache(maxsize=1)
+def _all_fonts() -> QStandardItemModel:
+    """One list for all boxes: with hundreds of fonts, each of its own would take long."""
+    fonts = QStandardItemModel(QApplication.instance())
+    for family in QFontDatabase.families():
+        if QFontDatabase.isSmoothlyScalable(family) and not QFontDatabase.isPrivateFamily(family):
+            one = QStandardItem(family)
+            one.setFont(QFont(family))
+            fonts.appendRow(one)
+    return fonts
+
+
+class FontBox(Choice):
+    def __init__(self, name: str = "Font"):
+        super().__init__(name)
+        self.setMaxVisibleItems(14)
+        self.setModel(_all_fonts())
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+
+    def show_font(self, family: str) -> None:
+        if self.findText(family) < 0:  # it is not on this PC
+            self.addItem(family)
+        self.setCurrentText(family)
+
+
 class Look(QWidget):
     changed = Signal(dict, str)  # the new settings, and what kind of change it is
 
@@ -83,13 +113,7 @@ class Look(QWidget):
         self.style_box = Choice("Style")
         for style in STYLES:
             self.style_box.addItem(style.name, style.id)
-        self.font_box = Choice("Font")
-        self.font_box.setMaxVisibleItems(14)
-        for family in QFontDatabase.families():
-            if QFontDatabase.isSmoothlyScalable(family) and not QFontDatabase.isPrivateFamily(family):
-                self.font_box.addItem(family)
-                self.font_box.setItemData(self.font_box.count() - 1, QFont(family), Qt.ItemDataRole.FontRole)
-        self.font_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.font_box = FontBox()
         self.size_bar = Slide("Size", 20, 160)  # thousandths of the video height
         self.up_down = Slide("Up and down", 5, 95)  # percent
         self.left_right = Slide("Left and right", 5, 95)
@@ -122,15 +146,15 @@ class Look(QWidget):
         self._showing, self._vertical = True, vertical
         look = look_of(settings)
         self.style_box.setCurrentIndex(self.style_box.findData(look["style"]))
-        if self.font_box.findText(look["font"]) < 0:  # made on another PC
-            self.font_box.addItem(look["font"])
-        self.font_box.setCurrentText(look["font"])
+        self.font_box.show_font(look["font"])
         for bar, value in ((self.size_bar, look["size"] * 1000), (self.up_down, look["y"] * 100), (self.left_right, look["x"] * 100)):
             if not bar.isSliderDown():
                 bar.setValue(round(value))
         for name, button in self.colors.items():
             button.set_color(look[name])
-        self.colors["highlight"].setEnabled(style_of(look["style"]).marks_word)
+        style = style_of(look["style"])
+        self.colors["highlight"].setEnabled(style.marks_word or style.marks_strong)
+        self.colors["highlight"].set_name("Spoken word" if style.marks_word or not style.marks_strong else "Important words")
         self._showing = False
 
     def _say(self, changes: dict, kind: str) -> None:

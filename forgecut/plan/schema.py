@@ -17,18 +17,28 @@ How time works
 - A layer without a `clip_id` (music, a color look over everything) uses seconds in
   the finished video. Music can be longer than the video: then it stops where the video stops.
 - A Cleanup is for the whole video, whatever its times are.
+- A transition stays at the start (or the end) of its clip. Its length, end minus start, is in seconds of
+  the finished video. Half of it is before the cut and half after it, so it never changes the length of the video.
+- A graphic is like a sound effect: it starts at a moment of its clip, and its length and the times of its texts
+  are in seconds of the finished video. So it can go on over the next cuts. An overlay does the same, and an
+  effect that belongs to a clip. An effect without a clip lies over the finished video, like a color look.
+- What must last until the end, however long the video becomes, ends at `WHOLE`.
+- A setting with a `Curve` changes over time. The marks of a clip, and those of the zooms and colors that belong to
+  a clip, are at seconds in the source file, so they stay with the picture. All other marks are at seconds of the
+  finished video, counted from the start of their layer. A curve for the `speed` of a clip is a time remap.
 
 `timing.py` turns this into times in the finished video.
 """
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PLAN_VERSION = 1
 TINY = 1e-4  # seconds; adding up times is not exact
+WHOLE = 360000.0  # seconds; longer than any video
 
 Seconds = Annotated[float, Field(ge=0)]
 Fraction = Annotated[float, Field(ge=0, le=1)]
@@ -81,6 +91,53 @@ class Edit(Model):
         return self
 
 
+# Settings that change over time
+
+SMOOTH = (0.42, 0.0, 0.58, 1.0)
+
+
+class Mark(Model):
+    """What a setting is at one moment. Others call this a keyframe."""
+
+    at: float = Field(ge=-WHOLE, le=WHOLE)
+    value: float
+    bend: tuple[Fraction, Annotated[float, Field(ge=-3, le=4)], Fraction, Annotated[float, Field(ge=-3, le=4)]] = Field(
+        default=SMOOTH, description="The two handles of the curve to the next mark, as shares of the time and of the way between them"
+    )
+    hold: bool = Field(default=False, description="It stays like this until the next mark, and then jumps")
+
+
+class Curve(Model):
+    """The marks of one setting. Before the first and after the last one it stays as it is there."""
+
+    name: str
+    marks: tuple[Mark, ...] = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def _in_order(self):
+        if any(b.at - a.at < TINY for a, b in zip(self.marks, self.marks[1:])):
+            raise ValueError(f'the marks of "{self.name}" are not in order')
+        return self
+
+
+class Moving(Model):
+    """Settings of which some can have a curve. `curves.py` says what they are at a moment."""
+
+    MOVES: ClassVar[tuple[str, ...]] = ()
+
+    curves: tuple[Curve, ...] = ()
+
+    @model_validator(mode="after")
+    def _curves_fit(self):
+        names = [c.name for c in self.curves]
+        if len(set(names)) < len(names) or not set(names) <= set(self.MOVES):
+            raise ValueError(f"these settings can't have the curves {', '.join(names)}")
+        return self
+
+
+Blend = Literal["normal", "screen", "add", "lighten", "multiply", "darken", "overlay", "soft_light", "hard_light", "difference", "color", "light"]
+
+
 # The video track
 
 
@@ -99,8 +156,14 @@ class Crop(Model):
         return self
 
 
-class ClipSettings(Model):
-    speed: float = Field(default=1, ge=0.1, le=10)
+class ClipSettings(Moving):
+    MOVES = ("speed", "volume", "scale", "x", "y", "rotation", "motion_blur")
+
+    speed: float = Field(default=1, ge=0.05, le=10)
+    between: Literal["none", "mix", "make"] = Field(
+        default="none", description="The pictures between two pictures of the file, for slow motion. none: the last one stays. mix: both at once. make: new pictures, from how everything moves"
+    )
+    motion_blur: Fraction = Field(default=0, description="What moves is blurred, like by a slow shutter")
     volume: Volume = 1
     fade_in: Seconds = Field(default=0, description="Of the sound, in seconds of the finished video")
     fade_out: Seconds = 0
@@ -133,10 +196,13 @@ class Cut(Edit):
 
 class Layer(Edit):
     clip_id: str | None = None
+    level: float | None = Field(default=None, ge=-1000, le=1000, description="Its place in the stack. Higher is on top. None is the normal place of its type, see `stack.py`")
 
 
-class ZoomSettings(Model):
-    style: Literal["punch", "push"] = "punch"
+class ZoomSettings(Moving):
+    MOVES = ("strength", "focus_x", "focus_y")
+
+    style: Literal["punch", "push", "pull"] = Field(default="punch", description="pull starts close and goes back at once, for the first second of a video")
     strength: float = Field(default=1.2, ge=1, le=4)
     focus_x: Fraction = 0.5
     focus_y: Fraction = 0.5
@@ -164,12 +230,29 @@ class Reframe(Layer):
     settings: ReframeSettings
 
 
+TransitionKind = Literal[
+    "crossfade", "fade_black", "fade_white", "fade_color", "dissolve", "luma", "blur", "ink",
+    "slide", "whip", "cover", "reveal", "bounce", "strips", "split", "film", "stretch",
+    "wipe", "diagonal", "clock", "circle", "circle_close", "diamond", "heart", "star", "doors", "blinds", "checker", "squares", "tear",
+    "zoom_in", "zoom_out", "spin", "swirl", "flip", "cube", "lens", "ripple", "shake",
+    "flash", "light_leak", "burn", "glitch", "rgb", "pixels", "tv_off",
+]  # fmt: skip
+
+
 class TransitionSettings(Model):
-    kind: Literal["crossfade", "fade_black", "fade_white", "slide", "whip"] = "crossfade"
+    """What each kind does, and which of these settings it uses, is in `fx/passing.py`."""
+
+    kind: TransitionKind = "crossfade"
+    at: Literal["start", "end"] = Field(default="start", description="start: from the clip before, or from black. end: to black, for the end of the video")
+    way: Literal["left", "right", "up", "down"] = Field(default="left", description="Where it moves to")
+    strength: Fraction = 0.5
+    soft: Fraction = Field(default=0.2, description="How soft its edge is")
+    color: HexColor = "#FFFFFF"
+    seed: int = Field(default=0, ge=0, le=9999, description="Another number gives another pattern")
 
 
 class Transition(Layer):
-    """Leads into the clip it belongs to. Its length is end minus start."""
+    """Leads into the clip it belongs to, or out of it."""
 
     type: Literal["transition"] = "transition"
     settings: TransitionSettings = TransitionSettings()
@@ -180,11 +263,15 @@ class Word(Model):
     start: Seconds
     end: Seconds
     sure: Fraction = Field(default=1, description="How sure the speech model was")
+    strong: bool = Field(default=False, description="An important word. Some styles show it in the highlight color")
+
+
+CaptionStyle = Literal["highlight", "bold_reel", "simple", "cinematic", "small_words"]
 
 
 class CaptionSettings(Model):
     words: tuple[Word, ...] = Field(min_length=1)
-    style: Literal["highlight", "bold_reel", "simple", "cinematic"] = "simple"
+    style: CaptionStyle = "simple"
     font: str = "Arial"
     size: float = Field(default=0.05, gt=0, le=0.5, description="Share of the video height")
     color: HexColor = "#FFFFFF"
@@ -210,21 +297,307 @@ class Caption(Layer):
         return self
 
 
-class ColorSettings(Model):
-    look: Literal["none", "teal_orange", "warm_film", "moody", "black_white"] = "none"
+class ColorSettings(Moving):
+    MOVES = ("intensity", "brightness", "contrast", "saturation", "temperature", "vignette", "grain")
+
+    look: Literal["none", "teal_orange", "warm_film", "moody", "black_white", "custom"] = "none"
+    lut: str = Field(default="", max_length=120, pattern=r'^([^\\/:*?"<>|\x00-\x1f]+\.cube)?$', description="For a custom look: the name of its file in the folder with looks")
     intensity: Fraction = 1
     brightness: Signed = 0
     contrast: Signed = 0
     saturation: Signed = 0
     temperature: Signed = 0
+    vignette: Fraction = 0
+    grain: Fraction = 0
 
 
 class Color(Layer):
+    """Without a clip it lies over everything that plays then."""
+
     type: Literal["color"] = "color"
     settings: ColorSettings = ColorSettings()
 
 
-class SoundSettings(Model):
+class BarsSettings(Moving):
+    MOVES = ("ratio",)
+
+    ratio: float = Field(default=2.39, ge=0.4, le=4, description="Width of the picture between the bars, for a height of 1")
+
+
+class Bars(Layer):
+    """Letterbox: black bars, so the picture looks wider."""
+
+    type: Literal["bars"] = "bars"
+    settings: BarsSettings = BarsSettings()
+
+
+class EffectSettings(Moving):
+    """A video effect. What each kind does, which of these settings it uses and how they are called is in `fx/`."""
+
+    MOVES = ("strength", "amount", "size", "angle", "x", "y", "move_x", "move_y", "zoom", "tilt_x", "tilt_y", "turn_x", "turn_y", "blur", "opacity")
+
+    kind: str = Field(default="glitch", pattern=r"^[a-z0-9_]{1,40}$")
+    where: Literal["all", "person", "behind"] = Field(default="all", description="person: only on the person. behind: on everything but the person")
+    strength: Fraction = 0.6
+    speed: Fraction = 0.5
+    size: Fraction = 0.5
+    amount: Fraction = 0.5
+    angle: float = Field(default=0, ge=-180, le=180, description="Degrees")
+    x: Fraction = 0.5
+    y: Fraction = 0.5
+    color: HexColor = "#FFFFFF"
+    color2: HexColor = "#000000"
+    color3: HexColor = "#FFFFFF"
+    text: str = Field(default="", max_length=400, description="Motion graphics can have several lines")
+    font: str = Field(default="", max_length=80)
+    way: str = Field(default="", pattern=r"^[a-z0-9_]{0,30}$", description="How it comes and goes")
+    skin: str = Field(default="", pattern=r"^[a-z0-9_]{0,30}$", description="What a 3D thing is made of")
+    shape: str = Field(default="", pattern=r"^[a-z0-9_]{0,30}$")
+    media_id: str = Field(default="", max_length=64, description="A picture, a clip or a 3D model of the user in the effect")
+    fade_in: float = Field(default=0, ge=0, le=20, description="Seconds in which it comes")
+    fade_out: float = Field(default=0, ge=0, le=20)
+    seed: int = Field(default=0, ge=0, le=9999, description="Another number gives another pattern")
+    move_x: float = Field(default=0, ge=-3, le=3, description="How far the picture moves, as a share of its width")
+    move_y: float = Field(default=0, ge=-3, le=3)
+    zoom: float = Field(default=1, ge=0.05, le=20, description="How close the picture is")
+    tilt_x: float = Field(default=0, ge=-85, le=85, description="Degrees. The top goes away from us")
+    tilt_y: float = Field(default=0, ge=-85, le=85, description="Degrees. The right side goes away from us")
+    turn_x: float = Field(default=0, ge=-3600, le=3600, description="Degrees, of a 3D thing. Its top goes away from us")
+    turn_y: float = Field(default=0, ge=-3600, le=3600, description="Degrees, of a 3D thing around its upright middle")
+    blur: Fraction = Field(default=0, description="How much its own movement is blurred")
+    edge: Literal["black", "mirror", "stretch", "blur"] = Field(default="black", description="What is seen where the picture moved away")
+    opacity: Fraction = 1
+    blend: Blend = Field(default="normal", description="How it comes together with the picture below it")
+    comp: "Comp | None" = Field(default=None, description="For the kind fusion: what it is made of")
+
+    def files(self) -> set[str]:
+        """The media files in it."""
+        return ({self.media_id} if self.media_id else set()) | (self.comp.media_ids() if self.comp else set())
+
+    def without_file(self, media_id: str = "") -> "EffectSettings":
+        """It has this file no more. Without an id, it has none at all."""
+        changes = {"media_id": ""} if self.media_id and media_id in ("", self.media_id) else {}
+        if self.comp:
+            changes["comp"] = self.comp.without_file(media_id)
+        return self.model_copy(update=changes) if changes else self
+
+
+# Fusion: an effect that the user builds from connected boxes
+
+
+class NodeSettings(Moving):
+    """Of every box that isn't an effect. Which ones are used is in `fusion/kinds.py`."""
+
+    MOVES = ("opacity", "x", "y", "zoom", "angle", "wide", "high", "soft", "amount", "size", "volume")
+
+    blend: Blend = "normal"
+    opacity: Fraction = 1
+    x: float = Field(default=0, ge=-3, le=3, description="How far its middle is from the middle of the video, as a share of its width")
+    y: float = Field(default=0, ge=-3, le=3)
+    zoom: float = Field(default=1, ge=0.02, le=20)
+    angle: float = Field(default=0, ge=-180, le=180)
+    shape: Literal["circle", "box", "stripe", "person", "light"] = "circle"
+    wide: float = Field(default=0.5, ge=0, le=3)
+    high: float = Field(default=0.5, ge=0, le=3)
+    soft: Fraction = 0.2
+    invert: bool = False
+    media_id: str = Field(default="", max_length=64)
+    source_start: Seconds = 0
+    loop: bool = Field(default=True, description="A clip starts again when it is over")
+    fit: Literal["cover", "inside"] = "cover"
+    volume: Volume = 0.8
+    delay: Seconds = Field(default=0, description="Seconds after the effect starts")
+    fade_in: Seconds = 0
+    fade_out: Seconds = 0
+    color: HexColor = "#FF8A3D"
+    color2: HexColor = "#3A6BFF"
+    way: Literal["plain", "down", "right", "around"] = Field(default="plain", description="plain: one color. The others go from the first color to the second one")
+    text: str = Field(default="Text", max_length=120)
+    font: str = Field(default="Impact", max_length=80)
+    size: float = Field(default=0.16, gt=0, le=2, description="Of the letters, compared with the short side")
+    amount: Fraction = 0.4
+
+
+class _Node(Model):
+    id: EditId = Field(default_factory=new_id)
+    left: float = Field(default=0, ge=-100_000, le=100_000, description="Its place in the panel")
+    top: float = Field(default=0, ge=-100_000, le=100_000)
+    on: bool = True
+
+
+class EffectNode(_Node):
+    kind: Literal["effect"] = "effect"
+    settings: EffectSettings
+
+
+PlainKind = Literal["video", "result", "merge", "mask", "media", "color", "text", "key", "sound"]
+
+
+class PlainNode(_Node):
+    kind: PlainKind
+    settings: NodeSettings = NodeSettings()
+
+
+Node = Annotated[EffectNode | PlainNode, Field(discriminator="kind")]
+Port = Literal["in", "over", "mask", "sound"]
+PORTS: dict[str, tuple[Port, ...]] = {
+    "video": (), "result": ("in", "sound"), "effect": ("in", "mask"), "merge": ("in", "over", "mask"), "mask": ("in",), "media": (), "color": (), "text": (), "key": ("in",), "sound": (),
+}  # fmt: skip
+
+
+class Link(Model):
+    source: str
+    target: str
+    port: Port = "in"
+
+
+class Comp(Model):
+    """Boxes and the lines between them. The picture goes from `video` to `result`."""
+
+    nodes: tuple[Node, ...] = Field(max_length=80)
+    links: tuple[Link, ...] = Field(default=(), max_length=300)
+
+    @model_validator(mode="after")
+    def _makes_sense(self):
+        kinds = {n.id: n.kind for n in self.nodes}
+        if len(kinds) < len(self.nodes) or [*kinds.values()].count("video") != 1 or [*kinds.values()].count("result") != 1:
+            raise ValueError("it needs one box for the video, one for the result, and every box needs its own id")
+        taken, below = set(), {}
+        for link in self.links:
+            if link.source not in kinds or link.target not in kinds or link.port not in PORTS[kinds[link.target]] or kinds[link.source] == "result":
+                raise ValueError("a line goes to a place that doesn't exist")
+            if (kinds[link.source] == "sound") != (link.port == "sound"):
+                raise ValueError("a sound only goes to the sound of the result")
+            if link.port != "sound" and (link.target, link.port) in taken:
+                raise ValueError("two lines go to the same place")
+            taken.add((link.target, link.port))
+            below.setdefault(link.target, []).append(link.source)
+        seen: dict[str, int] = {}
+
+        def visit(node: str) -> None:
+            if seen.get(node) == 1:
+                raise ValueError("the lines go in a circle")
+            if node not in seen:
+                seen[node] = 1
+                for before in below.get(node, ()):
+                    visit(before)
+                seen[node] = 2
+
+        for node in kinds:
+            visit(node)
+        return self
+
+    def node(self, node_id: str) -> "EffectNode | PlainNode | None":
+        return next((n for n in self.nodes if n.id == node_id), None)
+
+    def media_ids(self) -> set[str]:
+        found = {n.settings.media_id for n in self.nodes if n.kind in ("media", "sound") and n.settings.media_id}
+        for n in self.nodes:
+            if n.kind == "effect":
+                found |= n.settings.files()
+        return found
+
+    def without_file(self, media_id: str = "") -> "Comp":
+        """The boxes with this file have none any more. Without an id, none of them has one."""
+
+        def cleared(n: "EffectNode | PlainNode") -> "EffectNode | PlainNode":
+            if n.kind == "effect":
+                return n.model_copy(update={"settings": n.settings.without_file(media_id)}) if n.settings.files() else n
+            return n.model_copy(update={"settings": n.settings.model_copy(update={"media_id": ""})}) if n.settings.media_id and media_id in ("", n.settings.media_id) else n
+
+        return self.model_copy(update={"nodes": tuple(map(cleared, self.nodes))})
+
+
+for _model in (EffectSettings, EffectNode, PlainNode, Comp):
+    _model.model_rebuild()
+
+
+class Effect(Layer):
+    """Without a clip it lies over everything that plays then."""
+
+    type: Literal["effect"] = "effect"
+    settings: EffectSettings = EffectSettings()
+
+
+class GraphicText(Model):
+    text: str = Field(min_length=1, max_length=60)
+    at: Seconds = Field(default=0, description="When it appears, in seconds of the finished video after the graphic starts")
+
+
+class GraphicSettings(Model):
+    """Paper cut-outs that move into the picture."""
+
+    kind: Literal["behind", "list", "frame"] = Field(
+        default="behind", description="behind: paper covers the room behind the person. list: a page of paper with numbered lines. frame: the video becomes a picture on paper"
+    )
+    texts: tuple[GraphicText, ...] = Field(default=(), max_length=6, description="The title, or the lines of a list")
+    y: Fraction = Field(default=0.15, description="The middle of the title")
+    lower: float = Field(default=0, ge=0, le=0.4, description="How far the person moves down to leave room for the title, as a share of the height")
+    color: HexColor = Field(default="#FFD93B", description="Of the highlighter")
+    accent: HexColor = Field(default="#2FA39B", description="Of the tape and the small pieces")
+    paper: HexColor = "#EFE9DB"
+    font: str = "Impact"
+    seed: int = Field(default=0, ge=0, le=9999, description="Another number lays the paper in another way")
+    subtitles: bool = Field(default=True, description="Whether subtitles are shown on it")
+
+
+class Graphic(Layer):
+    type: Literal["graphic"] = "graphic"
+    settings: GraphicSettings = GraphicSettings()
+
+
+OverlayLook = Literal["sticker", "card", "paper", "full", "plain", "polaroid", "circle", "neon", "window", "phone", "comic"]
+Way = Literal["pop", "slide", "fade", "none", "rise", "drop", "grow", "slam", "spin", "flip", "swing", "bounce", "roll", "wipe", "blur", "flicker"]
+Loop = Literal["none", "float", "wiggle", "pulse", "heartbeat", "swing", "spin", "shake", "bounce", "orbit", "jelly", "drift", "blink"]
+
+
+class OverlaySettings(Moving):
+    """A picture or a clip that lies over the video. Without a file it is a stand-in: a drawing of the same thing,
+    until the user puts a file of their own there."""
+
+    MOVES = ("x", "y", "size", "turn", "opacity", "shadow", "edge", "loop_strength")
+
+    media_id: str = Field(default="", max_length=64, description="The picture or the clip. Empty for a stand-in")
+    shows: str = Field(default="", max_length=60, description="What it is a picture of, such as coffee")
+    icon: str = Field(default="", max_length=16, description="The emoji on the stand-in")
+    look: OverlayLook = Field(
+        default="sticker", description="sticker: with a white edge around it. card: a picture with round corners. paper: glued on, with tape. full: over the whole video. The others are painted in `graphics/frames.py`"
+    )
+    x: float = Field(default=0.5, ge=-1, le=2, description="Its middle, as a share of the video")
+    y: float = Field(default=0.3, ge=-1, le=2)
+    size: float = Field(default=0.42, ge=0.08, le=2, description="Its longest side, compared with the short side of the video")
+    turn: float = Field(default=0, ge=-180, le=180, description="Degrees")
+    enter: Way = Field(default="pop", description="How it comes. See `graphics/moves.py`")
+    leave: Literal["same", Way] = Field(default="same", description="How it goes")
+    come: float = Field(default=0.26, ge=0.05, le=3, description="Seconds in which it comes")
+    go: float = Field(default=0.2, ge=0.05, le=3)
+    loop: Loop = Field(default="none", description="What it does while it is there")
+    loop_speed: Fraction = 0.5
+    loop_strength: Fraction = 0.5
+    opacity: float = Field(default=1, ge=0, le=1)
+    blend: Blend = Field(default="normal", description="How it comes together with the picture below it")
+    shadow: Fraction = Field(default=0.42, description="How dark its shadow is")
+    edge: float = Field(default=1, ge=0, le=3, description="How wide the edge around it is. 1 is normal for its look")
+    edge_color: HexColor = "#FFFFFF"
+    mirror: bool = Field(default=False, description="Left and right are changed")
+    source_start: Seconds = Field(default=0, description="Where a clip starts. After its end the last picture stays")
+    label: bool = Field(default=False, description="Whether its word is written below it. On a stand-in it always is")
+    color: HexColor = Field(default="#FFD93B", description="Of the stand-in, and of its word")
+    seed: int = Field(default=0, ge=0, le=9999, description="Another number tears the paper in another way")
+
+    @property
+    def stand_in(self) -> bool:
+        return not self.media_id
+
+
+class Overlay(Layer):
+    type: Literal["overlay"] = "overlay"
+    settings: OverlaySettings = OverlaySettings()
+
+
+class SoundSettings(Moving):
+    MOVES = ("volume",)
+
     media_id: str
     source_start: Seconds = 0
     volume: Volume = 1
@@ -260,8 +633,10 @@ class Cleanup(Layer):
 
 VideoEdit = Annotated[Clip | Cut, Field(discriminator="type")]
 LayerEdit = Annotated[
-    Zoom | Reframe | Transition | Caption | Color | Sound | Music | Cleanup, Field(discriminator="type")
+    Zoom | Reframe | Transition | Effect | Caption | Graphic | Overlay | Color | Bars | Sound | Music | Cleanup, Field(discriminator="type")
 ]
+OWN_LENGTH = ("sound", "graphic", "overlay", "effect")  # these start in source seconds, and last in seconds of the finished video
+WITH_FILE = ("sound", "music", "overlay")  # these can have a file of their own
 
 
 class Format(Model):
@@ -282,8 +657,19 @@ class Tracks(Model):
     subtitles: Track = Track()
     voice: Track = Track()
     effects: Track = Track()
+    transitions: Track = Track()
+    fx: Track = Track()
+    graphics: Track = Track()
+    overlays: Track = Track()
+    look: Track = Track()
     music: Track = Track()
     sounds: Track = Track()
+
+
+TRACK_OF = {
+    "clip": "video", "cut": "video", "zoom": "effects", "reframe": "effects", "transition": "transitions", "effect": "fx", "graphic": "graphics", "overlay": "overlays", "color": "look", "bars": "look",
+    "caption": "subtitles", "cleanup": "voice", "music": "music", "sound": "sounds",
+}  # fmt: skip
 
 
 class Kept(Model):
@@ -294,6 +680,16 @@ class Kept(Model):
     end: Seconds
 
 
+class GenreUse(Model):
+    """Which genre the edit was made with, so it can be shown and changed later."""
+
+    id: str = Field(max_length=64)
+    name: str = Field(max_length=80)
+    level: Literal["light", "normal", "strong"] = "normal"
+    other: str = Field(default="", max_length=64, description="The id of a second genre that is mixed in")
+    share: Fraction = Field(default=1, description="How much of the first one")
+
+
 class EditPlan(Model):
     version: Literal[1] = PLAN_VERSION
     format: Format | None = None
@@ -301,6 +697,7 @@ class EditPlan(Model):
     video: tuple[VideoEdit, ...] = ()
     layers: tuple[LayerEdit, ...] = ()
     kept: tuple[Kept, ...] = ()
+    genre: GenreUse | None = None
 
     @model_validator(mode="after")
     def _ids_add_up(self):
@@ -322,5 +719,9 @@ class EditPlan(Model):
     def media_ids(self) -> set[str]:
         """Every media file this plan uses."""
         used = {edit.media_id for edit in self.video}
-        used |= {layer.settings.media_id for layer in self.layers if layer.type in ("sound", "music")}
+        for layer in self.layers:
+            if layer.type in WITH_FILE and layer.settings.media_id:
+                used.add(layer.settings.media_id)
+            elif layer.type == "effect":
+                used |= layer.settings.files()
         return used

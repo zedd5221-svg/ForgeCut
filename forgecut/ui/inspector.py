@@ -1,25 +1,35 @@
 """The Inspector: every setting of what is selected on the timeline, or else the facts of the file."""
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFormLayout, QGridLayout, QHBoxLayout, QScrollArea, QStackedWidget, QWidget
+from PySide6.QtWidgets import QFormLayout, QGridLayout, QHBoxLayout, QMenu, QScrollArea, QStackedWidget, QWidget
 
 from ..captions.edits import find_line
-from ..captions.look import look_of
+from ..captions.look import look_of, style_of
 from ..captions.shown import Shown
 from ..plan.describe import CUT_NAMES, clip_text
 from ..plan.effects import frame_of
+from ..plan.marks import RAMPS
 from ..plan.schema import ClipSettings, EditPlan
-from ..plan.timing import Arrangement, plays
+from ..plan.timing import Arrangement, Placed, plays
 from ..project.model import MediaItem
+from . import theme
 from .commands import Commands
-from .effect_pages import CleanupPage, FramePage, SoundPage, ZoomPage
+from .effect_pages import BarsPage, CleanupPage, ColorPage, EffectPage, FramePage, GraphicPage, OverlayPage, SoundPage, TransitionPage, ZoomPage
 from .fields import Field, Section
+from .node_page import NodePage
 from .page import Page
-from .subtitles import LineBox, Look, TimeBox
+from .subtitles import Choice, LineBox, Look, TimeBox
+from .icons import icon
 from .widgets import Button, Empty, clock, file_size, label
 
 
 def media_facts(item: MediaItem) -> list[tuple[str, str]]:
+    if item.kind == "image":
+        shape = "Vertical" if item.height > item.width else "Square" if item.width == item.height else "Horizontal"
+        folder = str(item.path.parent).replace("\\", "\\\u200b")
+        return [("Picture", f"{item.width} × {item.height}"), ("Shape", shape), ("File type", item.video_codec.upper()), ("File size", file_size(item.size)), ("Folder", folder)]
+    if item.kind == "model":
+        return [("3D model", item.video_codec.upper()), ("File size", file_size(item.size)), ("Folder", str(item.path.parent).replace("\\", "\\\u200b"))]
     facts = [("Length", clock(item.duration))]
     if item.kind == "video":
         shape = "Vertical" if item.vertical else "Square" if item.width == item.height else "Horizontal"
@@ -40,6 +50,17 @@ def scrolled(page: QWidget) -> QScrollArea:
     scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     scroll.setWidget(page)
     return scroll
+
+
+BETWEEN = {"none": "Frame generation: off", "mix": "Frame generation: mix two pictures", "make": "Frame generation: make new pictures"}
+SLOW = "In slow motion the same picture is shown more than once. Frame generation makes new ones in between, so it stays smooth."
+
+
+def _repeats(clip: Placed, item: MediaItem, fps: float) -> bool:
+    """Somewhere it is so slow that there are fewer pictures in the file than in the video."""
+    curve = next((c for c in clip.settings.curves if c.name == "speed"), None)
+    slowest = min(m.value for m in curve.marks) if curve else clip.settings.speed
+    return bool(item.fps) and slowest * item.fps < fps * 0.8
 
 
 class ClipPage(Page):
@@ -70,23 +91,54 @@ class ClipPage(Page):
             "right": Field("Right", 0, 0.95, 0, **percent),
             "top": Field("Top", 0, 0.95, 0, **percent),
             "bottom": Field("Bottom", 0, 0.95, 0, **percent),
+            "motion_blur": Field("Motion blur", 0, 1, 0, tip="What moves is blurred, like by a slow shutter", **percent),
         }
+        self.with_marks(self.fields, ClipSettings.MOVES)
         for name, field in self.fields.items():
             field.changed.connect(lambda value, n=name: self._do.set_clips(self.ids, {n: value}, n.replace("_", " ")))
         f = self.fields
         self._sound = Section("Sound", f["volume"], f["fade_in"], f["fade_out"])
         self._picture = Section("Picture", f["scale"], f["x"], f["y"], f["rotation"])
         self._crop = Section("Crop", f["left"], f["right"], f["top"], f["bottom"])
-        for part in (Section("Time", f["speed"]), self._sound, self._picture, self._crop):
+        self.ramps = Button("Speed ramp…", "ramp", tip="Ready-made ways for the speed to change. After that, shape them in the graph")
+        self.ramps.setMenu(self._ramps_menu())
+        self.between = Choice("Frame generation: the pictures between two pictures of the file")
+        for way, name in BETWEEN.items():
+            self.between.addItem(name, way)
+        self.between.setToolTip("For slow motion: what is shown between two pictures of the file")
+        self.between.activated.connect(lambda _: commands.set_clips(self.ids, {"between": self.between.currentData()}, "frame generation"))
+        self.slow = label(SLOW, "hint", wrap=True)
+        self._film = Section("Frame generation and blur", self.between, self.slow, f["motion_blur"])
+        for part in (Section("Time", f["speed"], self.ramps), self._film, self._sound, self._picture, self._crop):
             self.column.addWidget(part)
+        self.more = QWidget()
+        row = QHBoxLayout(self.more)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        for kind, name, tip in (("transform", "X, Y, Z…", "A Transform effect over this clip: zoom, move, turn and tilt by hand"), ("blur", "Blur…", "A Blur effect over this clip")):
+            button = Button(name, "zoom" if kind == "transform" else "drop", tip=tip)
+            button.clicked.connect(lambda _=False, k=kind: commands.effect_on_clip(self.ids[0], k))
+            row.addWidget(button, 1)
         self.framing = Button("Change the framing", "frame", tip="Which part of the picture is in the frame")
         self.framing.clicked.connect(lambda: self._do.editor.select([self._frame]))
         self.column.insertWidget(self.column.indexOf(self._picture), self.framing)
+        self.colors = Button("Colors of this clip", "color", tip="A look, brightness and more, only for this clip")
+        self.colors.clicked.connect(lambda: self._do.color(clip_ids=self.ids))
+        self.column.insertWidget(self.column.indexOf(self.framing), self.colors)
+        self.column.insertWidget(self.column.indexOf(self.colors), self.more)
         everything = Button("Reset everything")
         everything.clicked.connect(lambda: self._do.set_clips(self.ids, ClipSettings().model_dump(), "reset clip"))
         self.reset = everything
         self.column.addWidget(everything)
         self.column.addStretch()
+
+    def _ramps_menu(self) -> QMenu:
+        menu = QMenu(self)
+        for kind, (name, _) in RAMPS.items():
+            menu.addAction(name).triggered.connect(lambda _=False, k=kind: self._do.ramp(self.ids, k))
+        menu.addSeparator()
+        menu.addAction("Always the same speed").triggered.connect(lambda: self._do.clear_marks(self.ids, "speed"))
+        return menu
 
     def show_clips(self, plan: EditPlan, clips: list, media: dict[str, MediaItem]) -> None:
         self._showing = True
@@ -108,12 +160,16 @@ class ClipPage(Page):
             field.show_value(values[field_name])
         items = [media.get(c.media_id) for c in clips]
         self._sound.setVisible(any(i and i.has_audio for i in items))
-        for part in (self._picture, self._crop):
+        for part in (self._picture, self._crop, self._film, self.colors):
             part.setVisible(any(i and i.kind == "video" for i in items))
+        self.more.setVisible(len(clips) == 1 and self._picture.isVisibleTo(self))
+        self.between.setCurrentIndex(self.between.findData(settings.between))
+        self.slow.setVisible(settings.between == "none" and bool(placed[0] and items[0]) and _repeats(placed[0], items[0], self._do.shape.fps))
         frame = frame_of(plan, first.id) if len(clips) == 1 else None
         self._frame = frame.id if frame else ""
         self.framing.setVisible(frame is not None)
         self.reset.setEnabled(any(p and p.settings != ClipSettings() for p in placed))
+        self.show_moment(always=True)
         self._showing = False
 
     _showing = False
@@ -127,6 +183,7 @@ class WordTimes(QWidget):
     """When every word of a subtitle is spoken."""
 
     changed = Signal(int, float, float)
+    marked = Signal(int, bool)  # an important word
 
     def __init__(self):
         super().__init__()
@@ -146,22 +203,29 @@ class WordTimes(QWidget):
             for box in (start, end):
                 box.setFixedWidth(84)
                 box.valueChanged.connect(lambda _, n=number: self._said(n))
-            for column, part in enumerate((text, start, end)):
+            star = Button(icon_name="star", tip="Important word: it gets its own color")
+            star.setProperty("small", True)
+            star.clicked.connect(lambda _=False, n=number: self.marked.emit(n, not self._strong[n]))
+            for column, part in enumerate((text, start, end, star)):
                 self._grid.addWidget(part, number, column)
-            self._rows.append((text, start, end))
+            self._rows.append((text, start, end, star))
+        marks = style_of(line.settings.style).marks_strong
+        self._strong = [word.strong for word in line.words]
         for number, row in enumerate(self._rows):
             for part in row:
-                part.setVisible(number < len(line.words))
+                part.setVisible(number < len(line.words) and (part is not row[3] or marks))
             if number < len(line.words):
                 word = line.words[number]
                 row[0].setText(word.text)
                 row[1].setValue(word.start)
                 row[2].setValue(word.end)
+                row[3].setIcon(icon("star_full" if word.strong else "star", theme.ACCENT if word.strong else theme.MUTED))
+                row[3].setAccessibleName(f"{word.text}: important word" + (", on" if word.strong else ""))
         self._showing = False
 
     def _said(self, number: int) -> None:
         if not self._showing:
-            _, start, end = self._rows[number]
+            _, start, end, _ = self._rows[number]
             self.changed.emit(number, start.value(), end.value())
 
 
@@ -171,6 +235,7 @@ class CaptionPage(Page):
         self.line = LineBox(commands)
         self.words = WordTimes()
         self.words.changed.connect(lambda number, start, end: commands.set_word(self.ids, number, start, end))
+        self.words.marked.connect(lambda number, strong: commands.set_strong(self.ids, number, strong))
         self.look = Look()
         self.look.changed.connect(lambda changes, kind: commands.restyle(changes, f"{kind} {self.ids[0]}", self.ids))
         self.for_all = Button("Use this look for all subtitles", tip="Every subtitle gets this font, size, place and colors")
@@ -225,7 +290,7 @@ class MixedPage(Page):
 
 
 class Inspector(QStackedWidget):
-    EMPTY, FACTS, CLIP, CAPTION, CUT, MIXED, ZOOM, FRAME, SOUND, CLEANUP = range(10)
+    EMPTY, FACTS, CLIP, CAPTION, CUT, MIXED, ZOOM, FRAME, SOUND, CLEANUP, TRANSITION, COLOR, BARS, GRAPHIC, OVERLAY, EFFECT, BOX = range(17)
 
     def __init__(self, commands: Commands):
         super().__init__()
@@ -239,10 +304,13 @@ class Inspector(QStackedWidget):
         self._form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self.clip, self.caption, self.cut, self.mixed = ClipPage(commands), CaptionPage(commands), CutPage(commands), MixedPage(commands)
         self.zoom, self.frame, self.sound, self.cleanup = ZoomPage(commands), FramePage(commands), SoundPage(commands), CleanupPage(commands)
+        self.transition, self.color, self.bars, self.graphic = TransitionPage(commands), ColorPage(commands), BarsPage(commands), GraphicPage(commands)
+        self.over, self.effect, self.box = OverlayPage(commands), EffectPage(commands), NodePage(commands)
         self.addWidget(Empty("sliders", "Nothing selected", "Select a file to see its details."))
-        for page in (self._facts, self.clip, self.caption, self.cut, self.mixed, self.zoom, self.frame, self.sound, self.cleanup):
+        for page in (self._facts, self.clip, self.caption, self.cut, self.mixed, self.zoom, self.frame, self.sound, self.cleanup, self.transition, self.color, self.bars, self.graphic, self.over, self.effect, self.box):
             self.addWidget(scrolled(page))
         commands.editor.selection_changed.connect(self.refresh)
+        commands.node_changed.connect(self.refresh)
 
     def show_item(self, item: MediaItem | None) -> None:
         self._item = item
@@ -259,6 +327,12 @@ class Inspector(QStackedWidget):
         chosen = self._do.edits(self._do.editor.selected)
         page = self._page_for(plan, media, chosen) if chosen else None
         self.setCurrentIndex(page if page is not None else self.FACTS if self._item else self.EMPTY)
+
+    def show_moment(self) -> None:
+        """The playhead moved: settings with marks have another value now."""
+        page = self.currentWidget()
+        if self.isVisible() and isinstance(page, QScrollArea) and isinstance(page.widget(), Page):
+            page.widget().show_moment()
 
     def _page_for(self, plan: EditPlan, media: dict[str, MediaItem], chosen: list) -> int:
         kinds = {("cut" if not plays(e) else "clip") if e.type in ("clip", "cut") else e.type for e in chosen}
@@ -286,5 +360,26 @@ class Inspector(QStackedWidget):
         if kinds == {"cleanup"}:
             self.cleanup.show_cleanup(plan, chosen[0])
             return self.CLEANUP
+        if kinds == {"transition"}:
+            self.transition.show_transitions(plan, chosen)
+            return self.TRANSITION
+        if kinds == {"graphic"}:
+            self.graphic.show_graphics(plan, chosen)
+            return self.GRAPHIC
+        if kinds == {"overlay"}:
+            self.over.show_overlays(plan, chosen, media)
+            return self.OVERLAY
+        if kinds == {"effect"} and (fused := self._do.fusion) and (box := fused.settings.comp.node(self._do.node)):
+            self.box.show_box(fused, box, media)
+            return self.BOX
+        if kinds == {"effect"}:
+            self.effect.show_effects(plan, chosen)
+            return self.EFFECT
+        if kinds == {"color"}:
+            self.color.show_colors(plan, chosen)
+            return self.COLOR
+        if kinds == {"bars"}:
+            self.bars.show_bars(plan, chosen[0])
+            return self.BARS
         self.mixed.show_edits(chosen)
         return self.MIXED

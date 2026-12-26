@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from ..analysis.result import MOTION_STEP, Analysis
 from ..captions.shown import shown_captions
 from ..captions.transcript import Spoken, spoken_words
+from ..fx.kinds import KINDS
 from ..plan.describe import clip_text
-from ..plan.schema import ClipSettings, EditPlan, Format
+from ..plan.schema import ClipSettings, ColorSettings, EditPlan, EffectSettings, Format
 from ..plan.timing import Arrangement, Placed, format_of, span
 from ..project.model import MediaItem
 
@@ -16,6 +17,7 @@ MOST_WORDS = 24
 PAUSE = 0.8  # seconds; after a longer one a new line starts
 MOST_SCENES = 80
 MOST_EFFECTS = 150
+EFFECTS = ("zoom", "transition", "effect", "graphic", "overlay", "color", "bars", "sound", "music", "cleanup")
 
 
 @dataclass(frozen=True)
@@ -74,18 +76,32 @@ def make_view(plan: EditPlan, media: dict[str, MediaItem], words: Callable[[str]
 
 
 def _effects(plan: EditPlan, order: Arrangement, chosen: frozenset[str]) -> tuple[tuple[str, ...], str]:
-    """The zooms and sounds that are there, without the names of files."""
-    there = [(s, l) for l in plan.layers if l.type in ("zoom", "sound", "music", "cleanup") and (s := span(l, order))]
+    """The zooms, transitions, colors and sounds that are there, without the names of files."""
+    there = [(s, l) for l in plan.layers if l.type in EFFECTS and (s := span(l, order))]
     there = sorted(there, key=lambda e: (e[1].type != "cleanup", e[0]))[:MOST_EFFECTS]
+    numbers = {c.id: n for n, c in enumerate(order.clips, 1)}
     if not there:
         return (), "\n\nEFFECTS: none"
     out = ["\n\nEFFECTS (number: kind, seconds in the finished video)"]
     for n, ((start, end), layer) in enumerate(there, 1):
         s = layer.settings
-        more = {"zoom": lambda: f", {s.style}, strength {s.strength:.2f}", "cleanup": lambda: f", noise {s.noise:.1f}, even {s.even:.1f}"}.get(layer.type, lambda: f", volume {s.volume:.2f}")()
+        more = {
+            "zoom": lambda: f", {s.style}, strength {s.strength:.2f}", "cleanup": lambda: f", noise {s.noise:.1f}, even {s.even:.1f}",
+            "transition": lambda: f", {s.kind}, " + ("at the end of the video" if s.at == "end" else f"into clip {numbers[layer.clip_id]}"),
+            "effect": lambda: f", {'the own effect of the user' if s.kind == 'fusion' else f'{s.kind}, strength {s.strength:.2f}'}" + (f", “{' / '.join(s.text.splitlines())}”" if _has_words(s) else "") + ("" if layer.clip_id else ", over the whole video"),
+            "graphic": lambda: f", {s.kind}" + "".join(f", “{t.text}”" for t in s.texts),
+            "overlay": lambda: f", {s.look}, “{s.shows or 'a picture'}”, {'a stand-in' if s.stand_in else 'a file of the user'}",
+            "color": lambda: f", {_colors(s)}" + (f", only clip {numbers[layer.clip_id]}" if layer.clip_id else ""), "bars": lambda: f", {s.ratio:g}:1",
+        }.get(layer.type, lambda: f", volume {s.volume:.2f}")()  # fmt: skip
         marks = (" [selected]" if layer.id in chosen else "") + (" [locked]" if layer.locked else "") + ("" if layer.enabled else " [off]")
         out.append(f"{n}: {layer.type}, {start:.1f}-{end:.1f}{more}{marks}")
     return tuple(l.id for _, l in there), "\n".join(out)
+
+
+def _colors(settings: ColorSettings) -> str:
+    """The user's own look is a file, so its name stays here."""
+    parts = [f"look {'the own look of the user' if settings.look == 'custom' else settings.look}"]
+    return ", ".join(parts + [f"{name} {value:.2f}" for name, value in settings.model_dump(exclude={"look", "lut", "curves"}).items() if value != (name == "intensity")])
 
 
 def _own_sounds(songs: bool, sounds: bool) -> str:
@@ -153,7 +169,17 @@ def _scenes(order: Arrangement, found: dict[str, Analysis | None]) -> list[str]:
     return parts if len(parts) <= MOST_SCENES else []
 
 
+def _written(view: View) -> int:
+    ids = set(view.effects)
+    count = {"graphic": lambda s: len(s.texts), "overlay": lambda s: bool(s.shows), "effect": _has_words}
+    return sum(count[l.type](l.settings) for l in view.plan.layers if l.type in count and l.id in ids)
+
+
+def _has_words(settings: EffectSettings) -> bool:
+    return settings.kind in KINDS and "text" in KINDS[settings.kind].knobs and bool(settings.text.strip())
+
+
 def summary(view: View, pictures: int = 0) -> str:
     """What is sent, in a few words for the user."""
-    counts = ((len(view.lines), "line{} of speech"), (len(view.clips), "clip{} with the times"), (len(view.effects), "effect{} with the times"), (pictures, "small picture{}"))
+    counts = ((len(view.lines), "line{} of speech"), (len(view.clips), "clip{} with the times"), (len(view.effects), "effect{} with the times"), (_written(view), "text{} on titles, graphics and overlays"), (pictures, "small picture{}"))
     return ", ".join(f"{count} {name.format('' if count == 1 else 's')}" for count, name in counts if count)

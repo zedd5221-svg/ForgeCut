@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
@@ -300,6 +301,7 @@ def test_folder_and_choices_are_remembered(window, tmp_path):  # noqa: F811
     again = MainWindow(Settings(settings_file()))
     assert again.downloads.folder() == tmp_path and not again.downloads.add_to_project.isChecked()
     again.close()
+    shiboken6.delete(again)
 
 
 def test_closing_asks_while_downloading(window, fake, tmp_path, monkeypatch):  # noqa: F811

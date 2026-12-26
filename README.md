@@ -2,13 +2,13 @@
 
 An AI video editor for Windows. Every automatic edit is shown on a timeline, so you can fix any mistake by hand.
 
-ForgeCut is built one phase at a time. **Phases 1 to 9 work now:** import or download videos, make a finished video or a vertical reel with one button, watch the agents edit it, fix everything by hand, ask an AI for changes, and export an MP4. The full plan is in [docs/SPEC.md](docs/SPEC.md).
+ForgeCut is built one phase at a time. **Phases 1 to 10 work now:** import or download videos, pick a genre, make a finished video, a vertical reel or a wide film with one button, watch the agents edit it, fix everything by hand, ask an AI for changes, and export an MP4. The full plan is in [docs/SPEC.md](docs/SPEC.md).
 
 ## Start
 
 Double-click `ForgeCut.bat`.
 
-![ForgeCut with a reel on the timeline](docs/phase9.png)
+![ForgeCut with the colors of a film](docs/phase10.png)
 
 ## Set up
 
@@ -41,12 +41,18 @@ With an NVIDIA graphics card (2 GB or more), also run this. It downloads 1.3 GB,
 | B | Show the original, or your edit again |
 | S | Split at the playhead |
 | Z | Add a zoom at the playhead |
+| F | Show all effects and add one |
+| Ctrl+1 / Ctrl+2 / Ctrl+3 | Show the timeline, the layers, or Fusion |
+| Ctrl+4 | Show or close the graph |
+| Ctrl+Shift+K | Keep what is selected in the resources |
+| Alt+Left / Alt+Right | Go to the mark before, or the next one |
 | Delete | Delete what is selected |
 | Ctrl+X / Ctrl+C / Ctrl+V | Cut, copy, paste clips |
 | Ctrl+Shift+D | Duplicate |
 | Ctrl+Z / Ctrl+Y | Undo, redo |
 | + / - / Shift+Z | Zoom the timeline in, out, or show everything |
 | Ctrl+E | Auto Edit |
+| Ctrl+G | Choose or change the genre |
 | Ctrl+R | Review the edits one by one |
 | Ctrl+K | Check for problems |
 | Ctrl+J | Ask the AI |
@@ -54,6 +60,59 @@ With an NVIDIA graphics card (2 GB or more), also run this. It downloads 1.3 GB,
 | Ctrl+T | Analyze the selected file |
 | Ctrl+N / Ctrl+O / Ctrl+S | New, open, save |
 | Tab, then Enter | Move to a button, then press it |
+
+## Resources
+
+The panel on the left holds everything you need for your video: clips, sounds, pictures, 3D models, notes, and pieces of your edit that you want to use again.
+
+![Folders, stars, kept titles and a note in the resources](docs/resources.png)
+
+- **Folders:** press the folder button, then drag things into the folder. A folder that you drop from Windows becomes a folder here too. Right-click one to give it a color.
+- **Stars, colors, search:** click the star on a card, or right-click a card for a color. The button beside the search shows only one kind, one color or your stars, and sorts the list. The first button at the top shows large pictures.
+- **Keep a piece of your edit:** select a title, an effect, a clip or several of them on the timeline and press **Ctrl+Shift+K**. Drag it back to the timeline as often as you want, or double-click it.
+- **Notes:** **+ > New note** is for ideas, texts and lists.
+- **Always here** is a second shelf that you see in every project, for your logo, your music or your name tag. Right-click a card and choose **Keep for every project**.
+
+ForgeCut never moves or copies your files. When you delete a card, the file stays on your PC.
+
+## Movement: marks and the graph
+
+Almost every setting in the Inspector has a ◆ button. It makes the setting change over time.
+
+1. Select a clip, an effect, an overlay or a sound, and go to the moment where the change begins.
+2. Press ◆ beside the setting. That is the first mark.
+3. Move the playhead and change the setting. That is the second mark, and **the graph opens by itself**.
+
+In the graph, drag a mark to another moment or value. Drag its round handles to make the way softer or harder, or choose a ready-made one under **Curve**. Double-click the line for another mark.
+
+**Zoom, X, Y and Z by hand:** choose **Add > Zoom and turn by hand (X, Y, Z)**. It moves, zooms, turns and tilts the picture, with real motion blur.
+
+### Time remap
+
+Select a clip and press **Speed ramp…** in the Inspector, or put marks on **Speed**. The voice keeps its pitch, and subtitles stay in sync. Below it:
+
+- **Frame generation** makes the missing pictures of slow motion, so it stays smooth. **Make new pictures** follows what moves. **Mix two pictures** is quicker and softer. Very fast movement and things that cross each other can still show small mistakes.
+- **Motion blur** blurs only what moves, along its way.
+
+## Layers
+
+**Layers** (Ctrl+2) shows everything over the video as one stack, and the sounds below it. The top row is in front.
+
+- Drag a row up or down. Click the eye to turn it off, and the lock to protect it.
+- **Normal** is the blend mode: how a layer lies on the picture below it. The bar beside it is how solid it is, or its volume.
+- When an effect is selected, the next one you add lies on it, for the same time.
+
+## Fusion
+
+**Fusion** (Ctrl+3) is for effects that you build yourself, from boxes with lines between them. The picture goes from **Video** to **Result**.
+
+![A title made of boxes in Fusion](docs/fusion.png)
+
+- Press **Start from a ready one**, or **New Fusion effect** for an empty one. Or select effects in **Layers** and press **Combine in Fusion**.
+- **Add a box** (Enter) has all effects, and also text, colors, masks, green screen, your own pictures and clips, and sounds.
+- Drag from the dot at the right of a box to another box to connect them. A **Mask** decides where a box does something, for example only on the person.
+- Click a box to change it in the Inspector. Its settings can have marks too.
+- **Save as my own…** keeps it for all videos, under **My own** with the other effects. Your own files are not kept in it.
 
 ## Downloads
 
@@ -74,13 +133,66 @@ Select a file, open the **Analysis** tab, and press **Analyze**. It finds the wo
 
 Select a video and press **Auto Edit**. It removes silences, filler words and repeated sentences, and adds subtitles, zooms on important words, music and sound effects. Everything runs on your PC, with no account or AI key.
 
-- **Reel 9:16** makes a vertical video that follows the face.
+- **Shape:** **Reel 9:16** is vertical and follows the face. **Film 16:9** and **Film 2.39:1** (with black bars) are for a cinematic video.
+- **Genre** gives the edit its feeling. See below.
+- **Video effects** come on strong moments, and when something fits what you say: "snowing" brings snow. See below.
+- **Overlays** show what you talk about: say "coffee" and coffee appears. See below.
 - **Music and sound effects** come from your own folders. Choose them once under **Auto Effects**. Only use music you have permission to use.
 - **Clean up the sound** takes away noise, evens out the voice, and makes the video about as loud as others online (-14 LUFS).
 - **Let the AI keep the best parts** needs an AI service. See below.
 - Undo takes the whole Auto Edit back in one step.
 - If you run it again, it asks whether to keep what you changed by hand.
 - **Tools > Names and words** is for names and words that are always written wrong.
+
+## Genres
+
+A genre sets the cut speed, zooms, transitions, colors, subtitles, music and sounds together. There are seven now: Vlog, Hype Reel, Cinematic, Comedy, Horror, Tutorial and Paper Collage. Press **Genre…** in Auto Edit, or Ctrl+G for a video that is edited already.
+
+- Hold the mouse on a card to see it move. The star makes it a favorite.
+- **Suggest a genre** shows the three that fit your video best, and why.
+- **Try on my video** plays a few seconds of your own video in three genres side by side.
+- **Intensity** makes it lighter or stronger, and you can mix two genres.
+- **Save as my genre** makes a new card. From an edit, it saves how that edit looks now.
+- **Paper Collage** turns a video of someone talking into a reel with torn paper: you are cut out and stand before the paper, the most important words become big titles, and what you count up ("first…, second…") becomes a list. It works best with one person, good light, and your head and shoulders in the picture.
+- What you change by hand always wins. Another genre leaves locked edits alone, and saves a version first.
+- Music that has a mood in its name or folder, such as `calm` or `dark`, is chosen for genres with that mood.
+
+## Effects
+
+There are 229 effects, 46 transitions and 12 ready-made Fusion effects. Press **F**, or **Add > Effect > See them all…**
+
+![All effects, tried on your own video](docs/effects.png)
+
+- Every card shows the effect as a little film. On the right you see it on **your own video**, and it changes while you move the sliders. Hold the mouse on that picture to see your video without it.
+- **Every effect has its own settings:** strength, speed, size, colors, text, direction, and how it comes and goes. Most can be only on the person, or only behind the person.
+- **Save as my own…** keeps your settings as a new card under **My own**, for every video. The star makes a favorite.
+- An effect is at the playhead, or over the whole video. On the timeline you move it and make it longer. Click it to change its sliders in the **Inspector**.
+- Some effects have a point, such as a spotlight. Drag it on the preview.
+- **Transitions** work the same way: **Add > Transition > See them all…**
+- Quick flashing light can be dangerous for people with epilepsy. ForgeCut warns you when an effect flashes more than 3 times in a second.
+
+## Titles, motion graphics and 3D
+
+Choose **Add > Title**, **Motion graphic** or **3D**, or press **F** and pick the group. All of them move by themselves, and you change them in the **Inspector**: words, font, colors, size, place, speed.
+
+![A chart, a name tag and 3D letters](docs/motion.png)
+
+- **19 titles**, such as letters that jump, neon, a typed text, or a title through which you see the video.
+- **33 motion graphics:** name tags, chat messages, counters, charts, lists, quotes, steps, a follow button, arrows, a place on a map, logo reveals and moving shapes. A chart needs one line for each bar, such as `Coffee 82 %`.
+- **20 things in 3D:** thick letters and logos in gold, glass, chrome and other materials, a coin, bars, words that turn around the person, and your video on a cube, a phone, a ball or the walls of a room.
+- **Your own 3D files:** import a GLB, GLTF, OBJ, STL or PLY file and drag it onto the timeline. FBX and Blender files have to be saved as GLB first. Models stand still in their own shape: movements stored in the file are not played.
+- Everything can have marks, so you can turn or move it yourself, and it can be a part of a **Fusion** effect.
+
+## Overlays
+
+Auto Edit puts pictures of what is said over the video, beside the face and not over it.
+
+- **Your own files come first.** ForgeCut uses a picture or clip that is named after the word, such as `coffee.jpg`. It looks in the project, and in a folder that you can choose under **Auto Effects**.
+- **When you have none, it draws a stand-in.** Double-click it on the timeline or the preview to choose your own file. One file also replaces the other stand-ins of the same thing.
+- You can also drop a picture on the timeline or the preview, on a stand-in to replace it.
+- Select an overlay to drag it, make it larger with a corner, or change it in the **Inspector**. There are 11 looks (such as a polaroid, a phone or neon), 15 ways to come and go, and 12 ways to move while it is there, each with sliders.
+- **Edits > Problems** lists the stand-ins that are left. You can keep them: they are exported like any other picture.
+- It knows the names of common things in English and Tagalog. Horror and Cinematic have no overlays.
 
 ## The agents
 
@@ -90,7 +202,7 @@ While an edit is made, you see the agents work on the timeline. **Pause**, **Sto
 
 **Tools > AI settings** connects Claude, OpenAI, Gemini, OpenRouter or your own service with an API key. The service can charge you for this. The key is kept in the Windows Credential Manager, never in a project or the log.
 
-Then open **Chat** and write what you want, such as "Remove the part about the weather". The words of your video and the list of your edits are sent to that service, and small pictures only if you turn that on. The video, its sound and file names are never sent. Locked edits stay as they are unless you allow it.
+Then open **Chat** and write what you want, such as "Remove the part about the weather". The words of your video, the words on your titles and graphics and the list of your edits are sent to that service, and small pictures only if you turn that on. The video, its sound and file names are never sent. Locked edits stay as they are unless you allow it.
 
 ## Timeline
 
@@ -100,7 +212,10 @@ Then open **Chat** and write what you want, such as "Remove the part about the w
 - **Tracks:** the buttons beside a track hide, mute or lock it. A hidden or muted track is also left out of the exported video.
 - **Subtitles:** double-click one to fix its text. The **Subtitles** tab also changes the time and the look, splits, merges, and finds and replaces a word everywhere.
 
-- **Zooms, music and sound effects:** press **Add**, or drag a sound from the library. Select one to change it in the **Inspector**.
+- **Zooms, effects, transitions, paper graphics, music and sound effects:** press **Add**, or drag a sound from the resources. Select one to change it in the **Inspector**.
+- **Paper graphics:** in the **Inspector** you change the words, when they appear, the font and the colors. **Lay the paper in another way** gives another arrangement of it.
+- **Important words** in the Small words style: select a subtitle, and press the star beside a word to give it the color.
+- **Colors:** press **Add**, then **Color look**. It is for the whole video. For one clip, select it and press **Colors of this clip** in the **Inspector**. You can also add your own look from a `.cube` file.
 - **Where it zooms, and the frame of a reel:** select it, then drag on the preview.
 - The **Edits** tab lists every edit. Turn off, lock or delete them there, one by one or a whole type at once. It also has **Problems** and saved **Versions**.
 
@@ -113,7 +228,7 @@ Press **Export** and choose a size. The video is saved as an MP4. Subtitles can 
 ## Good to know
 
 - Your original videos are never changed. A `.forgecut` project only points to them.
-- Settings, preview copies, speech models, analysis results, unsaved work and the log are in the `data` folder here. Deleting it only resets the app.
+- Settings, preview copies, speech models, analysis results, your own effects and genres, what is always in your resources, unsaved work and the log are in the `data` folder here. Deleting it only resets the app.
 
 ## Tests
 

@@ -96,6 +96,23 @@ def find_repeats(words: list[Word]) -> list[Slip]:
     return found
 
 
+def find_punchlines(words: list[Word]) -> list[tuple[int, int]]:
+    """A few words after a pause that end a longer story: their first and last place."""
+    found, start = [], 0
+    for at in range(1, len(words) + 1):
+        ends = words[at - 1].text.rstrip("\"'”’)").endswith(END)
+        if at < len(words) and not ends and words[at].start - words[at - 1].end < 0.45:
+            continue
+        before = words[start - 1] if start else None
+        closes = ends or at == len(words) or words[at].start - words[at - 1].end >= 0.45
+        if before and closes and at - start <= 6 and words[start].start - before.end >= 0.45:
+            story = [w for w in words[max(0, start - 12) : start] if words[start].start - w.end < 8]
+            if len(story) >= 6 and not (found and words[start].start - words[found[-1][1]].end < 3):
+                found.append((start, at - 1))
+        start = at
+    return found
+
+
 def _repeated(words: list[Word], said: list[str], at: int) -> int:
     """How many words from here on were dropped and then said again. 0 when there is no repeat."""
     best = 0

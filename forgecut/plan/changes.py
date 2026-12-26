@@ -3,7 +3,7 @@
 from bisect import bisect_left
 from dataclasses import dataclass
 
-from .describe import clip_text, cut_text, layer_text
+from .describe import clip_text, cut_text, layer_text, shape_text
 from .schema import EditPlan
 from .timing import Arrangement, Placed, plays
 
@@ -111,11 +111,12 @@ def _others(before: EditPlan, after: EditPlan, new: Arrangement, names: dict[str
             if layer.type == "reframe":
                 frames.append(layer)
             else:
-                done.append(Change(layer.type, layer_text(layer, names), (layer.id,), _at(layer, new)))
+                first = bool(new.clips) and layer.clip_id == new.clips[0].id
+                done.append(Change(layer.type, layer_text(layer, names, first), (layer.id,), _at(layer, new)))
     if before.format != after.format:
         old = {i: l for i, l in old.items() if l.type != "reframe"}  # they go with the shape
-        tall = after.format is not None and after.format.height > after.format.width
-        done.append(Change("reframe", "Now a vertical reel, 9:16" if tall else "The shape of the video changed", tuple(l.id for l in frames), 0.0))
+        shape = shape_text(after.format)
+        done.append(Change("reframe", f"Now {'a ' if 'reel' in shape else ''}{shape}" if shape else "The shape of the video changed", tuple(l.id for l in frames), 0.0))
     elif frames:
         done.append(Change("reframe", f"New framing in {_count(len(frames), 'clip')}", tuple(l.id for l in frames), _at(frames[0], new)))
     if old:

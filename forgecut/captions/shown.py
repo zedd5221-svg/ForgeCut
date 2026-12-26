@@ -4,7 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 
 from ..plan.schema import Caption, CaptionSettings, EditPlan
-from ..plan.timing import Arrangement, Placed
+from ..plan.timing import Arrangement, Placed, pages_of
 
 JOIN_GAP = 1.2  # a sentence that goes on after a cut stays one line, unless it pauses this long
 
@@ -16,6 +16,7 @@ class ShownWord:
     end: float
     caption_id: str
     number: int  # its place in that caption
+    strong: bool = False
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,10 @@ class Shown:
     def ids(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(word.caption_id for word in self.words))
 
+    @property
+    def strong(self) -> frozenset[int]:
+        return frozenset(number for number, word in enumerate(self.words) if word.strong)
+
     def word_at(self, out: float) -> int:
         """The word that is spoken now, or was spoken last. -1 before the first one."""
         spoken = -1
@@ -46,7 +51,7 @@ def in_clip(clip: Placed, caption: Caption) -> Shown | None:
     """The part of a caption that plays in its clip. None when nothing does."""
     start, end = clip.edit.start, clip.edit.end
     words = tuple(
-        ShownWord(word.text, clip.to_out(max(word.start, start)), clip.to_out(min(word.end, end)), caption.id, number)
+        ShownWord(word.text, clip.to_out(max(word.start, start)), clip.to_out(min(word.end, end)), caption.id, number, word.strong)
         for number, word in enumerate(caption.settings.words)
         if start <= (word.start + word.end) / 2 < end
     )
@@ -76,11 +81,20 @@ def shown_captions(arrangement: Arrangement, all_tracks: bool = False) -> list[S
                 lines.append(part)
             last = clip, caption
     for caption in owned.get(None, ()):  # not tied to a clip: these times are already of the finished video
-        words = tuple(ShownWord(w.text, w.start, w.end, caption.id, n) for n, w in enumerate(caption.settings.words))
+        words = tuple(ShownWord(w.text, w.start, w.end, caption.id, n, w.strong) for n, w in enumerate(caption.settings.words))
         lines.append(Shown(caption.start, min(caption.end, arrangement.length), words, caption.settings))
     lines = [line for line in lines if line.end > line.start]
     lines.sort(key=lambda line: line.start)
     return [replace(a, end=min(a.end, b.start)) if b.start > a.start else a for a, b in zip(lines, lines[1:])] + lines[-1:]
+
+
+def on_picture(arrangement: Arrangement) -> list[Shown]:
+    """The lines that are drawn: not while a graphic is shown that has no place for them. A subtitle file still has all of them."""
+    lines, busy = shown_captions(arrangement), [(p.start, p.end) for p in pages_of(arrangement) if not p.layer.settings.subtitles]
+    for start, end in busy:
+        parts = [(line, a, b) for line in lines for a, b in ((line.start, min(line.end, start)), (max(line.start, end), line.end))]
+        lines = [line if (a, b) == (line.start, line.end) else replace(line, start=a, end=b) for line, a, b in parts if b - a > 0.02]
+    return lines
 
 
 def _lost_its_start(caption: Caption, by_id: dict[str, Caption], arrangement: Arrangement) -> bool:

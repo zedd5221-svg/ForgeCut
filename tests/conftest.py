@@ -1,5 +1,6 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts"))
@@ -7,6 +8,10 @@ os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("SystemRoot"
 import pytest
 
 from forgecut.core.ffmpeg import run_tool
+
+TEMP = Path(__file__).parent.parent / "data" / "tests"  # not on C:, which is nearly full: then the app makes no copies of videos
+TEMP.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", str(TEMP))
 
 SMALL = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
 PICTURE = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2"]

@@ -1,4 +1,4 @@
-"""Music and sound effects from the user's own folders. Nothing is downloaded, and the files are only read."""
+"""Music, sound effects, pictures and clips from the user's own folders. Nothing is downloaded, and the files are only read."""
 
 import logging
 import os
@@ -9,15 +9,18 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..analysis.result import Analysis
-from ..media.probe import AUDIO_TYPES, MediaError, probe
+from ..media.probe import AUDIO_TYPES, IMAGE_TYPES, VIDEO_TYPES, MediaError, probe
 from ..project.model import MediaItem
 from .effects import Effect, Song
+from .overlays import names_for, own_of
+from .things import names_in
 
 MOST_FILES, DEEP = 1000, 3  # of one folder, and how many folders deep
 TRIES = 10  # files that are opened to find one that fits
 EACH_KIND = 3
 LONGEST_EFFECT = 5.0  # seconds
 SHORTEST_SONG = 10.0
+MOST_PICTURES = 60  # that are opened
 KINDS = {
     "move": ("whoosh", "woosh", "swoosh", "swish", "whip", "swipe", "slide", "transition", "riser", "rise", "air"),
     "hit": ("hit", "impact", "boom", "bass", "punch", "slam", "thud", "drop", "hard", "drum", "vine"),
@@ -30,32 +33,40 @@ _tries = random.Random()
 
 @dataclass(frozen=True)
 class Wanted:
-    """`song` is a file, or a folder to pick one from. `effects` is a folder."""
+    """`song` is a file, or a folder to pick one from. `effects` and `pictures` are folders."""
 
     song: Path | None = None
     effects: Path | None = None
     length: float = 0.0  # of the video, about
     last: str = ""  # the song of the last time
+    moods: tuple[str, ...] = ()  # words of the genre: a song with one of them in its name, or in the name of its folder, is better
+    pictures: Path | None = None
+    said: frozenset[str] = frozenset()  # what is said in the video: only pictures and clips with one of these names are used
 
 
 @dataclass(frozen=True)
-class Sounds:
+class Found:
+    """What came out of the folders."""
+
     song: MediaItem | None = None
     effects: tuple[tuple[MediaItem, str], ...] = ()  # with their kind
+    pictures: tuple[MediaItem, ...] = ()  # and clips
 
     @property
     def items(self) -> list[MediaItem]:
-        return [*([self.song] if self.song else []), *(item for item, _ in self.effects)]
+        return [*([self.song] if self.song else []), *(item for item, _ in self.effects), *self.pictures]
 
     def as_effects(self) -> tuple[Effect, ...]:
         return tuple(Effect(item.id, item.duration, kind) for item, kind in self.effects)
 
 
-class OwnSounds:
-    """What the AI may choose from: the sound files of the project, and then the folders. It opens files, so in the background."""
+class OwnFiles:
+    """What the AI may choose from: the files of the project, and then the folders. It opens files, so in the background."""
 
-    def __init__(self, known: list[MediaItem], music: Path | None, effects: Path | None, last: str = ""):
+    def __init__(self, known: list[MediaItem], music: Path | None, effects: Path | None, last: str = "", pictures: Path | None = None, over: Iterable[MediaItem] = ()):
+        """`over` are the pictures and clips of the project that can be shown over the video."""
         self._known, self._music, self._folder, self._last = known, music, effects, last
+        self._pictures, self._over = pictures, tuple(over)
         self._effects: list[tuple[MediaItem, str]] | None = None
         self._turn = 0
 
@@ -77,13 +88,22 @@ class OwnSounds:
         return fitting[self._turn % len(fitting)] if fitting else None
 
 
-def sound_files(folder: Path) -> list[Path]:
+    def picture(self, shows: str) -> MediaItem | None:
+        """Of this thing. A file that has more of the words in its name is better."""
+        wanted = names_for(shows)
+        fitting = [(len(o.names & wanted) / len(o.names), o.item) for o in own_of(self._over) if o.names & wanted]
+        if not fitting and self._pictures:
+            fitting = [(len(o.names & wanted) / len(o.names), o.item) for o in own_of(gather(Wanted(pictures=self._pictures, said=wanted), self._known).pictures, self._pictures)]
+        return max(fitting, key=lambda f: f[0], default=(0, None))[1]
+
+
+def sound_files(folder: Path, types: tuple[str, ...] = AUDIO_TYPES) -> list[Path]:
     """By name. Also from the folders inside it."""
     found: list[Path] = []
     top = len(Path(folder).parts)
     for place, inside, names in os.walk(folder):
         inside[:] = sorted(inside) if len(Path(place).parts) - top < DEEP - 1 else []
-        found += [Path(place) / name for name in sorted(names, key=str.lower) if name.lower().endswith(AUDIO_TYPES)]
+        found += [Path(place) / name for name in sorted(names, key=str.lower) if name.lower().endswith(types)]
         if len(found) >= MOST_FILES:
             break
     return found[:MOST_FILES]
@@ -99,11 +119,11 @@ def kind_of(path: Path) -> str | None:
     return None
 
 
-def gather(wanted: Wanted, known: Iterable[MediaItem] = (), stopped: Callable[[], bool] = lambda: False) -> Sounds:
+def gather(wanted: Wanted, known: Iterable[MediaItem] = (), stopped: Callable[[], bool] = lambda: False) -> Found:
     """Opens files, so not in the window's thread. Files the project has already keep their id. Raises MediaError in plain words."""
     have = {str(item.path).lower(): item for item in known}
 
-    def look(path: Path) -> MediaItem | None:
+    def look(path: Path, heard: bool = True) -> MediaItem | None:
         if stopped():
             return None
         try:
@@ -111,19 +131,42 @@ def gather(wanted: Wanted, known: Iterable[MediaItem] = (), stopped: Callable[[]
         except MediaError as e:
             log.info("Can't use %s: %s", path.name, e)
             return None
-        return item if item.has_audio else None
+        return item if item.has_audio or not heard else None
 
     song = None
     if wanted.song:
         song = _pick(wanted, look) if wanted.song.is_dir() else look(wanted.song)
         if song is None and not stopped():
             raise MediaError("No music was found in your music folder. Choose another folder, or switch the music off." if wanted.song.is_dir() else f"{wanted.song.name} can't be used as music. Choose another file.")
-    return Sounds(song, tuple(_effects(wanted.effects, look)) if wanted.effects else ())
+    pictures = [look(p, False) for p in _pictures(wanted.pictures, wanted.said)] if wanted.pictures else []
+    return Found(song, tuple(_effects(wanted.effects, look)) if wanted.effects else (), tuple(i for i in pictures if i))
+
+
+def _pictures(folder: Path, said: frozenset[str]) -> list[Path]:
+    """Those that are called like something in the video, or whose folder is. Most files are never opened."""
+    fitting = []
+    for path in sound_files(folder, IMAGE_TYPES + VIDEO_TYPES):
+        clip = path.suffix.lower() in VIDEO_TYPES
+        names = names_in(path.stem, clip) | (names_in(path.parent.name, clip) if path.parent != folder else frozenset())
+        if names & said:
+            fitting.append(path)
+    return fitting[:MOST_PICTURES]
 
 
 def _pick(wanted: Wanted, look) -> MediaItem | None:
-    """One that is long enough, and not the same as the last time."""
+    """One that goes with the genre when there is one."""
     files = sound_files(wanted.song)
+    fitting = [f for f in files if has_mood(f, wanted.song, wanted.moods)]
+    return _pick_one(fitting, wanted, look) or _pick_one([f for f in files if f not in fitting], wanted, look)
+
+
+def has_mood(file: Path, folder: Path, moods: tuple[str, ...]) -> bool:
+    words = re.findall(r"[^\W\d_]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", " ".join(file.relative_to(folder).with_suffix("").parts)).lower())
+    return any(word.startswith(mood) for word in words for mood in moods)
+
+
+def _pick_one(files: list[Path], wanted: Wanted, look) -> MediaItem | None:
+    """One that is long enough, and not the same as the last time."""
     _tries.shuffle(files)
     files.sort(key=lambda f: str(f) == wanted.last)  # that one comes last
     best = None

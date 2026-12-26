@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "id": "cinematic",
+  "name": "Cinematic",
+  "about": "Slow motion, soft fades and the colors of a film",
+  "sample": [
+    "hills",
+    "sea"
+  ],
+  "cutting": {
+    "strength": "light",
+    "shots": 6,
+    "ending": 1,
+    "slow": 0.5
+  },
+  "zooms": {
+    "words": false,
+    "slow": "always",
+    "slow_strength": 1.1,
+    "every": 6
+  },
+  "transitions": {
+    "kinds": {
+      "crossfade": 1
+    },
+    "share": 1,
+    "every": 4,
+    "length": 0.9,
+    "opening": "fade_black",
+    "closing": "fade_black",
+    "edge_length": 1.2
+  },
+  "effects": {
+    "kinds": {
+      "leak": 0.5,
+      "flare": 0.5
+    },
+    "every": 12,
+    "strength": 0.8,
+    "whole": {
+      "glow": 0.3
+    }
+  },
+  "colors": {
+    "look": "teal_orange",
+    "intensity": 0.8,
+    "contrast": 0.08,
+    "vignette": 0.25,
+    "grain": 0.25
+  },
+  "captions": {
+    "style": "cinematic"
+  },
+  "music": {
+    "moods": [
+      "cinematic",
+      "epic",
+      "piano",
+      "ambient",
+      "film",
+      "score",
+      "emotional",
+      "strings",
+      "orchestra"
+    ],
+    "volume": 0.35,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.25,
+    "every": 10
+  },
+  "suits": {
+    "speech": -0.8,
+    "motion": -0.2,
+    "faces": -0.3,
+    "scenes": 0.2,
+    "words": [
+      "journey",
+      "story",
+      "dream",
+      "beautiful",
+      "world",
+      "kwento",
+      "pangarap",
+      "ganda"
+    ],
+    "why": "slow motion and soft fades let the pictures speak"
+  }
+}

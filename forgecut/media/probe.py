@@ -1,16 +1,20 @@
-"""Reading the details of a media file with ffprobe."""
+"""Reading the details of a media file: with ffprobe, and for pictures with Qt."""
 
 import json
 import logging
 from fractions import Fraction
 from pathlib import Path
 
+from PySide6.QtGui import QImageIOHandler, QImageReader
+
 from ..core.ffmpeg import FFmpegError, run_tool
 from ..project.model import MediaItem
 
 VIDEO_TYPES = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv", ".flv", ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".3gp")
 AUDIO_TYPES = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma")
-MEDIA_TYPES = VIDEO_TYPES + AUDIO_TYPES
+IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+MODEL_TYPES = (".glb", ".gltf", ".obj", ".stl", ".ply")
+MEDIA_TYPES = VIDEO_TYPES + AUDIO_TYPES + IMAGE_TYPES + MODEL_TYPES
 _MATRICES = {"bt709": "bt709", "smpte170m": "bt601", "bt470bg": "bt601", "bt2020nc": "bt2020", "bt2020c": "bt2020"}
 
 log = logging.getLogger(__name__)
@@ -23,9 +27,13 @@ class MediaError(Exception):
 def probe(path: Path) -> MediaItem:
     path = Path(path).absolute()
     if path.suffix.lower() not in MEDIA_TYPES:
-        raise MediaError(f"ForgeCut can't use {path.suffix or 'this kind of'} files. Add a video or audio file.")
+        raise MediaError(f"ForgeCut can't use {path.suffix or 'this kind of'} files. Add a video, a sound, a picture or a 3D model.")
     if not path.is_file():
         raise MediaError("The file is no longer there.")
+    if path.suffix.lower() in IMAGE_TYPES:
+        return _picture(path)
+    if path.suffix.lower() in MODEL_TYPES:
+        return _model(path)
     try:
         found = json.loads(run_tool("ffprobe", ["-v", "error", "-show_format", "-show_streams", "-of", "json", path]))
     except (FFmpegError, ValueError) as e:
@@ -54,6 +62,40 @@ def probe(path: Path) -> MediaItem:
             channels=int(audio.get("channels") or 0),
         )
     return MediaItem(**details)
+
+
+def _picture(path: Path) -> MediaItem:
+    reader = picture_reader(path)
+    size = reader.size()
+    if not reader.canRead() or size.isEmpty():
+        log.warning("Can't read %s: %s", path, reader.errorString())
+        raise MediaError("The file is damaged or is not really a picture.")
+    if reader.transformation() & QImageIOHandler.Transformation.TransformationRotate90:  # phones store pictures on their side
+        size = size.transposed()
+    stat = path.stat()
+    return MediaItem(path=path, kind="image", duration=0, size=stat.st_size, modified=int(stat.st_mtime), width=size.width(), height=size.height(), video_codec=bytes(reader.format().data()).decode())
+
+
+def _model(path: Path) -> MediaItem:
+    from ..space import models
+
+    stat = path.stat()
+    try:
+        mesh = models.read(path)
+    except models.ModelError as e:
+        log.warning("Can't read %s: %r", path, e.__cause__ or e)
+        raise MediaError(str(e)) from e
+    item = MediaItem(path=path, kind="model", duration=0, size=stat.st_size, modified=int(stat.st_mtime), video_codec=path.suffix[1:].lower())
+    models.keep(item, mesh)
+    return item
+
+
+def picture_reader(path: Path) -> QImageReader:
+    """It goes by what is in the file, because many pictures from the web have the wrong ending."""
+    reader = QImageReader(str(path))
+    reader.setDecideFormatFromContent(True)
+    reader.setAutoTransform(True)
+    return reader
 
 
 def _first(streams: list[dict], kind: str, keep=lambda s: True) -> dict | None:

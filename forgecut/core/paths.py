@@ -42,12 +42,37 @@ def autosave_dir() -> Path:
     return _made(data_dir() / "autosave")
 
 
+def looks_dir() -> Path:
+    """Color looks (.cube files) that the user imported."""
+    return _made(data_dir() / "looks")
+
+
+def genres_dir() -> Path:
+    """Genres that the user saved."""
+    return _made(data_dir() / "genres")
+
+
+def effects_dir() -> Path:
+    """Effects and transitions that the user saved."""
+    return _made(data_dir() / "effects")
+
+
+def resources_dir() -> Path:
+    """What the user keeps for all projects."""
+    return _made(data_dir() / "resources")
+
+
 def models_dir() -> Path:
     return _made(data_dir() / "models")
 
 
 def numba_dir() -> Path:
     return _made(data_dir() / "cache" / "numba")
+
+
+def shapes_dir() -> Path:
+    """Copies of the user's 3D models that open quickly."""
+    return _made(data_dir() / "cache" / "shapes")
 
 
 def previews_dir() -> Path:

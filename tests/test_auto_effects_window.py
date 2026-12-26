@@ -9,7 +9,7 @@ from PySide6.QtTest import QTest
 
 from forgecut.analysis.result import Analysis, Face, Sound, Span
 from forgecut.auto import folders
-from forgecut.auto.edit import REEL
+from forgecut.auto.reframe import REEL
 from forgecut.auto.folders import Wanted, as_song, gather, kind_of, sound_files
 from forgecut.core.ffmpeg import run_tool
 from forgecut.media.probe import MediaError, probe
@@ -116,7 +116,7 @@ def test_a_reel_with_everything(ready, sounds, monkeypatch):  # noqa: F811
     assert not ready.project.plan.layers
     auto(ready)
     assert ready.settings.get("last_song") != first  # another song the next time
-    assert ready.settings.get("auto_edit")["reel"] and ready.settings.get("auto_edit")["length"] == 60
+    assert ready.settings.get("auto_edit")["shape"] == "reel" and ready.settings.get("auto_edit")["length"] == 60
 
 
 def test_a_second_video_joins_a_reel(ready, clips, sounds, monkeypatch):  # noqa: F811
@@ -281,7 +281,7 @@ def test_locked_tracks_say_no(studio):
     studio._sound_wanted(True, studio.song)
     studio._sound_wanted(False, studio.click)
     studio.commands.clean_sound()
-    studio.commands.set_reel(True)
+    studio.commands.set_shape("reel")
     assert studio.project.plan == plan
 
 
@@ -308,9 +308,9 @@ def test_make_it_a_reel_and_move_the_frame(studio):
     known = studio.analyzer.result(media) or Analysis()
     face = Face(x=0.15, y=0.3, w=0.1, h=0.2, sure=0.9)
     studio.analyzer._results[media] = known.model_copy(update={"faces": ((face,),) * 12, "cuts": ()})
-    studio.preview.reel_wanted.emit(True)
+    studio.preview.shape_wanted.emit("reel")
     plan = studio.project.plan
-    assert plan.format.width == 1080 and all(frame_of(plan, c.id) for c in Arrangement(plan).clips) and studio.preview.shapes[1].isChecked()
+    assert plan.format.width == 1080 and all(frame_of(plan, c.id) for c in Arrangement(plan).clips) and studio.preview.shapes["reel"].isChecked()
     sizes = {l.settings.size for l in plan.layers if l.type == "caption"}
     clip = Arrangement(plan).clips[0]
     x, _ = frame_at(plan, clip.id, clip.edit.start)
@@ -335,7 +335,7 @@ def test_make_it_a_reel_and_move_the_frame(studio):
     assert frame_at(studio.project.plan, clip.id, clip.edit.start)[0] == pytest.approx(0.7)
     inspector.frame.face.click()
     assert frame_at(studio.project.plan, clip.id, clip.edit.start)[0] < 0.3
-    studio.preview.reel_wanted.emit(False)
+    studio.preview.shape_wanted.emit("original")
     plan = studio.project.plan
     assert plan.format is None and not any(l.type == "reframe" for l in plan.layers)
     assert {l.settings.size for l in plan.layers if l.type == "caption"} != sizes or not sizes
@@ -349,9 +349,14 @@ def test_every_menu_opens(studio):
     studio._sound_wanted(True, studio.song)
     studio._sound_wanted(False, studio.click)
     studio.commands.clean_sound()
-    studio.commands.set_reel(True)
+    studio.commands.set_shape("reel")
+    studio.commands.add_transition()
+    studio.commands.color({"look": "moody"})
+    studio.commands.bars(1.0)
+    studio.commands.add_graphic("list")
+    studio.commands.add_overlay()
     canvas = studio.timeline.canvas
-    assert {b.layer.type for b in canvas.bars} == {"zoom", "music", "sound", "cleanup", "reframe"}
+    assert {b.layer.type for b in canvas.bars} == {"zoom", "music", "sound", "cleanup", "reframe", "transition", "graphic", "overlay", "color", "bars"}
     for bar in canvas.bars:
         hit = canvas.hit(canvas._bar_box(bar).center())
         assert hit.kind == "layer" and hit.ids[0] in {b.layer.id for b in canvas.bars if b.layer.type == bar.layer.type}
@@ -359,7 +364,7 @@ def test_every_menu_opens(studio):
         assert any(a.text().startswith("Delete") for a in menu.actions())
     menu = QMenu()
     studio.timeline.fill_add_menu(menu)
-    assert [a.text() for a in menu.actions() if a.text()] == ["Zoom", "Subtitle", "Music", "Sound effect", "Clean up the sound"]
+    assert [a.text() for a in menu.actions() if a.text()] == ["Zoom", "Effect", "Title", "Motion graphic", "3D", "Fusion effect", "Zoom and turn by hand (X, Y, Z)", "Transition", "Paper graphic", "Picture or clip", "Color look", "Black bars, 2.39:1", "Subtitle", "Music", "Sound effect", "Clean up the sound"]
     canvas.viewport().grab()
     pause(0.05)
 

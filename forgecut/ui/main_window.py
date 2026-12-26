@@ -2,59 +2,79 @@
 
 import base64
 import logging
+import threading
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, QStandardPaths, Qt, QUrl
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, QStandardPaths, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMenuBar, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import APP_NAME
 from ..analysis.analyzer import Analyzer
 from ..analysis.result import Analysis
+from ..auto.edit import with_genre
+from ..auto.overlays import Own, over_items, own_of
 from ..auto.subtitles import tidy_words
+from ..captions.layout import fits
 from ..core.paths import PROJECT_SUFFIX, log_dir
 from ..core.settings import Settings
 from ..downloader.queue import Download
+from ..fx.sample import still
+from ..fx.tryout import Place
+from ..genres.genre import CLEAN
+from ..genres.tryout import Video
 from ..live.run import INSTANT, Entry, Run
-from ..live.steps import Shape, Spot, Step
+from ..live.steps import Genre, Shape, Spot, Step
 from ..media.importer import Importer, media_in
-from ..media.probe import AUDIO_TYPES, MEDIA_TYPES, VIDEO_TYPES
+from ..media.probe import AUDIO_TYPES, IMAGE_TYPES, MEDIA_TYPES, MODEL_TYPES, VIDEO_TYPES
 from ..plan.changes import changes
 from ..plan.effects import cleanup_of
 from ..plan.edits import Gap, drop_media, used_by_clips
-from ..plan.schema import Clip, EditPlan, MadeBy
-from ..plan.timing import Arrangement, format_of
+from ..plan.pieces import Piece
+from ..plan.schema import Clip, EditPlan, GenreUse, MadeBy, new_id
+from ..plan.timing import Arrangement, format_of, plays, span
 from ..playback.loudness import Loudness
 from ..playback.pictures import Scene
 from ..project.versions import Version
 from ..project.autosave import Autosave, find_lost
 from ..project.editor import Editor
 from ..project.model import MediaItem, Project
+from ..project.resources import KEY, Thing, shelf_of
 from ..project.store import ProjectError, open_project, save_project
 from ..render.copies import Copies
-from ..render.sound import Extra, speech_of
+from ..render.sound import Extra, sounds_of, speech_of
+from . import theme
 from .activity import ActivityPanel, fill_options
 from .ai_settings import AISettings
 from .assistant import Assistant
 from .auto_edit import AutoEdit, Target
+from .bottom import Bottom
 from .commands import Commands
 from .dictionary import DictionaryWindow
 from .downloads import DownloadsWindow
 from .export import ExportWindow
+from .effects import EffectBrowser, Picked, as_image, as_jpeg
+from .fusion import FusionPanel
+from .genres import Chosen, GenreGallery
+from .graph import Graph
 from .handles import Handles
 from .icons import logo
+from .layers import LayersPanel
 from .library import Library, Row
 from .live import LiveView, is_look
 from .overlay import Overlay
 from .pc_check import Choices, PCCheck
-from .preview import Preview
+from .preview import SHAPES, Preview
 from .replay import Recording, ReplayWindow
 from .review import ReviewBar
 from .side import SidePanel
-from .timeline import Timeline
+from .timeline import Timeline, fill_fusion, fill_transitions
 from .widgets import Button, label, show_in_folder
 
+TYPES = {"video": VIDEO_TYPES, "audio": AUDIO_TYPES, "image": IMAGE_TYPES, "model": MODEL_TYPES}
+KIND_NAMES = {"video": "Video", "audio": "Sound", "image": "Picture", "model": "3D model"}
 PROJECT_FILTER = f"ForgeCut projects (*{PROJECT_SUFFIX})"
 
 log = logging.getLogger(__name__)
@@ -71,8 +91,17 @@ def _patterns(types: tuple[str, ...]) -> str:
 
 
 class MainWindow(QMainWindow):
+    _regenred = Signal(object, object, object)  # the edit before, the edit in the other genre or None, and what was Chosen
+
     def __init__(self, settings: Settings):
         super().__init__()
+        with theme.styled_once():
+            self._build(settings)
+        self._restore_view()
+        self.preview.volume_changed.connect(lambda percent, muted: self.settings.set("volume", [percent, muted]))
+        self._show_project_name()
+
+    def _build(self, settings: Settings) -> None:
         self.settings = settings
         self.project = Project()
         self._relinking: dict[Path, str] = {}  # new path -> id of the media it stands in for
@@ -95,7 +124,9 @@ class MainWindow(QMainWindow):
         self.copies.progress.connect(lambda text, done: self.preview.note.setText(f"{text}… {done:.0%}" if text else ""))
 
         self.autosave = Autosave(lambda: self.project, self)
-        self.library = Library()
+        self.library = Library(settings)
+        self._into: dict[Path, str] = {}  # the folder in the resources for files that are being imported
+        self._for_own: dict[Path, tuple[str, str]] = {}  # files for every project: the id of the one that was somewhere else, and a folder
         self.preview = Preview()
         self.commands = Commands(self.editor, self._media, lambda: self.preview.edit_position, self.analyzer.result, self)
         self.commands.said.connect(self._say)
@@ -112,22 +143,55 @@ class MainWindow(QMainWindow):
         self.timeline = Timeline(self.commands, self._media, self._snap_points, self._beats)
         self.timeline.sound_wanted.connect(self._sound_wanted)
         self.timeline.add_clicked.connect(lambda: self._add_to_timeline(self.preview.item))
+        self.layers = LayersPanel(self.commands, self._media, self.timeline.fill_add_menu)
+        self.fusion = FusionPanel(self.commands, self._scene)
+        self.graph = Graph(self.commands)
+        self.bottom = Bottom(self.commands, self.timeline, self.layers, self.fusion, self.graph)
+        self.layers.seek.connect(self._go_to)
+        self.layers.files_dropped.connect(self._dropped_on_layers)
+        self.graph.seek.connect(self._go_to)
+        self.fusion.file_wanted.connect(self._box_file)
+        self._boxes_wanted: dict[Path, tuple[str, str]] = {}  # files for boxes of a Fusion effect, when they are imported: the effect and the box
+        self.commands.open_fusion.connect(lambda: self.bottom.show_page(Bottom.FUSION))
+        self.commands.node_changed.connect(self.bottom.show_graph)
+        self.editor.selection_changed.connect(self.bottom.refresh)
         canvas = self.timeline.canvas
         canvas.seek.connect(self._go_to)
         canvas.gap_clicked.connect(self._preview_gap)
         canvas.edge_moved.connect(self._show_edge)
         canvas.drag_ended.connect(self.preview.back)
         canvas.line_opened.connect(self._fix_text)
-        canvas.opened.connect(lambda: self.side.tabs.setCurrentWidget(self.side.inspector))
+        canvas.opened.connect(self._open_settings)
         canvas.dropped.connect(self._dropped_on_timeline)
+        canvas.dropped_over.connect(self._dropped_over)
         self._heard: set[str] = set()  # music whose beats were asked for
         self._sounds_wanted: dict[Path, bool] = {}  # files that go to the timeline when they are imported; True for music
-        self.preview.reel_wanted.connect(self.commands.set_reel)
+        self._then: dict[Path, list[Callable[[MediaItem], None]]] = {}  # what happens to a file when it is imported
+        self._over_wanted: dict[Path, tuple] = {}  # pictures and clips that go over the video when they are imported; the rest for `_show_over`
+        self.commands.browse.connect(self._browse)
+        self.commands.browse_group.connect(lambda group: self._browse("effect", group=group))
+        self.commands.model_wanted.connect(lambda: self._show_model(None))
+        self.browsers: dict[str, EffectBrowser] = {}  # of the effects and the transitions, made when they are first opened
+        self._changing: tuple[str, ...] = ()  # what the browser is open for
+        self.commands.effect_file_wanted.connect(self._effect_file)
+        self.commands.file_wanted.connect(lambda ids: self._show_over(None, tuple(ids)))
+        self.preview.screen_view.dropped.connect(self._dropped_on_preview)
+        self.preview.shape_wanted.connect(self.commands.set_shape)
         self.handles = Handles(self.preview.screen_view, self.commands, lambda: self.preview.shows_edit)
         self.preview.mode_changed.connect(lambda _: self.handles.refresh())
         self.preview.edit_moved.connect(self._edit_moved)
         self.library.add_clicked.connect(self._add_to_timeline)
-        self.library.import_clicked.connect(self.choose_media)
+        self.library.over_clicked.connect(lambda item: self._show_over(mine) if (mine := self._ours(item)) else None)
+        self.library.import_clicked.connect(lambda: self._import_here(""))
+        self.library.import_into.connect(self._import_here)
+        self.library.put_clicked.connect(self._put)
+        self.library.keep_clicked.connect(self._keep)
+        self.library.to_project_clicked.connect(self._to_project)
+        self.library.changed.connect(self._shelf_changed)
+        self.library.thumbs_wanted.connect(self.importer.make_thumbs)
+        self.library.sure = lambda question: self._ok_to(question, "Delete", "Keep")
+        self.commands.fetch = self._things
+        self.commands.keep_wanted.connect(self._keep)
         self.library.selected.connect(self._select)
         self.library.clicked.connect(lambda item: self.preview.show_mode(False) if item else None)
         self.library.locate_clicked.connect(self.locate_media)
@@ -151,7 +215,7 @@ class MainWindow(QMainWindow):
         edits = self.side.edits
         edits.problems.locate.connect(lambda media_id: self.locate_media(self._media()[media_id]))
         edits.problems.fix_text.connect(lambda: self._fix_text(()))
-        edits.problems.checked.connect(lambda problems: self.exports.show_problems(problems))
+        edits.problems.checked.connect(lambda problems: self.exports.show_problems(problems, sum(l.type == "overlay" and l.enabled and l.settings.stand_in for l in self.project.plan.layers)))
         edits.versions.preview.connect(self._preview_version)
         edits.versions.restore.connect(self._restore_version)
 
@@ -162,6 +226,10 @@ class MainWindow(QMainWindow):
 
         self.auto = AutoEdit(settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, self.assistant, self, lambda: self.project.media)
         self.auto.settings_clicked.connect(self.open_ai_settings)
+        self.auto.genre_clicked.connect(self._choose_genre)
+        self.gallery: GenreGallery | None = None  # the one that was opened last
+        self._galleries: dict[QWidget, GenreGallery] = {}  # one for this window, and one for Auto Edit
+        self._regenred.connect(self._genre_ready)
         self.auto.finished_edit.connect(self._auto_edited)
         self.auto.review_clicked.connect(self.review_edits)
         self.auto.export_clicked.connect(self.export)
@@ -190,9 +258,6 @@ class MainWindow(QMainWindow):
         self._build_layout()
         self.setAcceptDrops(True)
         self.setMinimumSize(960, 600)
-        self._restore_view()
-        self.preview.volume_changed.connect(lambda percent, muted: self.settings.set("volume", [percent, muted]))
-        self._show_project_name()
 
     # Building the window
 
@@ -229,6 +294,7 @@ class MainWindow(QMainWindow):
         self._action(edit, "Cu&t", QKeySequence.StandardKey.Cut, self.commands.cut)
         self._action(edit, "&Copy", QKeySequence.StandardKey.Copy, self.commands.copy)
         self._action(edit, "&Paste", QKeySequence.StandardKey.Paste, self.commands.paste)
+        self._action(edit, "&Keep in the resources", "Ctrl+Shift+K", self._keep)
         self._action(edit, "Select &all", QKeySequence.StandardKey.SelectAll, self.commands.select_all)
 
         line = self._menus.addMenu("Ti&meline")
@@ -241,8 +307,25 @@ class MainWindow(QMainWindow):
         self._action(line, "Add &music…", None, lambda: self._sound_wanted(True, None))
         self._action(line, "Add a sound &effect…", None, lambda: self._sound_wanted(False, None))
         self._action(line, "&Clean up the sound", None, self.commands.clean_sound)
-        self._action(line, "Make it a &reel (9:16)", None, lambda: self.commands.set_reel(True))
-        self._action(line, "Same shape as the &video", None, lambda: self.commands.set_reel(False))
+        self._action(line, "Add a &picture or clip…", None, lambda: self._show_over(None))
+        self._action(line, "Add a title or &motion graphic…", None, lambda: self._browse("effect", group="title"))
+        self._action(line, "Add a 3&D model…", None, lambda: self._show_model(None))
+        self._action(line, "Add an e&ffect…", Qt.Key.Key_F, lambda: self._browse("effect"))
+        fused = line.addMenu("Add a Fusio&n effect")
+        fused.aboutToShow.connect(lambda: fill_fusion(fused, self.commands))
+        self._action(line, "Zoom and turn by &hand (X, Y, Z)", None, lambda: self.commands.add_effect("transform"))
+        fill_transitions(line.addMenu("Add a &transition"), self.commands)
+        self._action(line, "C&olors of the whole video", None, self.commands.color)
+        self._action(line, "&Black bars, 2.39:1", None, self.commands.bars)
+        shapes = line.addMenu("S&hape of the video")
+        for to, name in SHAPES:
+            self._action(shapes, name, None, lambda to=to: self.commands.set_shape(to))
+        line.addSeparator()
+        for number, (name, text) in enumerate(((Bottom.TIMELINE, "Show the timeline"), (Bottom.LAYERS, "Show the layers"), (Bottom.FUSION, "Show Fusion")), 1):
+            self._action(line, text, f"Ctrl+{number}", lambda n=name: self.bottom.show_page(n))
+        self._action(line, "Show or close the graph", "Ctrl+4", self.bottom.graph_button.click)
+        self._action(line, "Go to the mark before", "Alt+Left", lambda: self.commands.step_mark(self.editor.selected, -1, "", self.commands.node))
+        self._action(line, "Go to the next mark", "Alt+Right", lambda: self.commands.step_mark(self.editor.selected, 1, "", self.commands.node))
         line.addSeparator()
         closer = self._action(line, "Zoom &in", None, lambda: self.timeline.canvas.zoom_by(1.5))
         closer.setShortcuts([QKeySequence("+"), QKeySequence("="), QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
@@ -269,6 +352,7 @@ class MainWindow(QMainWindow):
 
         tools = self._menus.addMenu("&Tools")
         self._action(tools, "Auto &Edit…", "Ctrl+E", self.open_auto_edit)
+        self._action(tools, "&Genre…", "Ctrl+G", self.open_genres)
         self._action(tools, "&Review edits", "Ctrl+R", self.review_edits)
         self._action(tools, "&Check for problems", "Ctrl+K", self.check_edit)
         self._action(tools, "&Analyze", "Ctrl+T", self.analyze_selected)
@@ -291,7 +375,7 @@ class MainWindow(QMainWindow):
         open_button.clicked.connect(self.choose_project)
         save_button = Button(icon_name="save", tip="Save the project (Ctrl+S)")
         save_button.clicked.connect(self.save)
-        import_button = Button("Import", "add", tip="Add videos or music (Ctrl+I)")
+        import_button = Button("Import", "add", tip="Add videos, music or pictures (Ctrl+I)")
         import_button.clicked.connect(self.choose_media)
 
         row = QHBoxLayout(header)
@@ -327,9 +411,9 @@ class MainWindow(QMainWindow):
         self._columns.setSizes([290, 670, 340])
         self._rows = QSplitter(Qt.Orientation.Vertical)
         self._rows.addWidget(self._columns)
-        self._rows.addWidget(self.timeline)
+        self._rows.addWidget(self.bottom)
         self._rows.setStretchFactor(0, 1)
-        self._rows.setSizes([490, 240])
+        self._rows.setSizes([470, 260])
         for splitter in (self._columns, self._rows):
             splitter.setHandleWidth(8)
             splitter.setChildrenCollapsible(False)
@@ -360,7 +444,7 @@ class MainWindow(QMainWindow):
         self.preview.set_volume(*self.settings.get("volume", [80, False]))
 
     def _view_parts(self, restoring: bool):
-        parts = (("window", self, "Geometry"), ("columns", self._columns, "State"), ("timeline", self._rows, "State"))
+        parts = (("window", self, "Geometry"), ("columns", self._columns, "State"), ("timeline", self._rows, "State"), ("graph", self.bottom.sides, "State"))
         return [(name, getattr(widget, ("restore" if restoring else "save") + what)) for name, widget, what in parts]
 
     # The project file
@@ -404,11 +488,17 @@ class MainWindow(QMainWindow):
         self.side.edits.problems.start_over()
         self._relinking.clear()
         self._sounds_wanted.clear()
+        self._boxes_wanted.clear()
+        self._then.clear()
+        self._into.clear()
+        self._for_own.clear()
+        self.bottom.show_page(Bottom.TIMELINE)
         self._heard.clear()
         self.library.notice.hide()
         self.library.search.clear()
         self.project = project
         rows = [Row(item.path, item, missing=not item.path.is_file()) for item in project.media]
+        self.library.use(shelf_of(project.extra.get(KEY)))
         self.library.model.reset(rows)
         self._select(None)
         self.importer.make_thumbs([row.item for row in rows if not row.missing])
@@ -516,16 +606,39 @@ class MainWindow(QMainWindow):
     # Media
 
     def choose_media(self) -> None:
-        kinds = [f"Video and audio ({_patterns(MEDIA_TYPES)})", f"Video ({_patterns(VIDEO_TYPES)})", f"Audio ({_patterns(AUDIO_TYPES)})"]
+        if paths := self._choose_paths():
+            self.import_media(paths)
+
+    def _import_here(self, folder: str) -> None:
+        """To the place of the resources that is shown."""
+        own = self.library.place == Library.OWN
+        if paths := self._choose_paths():
+            self._add_always(paths, folder) if own else self.import_media(paths, folder)
+
+    def _choose_paths(self) -> list[Path]:
+        kinds = [f"Videos, sounds, pictures and 3D models ({_patterns(MEDIA_TYPES)})", *(f"{name}s ({_patterns(TYPES[kind])})" for kind, name in KIND_NAMES.items())]
         videos = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)
         start = self.settings.get("media_folder", videos)
         paths, _ = QFileDialog.getOpenFileNames(self, "Import media", start, ";;".join(kinds))
         if paths:
             self.settings.set("media_folder", str(Path(paths[0]).parent))
-            self.import_media([Path(p) for p in paths])
+        return [Path(p) for p in paths]
 
-    def import_media(self, paths: list[Path]) -> None:
+    def _add_always(self, paths: list[Path], folder: str = "") -> None:
+        """Files that are there in every project."""
+        files = [path.absolute() for path in media_in(paths)]
+        self._failures = []
+        self._for_own |= {path: ("", folder) for path in files}
+        self.importer.add(files)
+
+    def import_media(self, paths: list[Path], folder: str = "") -> None:
+        """Into a `folder` of the resources. What is in a folder of Windows comes into one with the same name."""
         self.library.notice.hide()
+        for path in paths:
+            if path.is_dir() and (inside := media_in([path])):
+                self._into |= dict.fromkeys((p.absolute() for p in inside), folder or self.library.shelf.folder_named(path.name).id)
+            elif folder:
+                self._into[path.absolute()] = folder
         self._failures = []
         have = {str(row.path).lower(): row for row in self.library.model.rows}
         fresh = []
@@ -535,6 +648,8 @@ class MainWindow(QMainWindow):
                 row = have[str(path).lower()] = Row(path)
                 self.library.model.append(row)
                 fresh.append(path)
+            elif (into := self._into.pop(path, "")) and (known := have[str(path).lower()]).item:
+                self.library.into([known.item.id], into)
         if fresh:
             self.importer.add(fresh)
         elif paths:
@@ -549,17 +664,30 @@ class MainWindow(QMainWindow):
         if path in self._relinking:
             self._relinked(self._relinking.pop(path), item)
             return
+        if path in self._for_own:
+            self._always_here(item, *self._for_own.pop(path))
         row = self._waiting_row(path)
         if row is None:
             return
         row.item = item
         self.project.add_media(item)
+        added = {r.item.id: n for n, r in enumerate(self.library.model.rows) if r.item}
+        self.project.media.sort(key=lambda m: added.get(m.id, len(added)))  # as the user added them, not as they were read
         self.library.model.changed(row)
+        self.library.into([item.id], self._into.pop(path, ""))
         self._show_project_name()
         if path in self._sounds_wanted:
             self._sound_wanted(self._sounds_wanted.pop(path), item)
+        then = self._then.pop(path, [])
+        used = path in self._over_wanted or path in self._boxes_wanted or bool(then)
+        for use in then:
+            use(item)
+        if path in self._over_wanted:
+            self._show_over(item, *self._over_wanted.pop(path))
+        if path in self._boxes_wanted:
+            self._fill_box(item, *self._boxes_wanted.pop(path))
         current = self.library.current()
-        if current is None:
+        if current is None and not used and self.library.place == Library.PROJECT:  # otherwise that would leave the edit
             self.library.select(item.id)
         elif current is row:
             self.library.refresh_current()
@@ -572,6 +700,11 @@ class MainWindow(QMainWindow):
             self._tell("Could not use that file", message)
             return
         self._sounds_wanted.pop(path, None)
+        self._over_wanted.pop(path, None)
+        self._boxes_wanted.pop(path, None)
+        self._then.pop(path, None)
+        self._into.pop(path, None)
+        self._for_own.pop(path, None)
         if row := self._waiting_row(path):
             self.library.model.remove(row)
         self._failures.append(f"{path.name}: {message}")
@@ -579,29 +712,32 @@ class MainWindow(QMainWindow):
         self.library.notice.show_text("\n".join(["Could not add:", *self._failures[:3], *more]))
 
     def _thumb_ready(self, batch: int, media_id: str, picture: Path | None) -> None:
-        row = self.library.model.find(media_id)
+        row = self.library.find(media_id)
         if batch != self.importer.batch or not row or not picture:
             return
         row.thumb = QPixmap(str(picture))
-        self.library.model.changed(row)
+        self.library.changed_row(row)
         if self.preview.item and self.preview.item.id == media_id:
             self.preview.set_picture(row.thumb)
 
     def _select(self, item: MediaItem | None) -> None:
-        row = self.library.model.find(item.id) if item else None
+        row = self.library.find(item.id) if item else None
         if row and row.missing != (not item.path.is_file()):  # it came back, or was deleted meanwhile
             row.missing = not row.missing
-            self.library.model.changed(row)
+            self.library.changed_row(row)
         self.preview.show_item(item, row.thumb if row else None, missing=bool(row and row.missing))
         self.side.inspector.show_item(item)
-        if item and not (row and row.missing):
+        if item and item.plays and not (row and row.missing) and item.id in self._media():
             self.analyzer.look(item)
         self._show_analysis()
 
     def remove_media(self, item: MediaItem) -> None:
         self.live.finish()
         if item.id in used_by_clips(self.project.plan):
-            self._tell("This file is used in your edit", "Delete its clips from the timeline first.")
+            self._tell("This file is used in your edit", "Take it off the timeline first.")
+            return
+        if kept := next((t.name for t in self.library.shelf.things if t.piece and item.id in t.piece.media_ids), None):
+            self._tell("This file is used in something you kept", f'Delete "{kept}" in the resources first.')
             return
         if named := next((v.name for v in self.project.versions if not v.auto and item.id in used_by_clips(v.plan)), None):
             self._tell("This file is used in a saved version", f'Delete the version "{named}" first, in the Edits tab.')
@@ -611,13 +747,107 @@ class MainWindow(QMainWindow):
         self.editor.forget(item.id)
         self.analyzer.forget(item.id)
         self.copies.forget(item.id)
+        self.library.shelf.give([item.id], folder="", color="", star=False)
+        self.library.changed.emit()
         self.library.model.remove(self.library.model.find(item.id))
         self._edit_changed()
 
+    # The resources
+
+    def _shelf_changed(self) -> None:
+        self.editor.remember(KEY, self.library.shelf.dump())
+        self._show_project_name()
+
+    def _ours(self, item: MediaItem) -> MediaItem | None:
+        """The same file in this project. One that is always here is added to it."""
+        media = self._media()
+        if item.id in media:
+            return item
+        if known := next((i for i in media.values() if str(i.path).lower() == str(item.path).lower()), None):
+            return known
+        if not item.path.is_file():
+            self.library.notice.show_text(f"{item.path.name} was not found. Select it and choose Locate file.")
+            return None
+        mine = item.model_copy(update={"id": new_id()})
+        self._add_files([mine])
+        if there := self.library.find(item.id):
+            self.library.model.find(mine.id).thumb = there.thumb
+        self._show_project_name()
+        return mine
+
+    def _things(self, ids: Iterable[str]) -> list[MediaItem | Thing]:
+        """Files and kept pieces that are dragged from the resources. The files are in the project then."""
+        found = [self._media().get(i) or self.library.of(i) for i in ids]
+        return [there for one in found if one and (there := self._ours(one) if isinstance(one, MediaItem) else one)]
+
+    def _always_here(self, item: MediaItem, replaces: str, folder: str) -> None:
+        if not replaces:
+            self.library.add_own(item, folder=folder)
+        elif (now := self.library.own.file(replaces)) and now.kind != item.kind:
+            self._tell("Could not use that file", f"It has to be a {KIND_NAMES[now.kind].lower()}.")
+        elif now:
+            self.library.replace_own(replaces, item)
+
+    def _piece_of(self, thing: Thing) -> Piece | None:
+        """With the files of this project."""
+        new = {}
+        for item in thing.files:
+            if (mine := self._ours(item)) is None:
+                return None
+            new[item.id] = mine.id
+        piece = thing.piece.with_files(new) if new else thing.piece
+        if piece.media_ids - self._media().keys():
+            self.library.notice.show_text("A file that belongs to it is not in this project any more.")
+            return None
+        return piece
+
+    def _put(self, thing: Thing, at: float | None = None, to: int | None = None) -> None:
+        """A kept piece goes into the edit."""
+        if thing.piece is None or (piece := self._piece_of(thing)) is None:
+            return
+        if gone := self._missing_files(piece.media_ids):
+            self._say(f"{gone[0]} was not found. Select it and choose Locate file.")
+        elif self.commands.put(piece, at, to):
+            self.preview.show_mode(True)
+
+    def _keep(self) -> None:
+        """What is selected on the timeline goes to the resources of the project."""
+        if made := self.commands.keep():
+            piece, name = made
+            self._show_library()
+            self.library.add_thing(Thing(kind="piece", name=name, piece=piece, picture=self._picture_of(piece)), own=False)
+            self._say(f"Kept in the resources: {name}")
+
+    def _picture_of(self, piece: Piece) -> str:
+        """How it looks at the playhead when it is seen there, or else a picture of its first file or its effect."""
+        at, shown = self.preview.edit_position, None
+        there = [s for e in self.commands.edits(self.editor.selected) if (s := (span(e, self.commands.order) if e.type not in ("clip", "cut") else (c.at, c.until) if (c := self.commands.order.clip(e.id)) else None))]
+        if self.preview.shows_edit and any(a <= at < b for a, b in there):
+            shown = self.preview.screen_view.picture()
+        elif not piece.clips and piece.layers[0].layer.type == "effect":
+            shown = as_image(still(piece.layers[0].layer.settings))
+        elif row := next((r for m in piece.media_ids if (r := self.library.model.find(m)) and r.thumb), None):
+            shown = row.thumb.toImage()
+        return as_jpeg(shown) if shown is not None and not shown.isNull() else ""
+
+    def _to_project(self, one: MediaItem | Thing) -> None:
+        if isinstance(one, MediaItem):
+            if self._ours(one) is None:
+                return
+        else:
+            piece = self._piece_of(one) if one.piece else None
+            if one.piece and piece is None:
+                return
+            self.library.shelf.things.append(one.model_copy(update={"id": new_id(), "files": (), "piece": piece}))
+            self._shelf_changed()
+        self.library.notice.show_text("It is in this project now.")
+
     def locate_media(self, item: MediaItem) -> None:
-        types = VIDEO_TYPES if item.kind == "video" else AUDIO_TYPES
-        path, _ = QFileDialog.getOpenFileName(self, f"Locate {item.path.name}", str(item.path.parent), f"{item.kind.title()} ({_patterns(types)})")
-        if path:
+        path, _ = QFileDialog.getOpenFileName(self, f"Locate {item.path.name}", str(item.path.parent), f"{KIND_NAMES[item.kind]} ({_patterns(TYPES[item.kind])})")
+        if path and item.id not in self._media():  # one that is always here
+            self._for_own[Path(path).absolute()] = item.id, ""
+            self.importer.add([Path(path).absolute()])
+        elif path:
             self.relink(item, Path(path).absolute())
 
     def relink(self, item: MediaItem, path: Path) -> None:
@@ -629,7 +859,7 @@ class MainWindow(QMainWindow):
         if not row:
             return
         if found.kind != row.item.kind:
-            self._tell("Could not use that file", f"The project needs a {row.item.kind} file here.")
+            self._tell("Could not use that file", f"The project needs a {KIND_NAMES[row.item.kind].lower()} here.")
             return
         item = found.model_copy(update={"id": media_id})
         self.project.replace_media(item)
@@ -653,8 +883,9 @@ class MainWindow(QMainWindow):
         media, used = self._media(), self.project.plan.media_ids()
         cleanup = cleanup_of(self.project.plan)
         spoken = {e.media_id for e in self.project.plan.video} if cleanup and (cleanup.settings.noise or cleanup.settings.even) else set()  # not the music
-        self.copies.need([media[m] for m in used if m in media], int(self.choices.preview), spoken)
-        for media_id in used & media.keys():
+        heard = {e.media_id for e in self.project.plan.video} | {m for l in self.project.plan.layers for m in sounds_of(l)}
+        self.copies.need([media[m] for m in used if m in media], int(self.choices.preview), spoken, used - heard)
+        for media_id in heard & media.keys():
             self.analyzer.look(media[media_id])
         for action, name, what in ((self._undo, "&Undo", self.editor.undo_label), (self._redo, "&Redo", self.editor.redo_label)):
             action.setText(f"{name} {what}".strip())
@@ -665,6 +896,7 @@ class MainWindow(QMainWindow):
         self.timeline.show_plan(self.project.plan)
         self.side.subtitles.show_plan(self.project.plan, format_of(self.project.plan, media.get))
         self.side.inspector.refresh()
+        self.bottom.refresh()
         self.side.edits.refresh()
         self.review.show_stop()
         self._show_edit()
@@ -681,7 +913,12 @@ class MainWindow(QMainWindow):
         self.handles.refresh()
 
     def _scene(self, plan: EditPlan, **more) -> Scene:
-        return Scene(plan, self._media(), self.copies.files, **more)
+        return Scene(plan, self._media(), self.copies.files, cuts=self._scene_cuts, **more)
+
+    def _scene_cuts(self, media_id: str) -> tuple[float, ...]:
+        """Where the scene changes in a file, so a transition doesn't show a bit of another scene."""
+        found = self.analyzer.result(media_id)
+        return found.cuts or () if found else ()
 
     def _extra(self, plan: EditPlan) -> dict[str, Extra]:
         """What the mixer can use: the sound without noise, and when someone speaks."""
@@ -697,6 +934,14 @@ class MainWindow(QMainWindow):
         self.timeline.canvas.set_playhead(seconds, self.preview.playing)
         self.handles.set_playhead(seconds, self.preview.playing)
         self.side.subtitles.follow(seconds)
+        self.side.inspector.show_moment()
+        self.bottom.set_playhead(self.preview.playing)
+
+    def _open_settings(self) -> None:
+        """A double click on the timeline."""
+        self.side.tabs.setCurrentWidget(self.side.inspector)
+        if self.commands.fusion:
+            self.bottom.show_page(Bottom.FUSION)
 
     def _go_to(self, seconds: float) -> None:
         """Show this moment of the edit."""
@@ -706,29 +951,169 @@ class MainWindow(QMainWindow):
     def _say(self, text: str) -> None:
         """Beside the timeline when there is one, because that is where the user looks."""
         if self.project.plan.video:
-            self.timeline.say(text)
+            self.bottom.say(text)
         else:
             self.library.notice.show_text(text)
 
     def _add_to_timeline(self, item: MediaItem | None) -> None:
-        if item is None:
+        if item is None or (item := self._ours(item)) is None:
             self._say("Import a video first, and select it.")
         elif gone := self._missing_files([item.id]):
             self._say(f"{gone[0]} was not found. Select it and choose Locate file.")
         elif item.kind == "audio" and self.project.plan.video:
             self._sound_wanted(None, item)
+        elif item.kind == "image":
+            self._show_over(item)
+        elif item.kind == "model":
+            self._show_model(item)
         else:
             self.commands.add([item])
             self.preview.show_mode(True)
 
     def _dropped_on_timeline(self, ids: list[str], to: int, at: float) -> None:
-        """Files from the library. A sound goes under the video that is there."""
-        items = [self._media()[i] for i in ids if i in self._media()]
+        """From the resources. A sound goes under the video that is there."""
+        there = self._things(ids)
+        for thing in (t for t in there if isinstance(t, Thing)):
+            self._put(thing, at, to)
+        items = [i for i in there if isinstance(i, MediaItem)]
         sounds = [i for i in items if i.kind == "audio"] if self.project.plan.video else []
-        if rest := [i for i in items if i not in sounds]:
+        pictures = [i for i in items if i.kind == "image"]
+        models = [i for i in items if i.kind == "model"]
+        if rest := [i for i in items if i not in sounds and i not in pictures and i not in models]:
             self.commands.add(rest, to)
         for item in sounds:
             self._sound_wanted(None, item, at)
+        for item in pictures:
+            self._show_over(item, (), at)
+        for item in models:
+            self._show_model(item, at)
+
+    def _dropped_over(self, ids: list[str], at: float, onto: str) -> None:
+        """Pictures and clips from the resources, on an overlay or beside it."""
+        for number, item in enumerate(self._things(ids)):
+            if isinstance(item, Thing):
+                self._put(item, at)
+            elif item.kind == "model":
+                self._show_model(item, at)
+            elif item.flat:
+                self._show_over(item, (onto,) if onto and not number else (), at)
+
+    def _dropped_on_preview(self, ids: list[str], where: tuple[float, float] | None) -> None:
+        item = next(iter(self._things(ids[:1])), None)
+        if item is None:
+            return
+        if isinstance(item, Thing):
+            self._put(item)
+        elif not self.preview.shows_edit:
+            self.library.select(item.id)
+        elif item.kind == "audio":
+            self._sound_wanted(None, item)
+        elif item.kind == "model":
+            self._show_model(item, None, where)
+        else:
+            onto = self.commands.overlay_under(*where) if where else None
+            self._show_over(item, (onto,) if onto else (), None, None if onto else where)
+
+    def _show_over(self, item: MediaItem | None, onto: tuple[str, ...] = (), at: float | None = None, spot: tuple[float, float] | None = None) -> None:
+        """A picture or a clip over the video, or in the place of the overlays `onto`. Without `item`, the user chooses a file."""
+        if not self.project.plan.video:
+            self._say("Put a video on the timeline first. A picture is shown over it.")
+        elif item is None:
+            start = self.settings.get("pictures_folder", "") or QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+            path, _ = QFileDialog.getOpenFileName(self, "Choose a picture or clip", start, f"Pictures and clips ({_patterns(IMAGE_TYPES + VIDEO_TYPES)})")
+            if path:
+                self._use_over(Path(path).absolute(), onto, at, spot)
+        elif gone := self._missing_files([item.id]):
+            self._say(f"{gone[0]} was not found. Select it and choose Locate file.")
+        elif self.commands.replace_overlays(onto, item) if onto else self.commands.add_overlay(item, at, spot):
+            self.preview.show_mode(True)
+
+    def _use_over(self, path: Path, *how) -> None:
+        """A file that may not be in the project yet."""
+        known = next((i for i in self.project.media if str(i.path).lower() == str(path).lower()), None)
+        if known:
+            self._show_over(known, *how)
+        else:
+            self._over_wanted[path] = how
+            self.import_media([path])
+
+    def _dropped_on_layers(self, ids: list[str]) -> None:
+        """What comes from the resources goes to the playhead."""
+        for item in self._things(ids):
+            if isinstance(item, Thing):
+                self._put(item)
+                continue
+            {"audio": lambda i: self._sound_wanted(None, i), "model": self._show_model}.get(item.kind, self._show_over)(item)
+
+    def _show_model(self, item: MediaItem | None, at: float | None = None, spot: tuple[float, float] | None = None) -> None:
+        """A 3D model over the video. Without `item`, the user chooses a file."""
+        if not self.project.plan.video:
+            self._say("Put a video on the timeline first. A 3D model is shown over it.")
+        elif item is None:
+            self._choose_file("Choose a 3D model", "models_folder", MODEL_TYPES, lambda chosen: self._show_model(chosen, at, spot))
+        elif gone := self._missing_files([item.id]):
+            self._say(f"{gone[0]} was not found. Select it and choose Locate file.")
+        elif self.commands.add_model(item, at, spot):
+            self.preview.show_mode(True)
+
+    def _effect_file(self, model: bool) -> None:
+        """The user chooses the file that the selected effect shows."""
+        ids, node = sorted(self.editor.selected), self.commands.node
+
+        def use(item: MediaItem) -> None:
+            if self.commands.edits(ids):
+                if self.editor.selected != set(ids):
+                    self.editor.select(ids)
+                if node:
+                    self.commands.pick_node(node)
+                if self.commands.set_effect_file(item):
+                    self.preview.show_mode(True)
+
+        title = "Choose a 3D model" if model else "Choose a picture or clip for the effect"
+        self._choose_file(title, "models_folder" if model else "pictures_folder", MODEL_TYPES if model else IMAGE_TYPES + VIDEO_TYPES, use)
+
+    def _choose_file(self, title: str, folder: str, types: tuple[str, ...], then: Callable[[MediaItem], None]) -> None:
+        start = self.settings.get(folder, "") or QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+        path, _ = QFileDialog.getOpenFileName(self, title, start, f"{'3D models' if types == MODEL_TYPES else 'Pictures and clips'} ({_patterns(types)})")
+        if path:
+            self._with_file(Path(path).absolute(), then)
+
+    def _with_file(self, path: Path, then: Callable[[MediaItem], None]) -> None:
+        """Right away, or as soon as the file is in the project."""
+        known = next((i for i in self.project.media if str(i.path).lower() == str(path).lower()), None)
+        if known:
+            then(known)
+        else:
+            self._then.setdefault(path, []).append(then)
+            self.import_media([path])
+
+    def _box_file(self, sound: bool) -> None:
+        """The user chooses a file for the selected box of a Fusion effect."""
+        now, node = self.commands.fusion, self.commands.node
+        if now is None or not node:
+            return
+        place = QStandardPaths.StandardLocation.MusicLocation if sound else QStandardPaths.StandardLocation.PicturesLocation
+        start = self.settings.get("sounds_folder" if sound else "pictures_folder", "") or QStandardPaths.writableLocation(place)
+        types = f"Audio ({_patterns(AUDIO_TYPES)})" if sound else f"Pictures and clips ({_patterns(IMAGE_TYPES + VIDEO_TYPES)})"
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a sound for the box" if sound else "Choose a picture or clip for the box", start, types)
+        if path:
+            path = Path(path).absolute()
+            known = next((i for i in self.project.media if str(i.path).lower() == str(path).lower()), None)
+            if known:
+                self._fill_box(known, now.id, node)
+            else:
+                self._boxes_wanted[path] = now.id, node
+                self.import_media([path])
+
+    def _fill_box(self, item: MediaItem, layer_id: str, node: str) -> None:
+        if gone := self._missing_files([item.id]):
+            self._say(f"{gone[0]} was not found. Select it and choose Locate file.")
+        elif self.commands.edits([layer_id]):
+            if self.editor.selected != {layer_id}:
+                self.editor.select([layer_id])
+            self.commands.pick_node(node)
+            self.commands.set_box_file(item)
+            self.preview.show_mode(True)
 
     def _sound_wanted(self, music: bool | None, item: MediaItem | None, at: float | None = None) -> None:
         """Music or a sound effect for the timeline. Without `item`, the user chooses a file."""
@@ -772,6 +1157,10 @@ class MainWindow(QMainWindow):
             transcript.remove()
         elif edits.list.hasFocus():
             self.commands.remove(edits._chosen())
+        elif self.fusion.canvas.hasFocus() and self.commands.fusion:
+            self.fusion.canvas.delete()
+        elif self.graph.curves.hasFocus() and self.graph.curves.chosen is not None:
+            self.graph.curves.drop()
         else:
             self.commands.delete()
 
@@ -809,7 +1198,7 @@ class MainWindow(QMainWindow):
         """For the file on screen when it isn't in the edit yet, or else for the whole edit."""
         self.live.finish()
         plan, media, item = self.project.plan, self._media(), self.preview.item
-        fresh = item is not None and item.id not in {e.media_id for e in plan.video}
+        fresh = item is not None and item.plays and item.id not in {e.media_id for e in plan.video}
         if fresh and not (plan.video and self.preview.editing):
             alone = EditPlan(video=(Clip(media_id=item.id, start=0, end=item.duration, made_by=MadeBy.AUTO),))
             target = Target(alone, {item.id: item}, base=plan if plan.video else None)
@@ -829,16 +1218,109 @@ class MainWindow(QMainWindow):
         self.preview.pause()
         self.auto.show_for(target)
 
-    def _add_sounds(self, items: list[MediaItem]) -> None:
-        """Music and sound effects that Auto Edit or the AI chose."""
+    # Effects and transitions
+
+    def _browse(self, what: str, ids=(), group: str = "") -> None:
+        do, plan = self.commands, self.project.plan
+        ids = tuple(e.id for e in do.edits(ids) if e.type == what)
+        if not do.open("fx" if what == "effect" else "transitions"):
+            return
+        if not plan.video:
+            self._say("Put a video on the timeline first.")
+            return
+        self.live.finish()
+        self.preview.pause()
+        cuts = lambda m: (found.cuts or ()) if (found := self.analyzer.result(m)) else ()  # noqa: E731
+        now, layer_id, long = None, "", None
+        if ids:
+            layer = next(l for l in plan.layers if l.id == ids[0])
+            now, layer_id, long = layer.settings.model_dump(), layer.id, layer.end - layer.start
+        elif what == "transition":
+            plan, layer_id, _ = do.with_transition()
+        if what not in self.browsers:
+            self.browsers[what] = EffectBrowser(self.settings, what, self)
+            self.browsers[what].picked.connect(self._use_effect)
+        self._changing = ids
+        self.browsers[what].open_for(Place(plan, self._media(), self.preview.edit_position, layer_id, dict(self.copies.files), cuts), now, long if what == "transition" else None, group)
+
+    def _use_effect(self, picked: Picked) -> None:
+        do, kind, ids = self.commands, picked.settings["kind"], [e.id for e in self.commands.edits(self._changing)]
+        if picked.what == "effect":
+            do.change_effect(ids, kind, picked.settings) if ids else do.add_effect(kind, picked.settings, picked.whole)
+        else:
+            do.change_transition(ids, kind, picked.settings, picked.long) if ids else do.add_transition(kind, picked.settings, picked.long)
+
+    # The genre
+
+    def _open_gallery(self, video: Video | None, use: GenreUse | None, parent: QWidget, chosen) -> None:
+        if parent not in self._galleries:
+            self._galleries[parent] = GenreGallery(self.settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, parent)
+            self._galleries[parent].chosen.connect(chosen)
+        self.gallery = self._galleries[parent]
+        self.gallery.open_for(video, use)
+
+    def _choose_genre(self) -> None:
+        """For the Auto Edit window."""
+        self._open_gallery(self.auto.video(dict(self.copies.files)), self.auto.genre_now.use, self.auto, self.auto.set_genre)
+
+    def open_genres(self) -> None:
+        """Another genre for the edit that is there. Without an edit, it is for Auto Edit."""
+        plan = self.project.plan
+        if not plan.video:
+            self.open_auto_edit()
+            if self.auto.isVisible():
+                self._choose_genre()
+            return
+        self.live.finish()
+        self.preview.pause()
+        if gone := self._missing_files({e.media_id for e in plan.video}):
+            self.library.notice.show_text(f"{gone[0]} was not found. Select it and choose Locate file.")
+            return
+        media = self._media()
+        video = Video(self.project.plan, {m: media[m] for m in plan.media_ids() if m in media}, edited=True, files=dict(self.copies.files), pictures=over_items(self.project.media, plan))
+        self._open_gallery(video, plan.genre, self, self.change_genre)
+
+    def change_genre(self, chosen: Chosen) -> None:
+        """Only what Auto Edit made and nobody locked changes. The work is done in the background."""
+        plan, media = self.project.plan, self._media()
+        if not plan.video or chosen.use == plan.genre:
+            return
+        self._say(f"Changing the genre to {chosen.genre.name}…")
+        found = {m: self.analyzer.result(m) for m in plan.media_ids()}
+        used = {m: media[m] for m in plan.media_ids() if m in media}
+        own = own_of(over_items(self.project.media, plan), self.auto.pictures_folder)
+        threading.Thread(target=self._regenre, args=(plan, used, found, chosen, dict(self.settings.get("dictionary", {})), own), daemon=True, name="genre").start()
+
+    def _regenre(self, plan: EditPlan, media: dict, found: dict, chosen: Chosen, dictionary: dict[str, str], own: tuple[Own, ...]) -> None:
+        try:
+            self._regenred.emit(plan, with_genre(plan, media, found, chosen.genre, chosen.use, fits, dictionary, own), chosen)
+        except Exception:
+            log.exception("The genre could not be changed")
+            self._regenred.emit(plan, None, chosen)
+
+    def _genre_ready(self, before: EditPlan, after: EditPlan | None, chosen: Chosen) -> None:
+        if after is None:
+            self._say("The genre could not be changed. The log has details (Help > Open log folder).")
+        elif not any(plays(e) for e in after.video):
+            self._say("Nothing would be left of this video in that genre.")
+        elif self.project.plan != before:  # something was changed meanwhile
+            self.change_genre(chosen)
+        else:
+            self.editor.keep_version("Before the new genre", auto=True)
+            name = chosen.use.name if chosen.use else CLEAN.name
+            self.activity.result, self.activity.can_go_again = f"The genre is now {name}.", False
+            self._carry_out(before, after, "Change the genre", self._auto_done)
+
+    def _add_files(self, items: list[MediaItem]) -> None:
+        """Music, sound effects, pictures and clips that Auto Edit or the AI chose."""
         have = self._media()
         for item in (fresh := [i for i in items if i.id not in have]):
             self.project.add_media(item)
             self.library.model.append(Row(item.path, item))
         self.importer.make_thumbs(fresh)
 
-    def _auto_edited(self, plan: EditPlan, sounds: list[MediaItem]) -> None:
-        self._add_sounds(sounds)
+    def _auto_edited(self, plan: EditPlan, files: list[MediaItem]) -> None:
+        self._add_files(files)
         if self.project.plan.video:
             self.editor.keep_version("Before Auto Edit", auto=True)
         self.activity.result, self.activity.can_go_again = self.auto.told, True
@@ -874,9 +1356,9 @@ class MainWindow(QMainWindow):
         self._glowing = plan
         self.timeline.canvas.mark(ids)
 
-    def _ai_edited(self, before: EditPlan, after: EditPlan, sounds: list[MediaItem]) -> None:
+    def _ai_edited(self, before: EditPlan, after: EditPlan, files: list[MediaItem]) -> None:
         """The answer of the AI, as one step that can be undone."""
-        self._add_sounds(sounds)
+        self._add_files(files)
         now = self.project.plan
         self.editor.keep_version("Before AI edit", auto=True)
         self.activity.result, self.activity.can_go_again = "", False
@@ -908,6 +1390,7 @@ class MainWindow(QMainWindow):
             self._left.setCurrentWidget(self.activity)
         self.preview.pause()
         self.preview.show_mode(True)
+        self.bottom.show_page(Bottom.TIMELINE)  # where the agents work
         self.timeline.canvas.expect(after)
         self.live.carry_out(before, after, label, done)
         media = {m: item for m, item in self._media().items() if m in before.media_ids() | after.media_ids()}
@@ -945,7 +1428,7 @@ class MainWindow(QMainWindow):
     def _place_of(self, step: Step, spot: Spot) -> QRectF:
         """Where a step happens in this window."""
         canvas = self.timeline.canvas
-        if isinstance(step, Shape):
+        if isinstance(step, (Shape, Genre)):
             return self._spot_on(self.preview.screen_view)
         if is_look(step):
             panel = self.side.subtitles
@@ -994,7 +1477,7 @@ class MainWindow(QMainWindow):
             return
         self.live.finish()
         self.preview.pause()
-        recording = replace(self._ran, files=dict(self.copies.files), waves=dict(self.copies.waves))
+        recording = replace(self._ran, files=dict(self.copies.files), waves=dict(self.copies.waves), cuts={m: self._scene_cuts(m) for m in self._ran.media})
         folder = Path(self.settings.get("export_folder") or self._projects_folder())
         ReplayWindow(recording, folder, self, self.live.speed).open()
 
@@ -1115,13 +1598,15 @@ class MainWindow(QMainWindow):
     # Analysis
 
     def analyze_selected(self) -> None:
-        if self.preview.item:
+        if self.preview.item and self.preview.item.plays:
             self.analyze(self.preview.item)
         else:
             self.library.notice.show_text("Select a video or sound file first, then analyze it.")
 
     def analyze(self, item: MediaItem) -> None:
         """Find what isn't known yet about this file, in the language that was used last."""
+        if (item := self._ours(item)) is None:
+            return
         self.library.select(item.id)
         self.side.tabs.setCurrentWidget(self.side.analysis)
         found = self.analyzer.result(item.id)
@@ -1207,8 +1692,34 @@ class MainWindow(QMainWindow):
         projects = [p for p in paths if p.suffix.lower() == PROJECT_SUFFIX]
         if projects:
             self.open_path(projects[0])
-        else:
-            self.import_media(paths)
+        elif not self._dropped_picture(paths, event.position()):
+            folder = self._folder_under(event.position().toPoint())
+            if folder is not None and self.library.place == Library.OWN:
+                self._add_always(paths, folder)
+            else:
+                self.import_media(paths, folder or "")
+
+    def _folder_under(self, at: QPoint) -> str | None:
+        """The folder of the resources there, or "" beside the folders. None somewhere else in the window."""
+        if not self.library.isVisible() or not self.library.rect().contains(self.library.mapFrom(self, at)):
+            return None
+        view = self.library.view.viewport()
+        return self.library.view.folder_at(view.mapFrom(self, at)) if self.library.view.isVisible() and view.rect().contains(view.mapFrom(self, at)) else ""
+
+    def _dropped_picture(self, paths: list[Path], spot: QPointF) -> bool:
+        """A file from Windows on the edit in the preview: a picture is shown there, and on an overlay also a clip takes its place."""
+        screen = self.preview.screen_view
+        if len(paths) != 1 or not self.preview.shows_edit or not screen.isVisible() or paths[0].suffix.lower() not in IMAGE_TYPES + VIDEO_TYPES + MODEL_TYPES:
+            return False
+        where = screen.share(QPointF(screen.mapFrom(self, spot.toPoint())))
+        if where and paths[0].suffix.lower() in MODEL_TYPES:
+            self._with_file(paths[0].absolute(), lambda item: self._show_model(item, None, where))
+            return True
+        onto = self.commands.overlay_under(*where) if where else None
+        if where is None or not onto and paths[0].suffix.lower() not in IMAGE_TYPES:
+            return False
+        self._use_over(paths[0].absolute(), (onto,) if onto else (), None, None if onto else where)
+        return True
 
     def _show_dropping(self, on: bool) -> None:
         self.library.setProperty("dropping", on)
@@ -1240,8 +1751,11 @@ class MainWindow(QMainWindow):
         return not self.exports.exporter.busy or self._ok_to_stop("Your video is still being exported. Stop and close?", "Keep exporting")
 
     def _ok_to_stop(self, question: str, no: str) -> bool:
+        return self._ok_to(question, "Stop and close", no)
+
+    def _ok_to(self, question: str, yes: str, no: str) -> bool:
         box = QMessageBox(QMessageBox.Icon.NoIcon, APP_NAME, question, parent=self)
-        stop = box.addButton("Stop and close", QMessageBox.ButtonRole.DestructiveRole)
+        stop = box.addButton(yes, QMessageBox.ButtonRole.DestructiveRole)
         stay = box.addButton(no, QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(stay)
         box.setEscapeButton(stay)
@@ -1265,6 +1779,10 @@ class MainWindow(QMainWindow):
         if not self._ok_to_stop_downloads() or not self._ok_to_stop_export() or not self._ok_to_leave():
             event.ignore()
             return
+        for gallery in (*self._galleries.values(), *self.browsers.values()):
+            if gallery.isVisible():
+                gallery.reject()
+        self.library.finish()
         self.autosave.close()
         self.exports.exporter.cancel()
         for name, save in self._view_parts(restoring=False):
@@ -1275,6 +1793,7 @@ class MainWindow(QMainWindow):
         self.preview.set_edit(None, {})
         self.preview.edit.close()
         self.preview.show_item(None)
+        self.fusion.small.close()
         self.copies.close()
         self.loudness.close()
         self.importer.close()

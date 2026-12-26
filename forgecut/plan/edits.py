@@ -7,8 +7,9 @@ brought back. Subtitles and other layers follow their part of the video.
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from .curves import replaced
 from .layers import settle
-from .schema import TINY, Clip, ClipSettings, Cut, CutSettings, EditPlan, Kept, LayerEdit, MadeBy, new_id
+from .schema import TINY, WITH_FILE, Clip, ClipSettings, Cut, CutSettings, EditPlan, Kept, LayerEdit, MadeBy, new_id
 from .timing import Arrangement, plays
 
 SHORTEST = 0.1  # seconds; a clip can't get smaller
@@ -215,7 +216,7 @@ def set_clips(plan: EditPlan, ids: Iterable[str], changes: dict, **maker) -> Edi
     for edit in plan.video:
         if edit.id in ids and plays(edit):
             clip = _clip_from(edit)
-            settings = ClipSettings.model_validate(clip.settings.model_dump() | changes)
+            settings = ClipSettings.model_validate(clip.settings.model_dump() | replaced(clip.settings, changes))
             if settings != clip.settings:
                 edit = clip.model_copy(update={"settings": settings, **maker})
         video.append(edit)
@@ -393,15 +394,23 @@ def drop_media(plan: EditPlan, media_id: str) -> EditPlan:
     gone = {edit.id for edit in plan.video if edit.media_id == media_id}
     return plan.changed(
         video=tuple(edit for edit in plan.video if edit.id not in gone),
-        layers=tuple(l for l in plan.layers if l.clip_id not in gone and not (l.type in ("sound", "music") and l.settings.media_id == media_id)),
+        layers=tuple(_without_file(l, media_id) for l in plan.layers if l.clip_id not in gone and not (l.type in WITH_FILE and l.settings.media_id == media_id)),
         kept=tuple(keep for keep in plan.kept if keep.media_id != media_id),
     )
+
+
+def _without_file(layer: LayerEdit, media_id: str) -> LayerEdit:
+    """An effect stays, but it has no file any more."""
+    if layer.type != "effect" or media_id not in layer.settings.files():
+        return layer
+    return layer.model_copy(update={"settings": layer.settings.without_file(media_id)})
 
 
 def used_by_clips(plan: EditPlan) -> set[str]:
     """The files that play in the edit. A file of which everything was removed is not in it."""
     playing = {edit.media_id for edit in plan.video if plays(edit)}
-    return playing | {l.settings.media_id for l in plan.layers if l.type in ("sound", "music")}
+    fused = {m for l in plan.layers if l.type == "effect" for m in l.settings.files()}
+    return playing | fused | {l.settings.media_id for l in plan.layers if l.type in WITH_FILE and l.settings.media_id}
 
 
 @dataclass(frozen=True)

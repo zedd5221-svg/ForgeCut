@@ -9,7 +9,7 @@ import numpy as np
 from ..analysis.result import FACE_STEP, Analysis, Face
 from ..captions.edits import restyle
 from ..captions.look import look_for
-from ..plan.effects import with_shape
+from ..plan.effects import bars_of, set_bars, with_shape
 from ..plan.layers import path_between
 from ..plan.schema import ClipSettings, Crop, EditPlan, Format, FramePoint
 from ..plan.timing import format_of
@@ -17,6 +17,8 @@ from ..project.model import MediaItem
 from ..render.geometry import crop_box
 
 REEL = Format(width=1080, height=1920, fps=30)
+WIDTHS = (1280, 1920, 2560, 3840)  # of a 16:9 video
+BARS = 2.39
 SAME_SHAPE = 0.02  # a smaller difference needs no framing
 STILL = 0.22  # of the frame: a face that moves less than this doesn't move the frame
 FREE = 0.09  # of the frame: how far a face may go before the frame follows
@@ -35,10 +37,41 @@ def window_of(item: MediaItem, crop: Crop, shape: Format) -> tuple[float, float]
     return min(1.0, ratio), min(1.0, 1 / ratio)
 
 
-def shaped(plan: EditPlan, reel: bool, media: dict[str, MediaItem], found: dict[str, Analysis], fits, **maker) -> EditPlan:
-    """9:16, or the shape of the first video. The subtitles get the size and the place that go with it."""
+def format_for(to: str, plan: EditPlan, media: dict[str, MediaItem]) -> Format | None:
+    """The size of the finished video: "reel" (9:16), "cinema" or "wide" (16:9, as sharp as the first video), or None for the shape it has by itself."""
+    own = format_of(plan.changed(format=None), media.get)
+    if to == "reel":
+        return REEL.model_copy(update={"fps": own.fps})
+    if to not in ("cinema", "wide"):
+        return None
+    if own.width * 9 == own.height * 16:
+        return own
+    width = next((w for w in WIDTHS if w >= max(own.width, own.height) - 2), WIDTHS[-1])
+    return Format(width=width, height=width * 9 // 16, fps=own.fps)
+
+
+def with_bars(plan: EditPlan, to: str, **maker) -> EditPlan:
+    """Black bars go with the wide cinema shape only."""
+    if plan.tracks.look.locked:
+        return plan
+    return set_bars(plan, BARS if to == "wide" else None, **maker)[0]
+
+
+def shape_now(plan: EditPlan) -> str:
+    """The name of the shape that `shaped` would make."""
+    if plan.format is None:
+        return "original"
+    if plan.format.height * 9 == plan.format.width * 16:
+        return "reel"
+    bars = bars_of(plan)
+    return "" if plan.format.width * 9 != plan.format.height * 16 else "wide" if bars and bars.enabled and abs(bars.settings.ratio - BARS) < 0.01 else "cinema"
+
+
+def shaped(plan: EditPlan, to: str, media: dict[str, MediaItem], found: dict[str, Analysis], fits, **maker) -> EditPlan:
+    """See `format_for`. The subtitles get the size and the place that go with it."""
     was = format_of(plan, media.get)
-    shape = REEL.model_copy(update={"fps": was.fps}) if reel else None
+    shape = format_for(to, plan, media)
+    plan = with_bars(plan, to, **maker)
     plan = with_shape(plan, shape, paths_for(plan, media, found, shape) if shape else {}, **maker)
     now = format_of(plan, media.get)
     if (now.height > now.width) == (was.height > was.width):

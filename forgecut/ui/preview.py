@@ -6,17 +6,21 @@ our own player, which knows about cuts and subtitles.
 
 import logging
 
-from PySide6.QtCore import QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtMultimedia import QAudio, QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QMenu, QSlider, QStackedWidget, QStyle, QVBoxLayout, QWidget
 
+from ..auto.reframe import shape_now
+from ..media.probe import picture_reader
+from ..media.thumbs import model_picture
 from ..playback.pictures import Scene
 from ..playback.player import SPEEDS, EditPlayer
 from ..project.model import MediaItem
+from ..space.models import copy_of
 from . import theme
 from .icons import icon
-from .widgets import Button, Empty, OneLine, Panel, clock, label
+from .widgets import MEDIA_TYPE, Button, Empty, OneLine, Panel, clock, dragged, label
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +30,8 @@ class Screen(QWidget):
     separate Windows window, and nothing in the app could be drawn on top of it."""
 
     resized = Signal()
+    pressed = Signal(object)  # where, as shares of the picture
+    dropped = Signal(object, object)  # media ids from the library, and where
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -33,6 +39,7 @@ class Screen(QWidget):
 
     def __init__(self):
         super().__init__()
+        self.setAcceptDrops(True)
         self._image: QImage | None = None
         self._pixmap: QPixmap | None = None
         self.setMinimumSize(240, 135)
@@ -42,8 +49,12 @@ class Screen(QWidget):
         self._image, self._pixmap = image, None
         self.update()
 
+    def picture(self) -> QImage | None:
+        """What is shown now."""
+        return self._image or (self._pixmap.toImage() if self._pixmap else None)
+
     def show_picture(self, picture: QPixmap | None) -> None:
-        """For sound files: their waveform."""
+        """A picture, or the waveform of a sound file."""
         self._image, self._pixmap = None, picture
         self.update()
 
@@ -59,6 +70,23 @@ class Screen(QWidget):
         rect.moveCenter(self.rect().center())
         return rect
 
+    def share(self, spot: QPointF) -> tuple[float, float] | None:
+        """A place on this widget, as shares of the picture. None beside it."""
+        box = QRectF(self.video_rect())
+        return ((spot.x() - box.left()) / box.width(), (spot.y() - box.top()) / box.height()) if box.contains(spot) else None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and (where := self.share(event.position())):
+            self.pressed.emit(where)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(MEDIA_TYPE):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        self.dropped.emit(dragged(event), self.share(event.position()))
+        event.acceptProposedAction()
+
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(theme.STAGE))
@@ -67,6 +95,21 @@ class Screen(QWidget):
             painter.drawImage(self.video_rect(), self._image)
         elif self._pixmap:
             painter.drawPixmap(self.video_rect(), self._pixmap)
+
+
+def _whole(item: MediaItem) -> QPixmap | None:
+    """A picture file or a 3D model, large enough for the preview."""
+    if item.kind == "model":
+        if not copy_of(item).is_file():  # it would take too long now: the small picture is shown
+            return None
+        done = model_picture(item, 1280, 720)
+        return None if done is None else QPixmap.fromImage(QImage(done.data, 1280, 720, 3 * 1280, QImage.Format.Format_BGR888).copy())
+    reader = picture_reader(item.path)
+    size = reader.size()
+    if max(size.width(), size.height()) > 1600:
+        reader.setScaledSize(size.scaled(1600, 1600, Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    return None if image.isNull() else QPixmap.fromImage(image)
 
 
 class SeekBar(QSlider):
@@ -121,6 +164,9 @@ class SeekBar(QSlider):
         self.sliderMoved.emit(value)
 
 
+SHAPES = (("original", "Same shape as the video"), ("reel", "Reel, 9:16"), ("cinema", "Cinematic, 16:9"), ("wide", "Cinematic, 2.39:1 with black bars"))
+
+
 class Preview(Panel):
     locate_clicked = Signal(object)  # MediaItem
     volume_changed = Signal(int, bool)  # 0-100, muted
@@ -128,7 +174,7 @@ class Preview(Panel):
     edit_moved = Signal(float)  # to this second of the edit
     mode_changed = Signal(bool)  # whether the edit is shown now
     before_clicked = Signal(bool)  # show the original, or the edit again
-    reel_wanted = Signal(bool)  # 9:16, or the shape of the video itself
+    shape_wanted = Signal(str)  # see `auto/reframe.py`
     other_closed = Signal(float)  # the place where the user was in the other version
 
     def __init__(self):
@@ -176,7 +222,7 @@ class Preview(Panel):
         top.addWidget(self._title, 1)
         self.note = label(name="hint")  # what goes on in the background
         top.addWidget(self.note)
-        for number, (name, tip) in enumerate((("File", "The file from the media library"), ("Edit", "Your edit, with its cuts and subtitles"))):
+        for number, (name, tip) in enumerate((("File", "The file from the resources"), ("Edit", "Your edit, with its cuts and subtitles"))):
             button = Button(name, tip=tip)
             button.setCheckable(True)
             button.setProperty("segment", True)
@@ -191,8 +237,8 @@ class Preview(Panel):
         self.before.clicked.connect(self.before_clicked)
         top.addWidget(self.before)
         shapes = QMenu(self)
-        self.shapes = [shapes.addAction(name, lambda on=on: self.reel_wanted.emit(on)) for name, on in (("Same shape as the video", False), ("Reel, 9:16", True))]
-        for action in self.shapes:
+        self.shapes = {to: shapes.addAction(name, lambda to=to: self.shape_wanted.emit(to)) for to, name in SHAPES}
+        for action in self.shapes.values():
             action.setCheckable(True)
         self.shape = Button(icon_name="frame", tip="Shape of the finished video")
         self.shape.setMenu(shapes)
@@ -217,7 +263,7 @@ class Preview(Panel):
         self._locate = Button("Locate file", "open", primary=True)
         self._locate.clicked.connect(lambda: self.locate_clicked.emit(self.item))
         self._pages = QStackedWidget()
-        self._pages.addWidget(Empty("play", "Nothing to play yet", "Pick a file from the media library."))
+        self._pages.addWidget(Empty("play", "Nothing to play yet", "Pick a file from the resources."))
         self._pages.addWidget(self.screen_view)
         self._pages.addWidget(Empty("warning", "File not found", "It was moved, renamed or deleted.", self._locate))
         self._pages.addWidget(Empty("warning", "Can't play this file here", "ForgeCut can't preview this kind of file. The file itself is not changed."))
@@ -278,9 +324,9 @@ class Preview(Panel):
             button.setVisible(scene is not None)
         self.before.setVisible(scene is not None)
         self.shape.setVisible(scene is not None)
-        reel = scene is not None and scene.plan.format is not None and scene.plan.format.height > scene.plan.format.width
-        for action, on in zip(self.shapes, (not reel, reel)):
-            action.setChecked(on)
+        now = shape_now(scene.plan) if scene else ""
+        for to, action in self.shapes.items():
+            action.setChecked(to == now)
         if self._aside is not None:
             if same:
                 return  # only a preview copy got ready: finish what is shown now
@@ -439,9 +485,10 @@ class Preview(Panel):
         self._seek_timer.stop()
         self.item, self._frame_start, self._wanted, self._seek_to = item, 0, None, None
         self._loaded = self._ended = False
-        self.screen_view.show_picture(picture if item and item.kind == "audio" else None)
         ready = bool(item) and not missing
-        self.player.setSource(QUrl.fromLocalFile(str(item.path)) if ready else QUrl())
+        still = ready and not item.plays
+        self.screen_view.show_picture(_whole(item) or picture if still else picture if item and item.kind == "audio" else None)
+        self.player.setSource(QUrl.fromLocalFile(str(item.path)) if ready and not still else QUrl())
         self._title.setText(item.path.name if item else "Preview")
         self._title.setToolTip(str(item.path) if item else "")
         self._pages.setCurrentIndex(0 if not item else 2 if missing else 1)
@@ -474,8 +521,9 @@ class Preview(Panel):
 
     def _enable(self, ready: bool) -> None:
         moving = ready and self.item.kind == "video"
-        self._play.setEnabled(ready)
-        self.seek_bar.setEnabled(ready)
+        still = ready and not self.item.plays
+        self._play.setEnabled(ready and not still)
+        self.seek_bar.setEnabled(ready and not still)
         self._back.setEnabled(moving)
         self._forward.setEnabled(moving)
 
@@ -625,7 +673,7 @@ class Preview(Panel):
 
     def _show_time(self, seconds: float) -> None:
         length = self.edit.length if self.editing else self.item.duration if self.item else None
-        self._time.setText("" if length is None else f"{clock(seconds)} / {clock(length)}")
+        self._time.setText("" if not length else f"{clock(seconds)} / {clock(length)}")
 
     def _state_changed(self, _state) -> None:
         name, tip = ("pause", "Pause (Space)") if self.playing else ("play", "Play (Space)")

@@ -37,6 +37,13 @@ def short_clock(seconds: float) -> str:
     return clock(seconds)[:-1]
 
 
+def ready(item: MediaItem, found: Analysis | None, language: str) -> bool:
+    """Whether everything Auto Edit needs from this file is known."""
+    if found is None or (item.kind == "video" and (found.cuts is None or found.faces is None)):
+        return False
+    return not item.has_audio or (found.sound is not None and found.transcript is not None and language in (found.transcript.asked, "auto"))
+
+
 class Rows(QAbstractListModel):
     """Each row is (seconds, text)."""
 
@@ -169,7 +176,7 @@ class AnalysisPanel(QStackedWidget):
     cancel_clicked = Signal()
     jump = Signal(float)  # seconds
 
-    EMPTY, START, BUSY, RESULTS, LOADING = range(5)
+    EMPTY, START, BUSY, RESULTS, LOADING, STILL = range(6)
 
     def __init__(self):
         super().__init__()
@@ -183,6 +190,7 @@ class AnalysisPanel(QStackedWidget):
         self.addWidget(self._make_busy())
         self.addWidget(self._make_results())
         self.addWidget(QWidget())
+        self.addWidget(Empty("picture", "This is a picture", "It has nothing to analyze. Right-click it in the resources to show it over your video."))
 
     # Building the pages
 
@@ -278,6 +286,9 @@ class AnalysisPanel(QStackedWidget):
         if item is None:
             self._found = None
             self.setCurrentIndex(self.EMPTY)
+        elif not item.plays:
+            self._found = None
+            self.setCurrentIndex(self.STILL)
         elif work:
             self._show_work(work)
         elif found is None:

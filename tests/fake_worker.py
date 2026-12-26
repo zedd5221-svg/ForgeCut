@@ -38,5 +38,7 @@ if mode == "crash" and job.card or mode == "always crash":
     sys.exit(3221225477 - 2**32)
 words = [Word(text=" Hello", start=0.1, end=0.4, sure=0.9), Word(text=" there.", start=0.4, end=0.5, sure=0.8)]
 later = [Word(text=" Bye", start=1.2, end=1.5, sure=0.9)]
+if mode == "things":  # something that can be seen
+    words, later = [Word(text=" Coffee", start=0.1, end=0.4, sure=0.9), Word(text=" today.", start=0.4, end=0.5, sure=0.8)], [Word(text=" Coffee", start=1.2, end=1.5, sure=0.9)]
 text = Transcript(language="en", asked=job.language, model=job.model, lines=(Line(words=tuple(words)), Line(words=tuple(later))))
 result.save(key, found.model_copy(update={"transcript": text}))

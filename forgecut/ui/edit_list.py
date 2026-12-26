@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLineEdit, QStackedWidg
 
 from ..check.problems import Problem, find_problems, fix_problem
 from ..plan.describe import KINDS, MAKERS, EditRow, edit_rows
-from ..plan.schema import EditPlan
+from ..plan.schema import TRACK_OF, EditPlan
 from ..project.versions import Version
 from . import theme
 from .commands import Commands
@@ -16,10 +16,7 @@ from .rows import RowList, RowLook
 from .subtitles import Choice
 from .widgets import Button, Empty, clock, label
 
-COLORS = {
-    "cut": theme.QUIET, "clip": theme.TRACKS["video"][0], "caption": theme.TRACKS["subtitles"][0], "zoom": theme.TRACKS["effects"][0], "reframe": theme.TRACKS["effects"][0],
-    "music": theme.TRACKS["music"][0], "sound": theme.TRACKS["sounds"][0], "cleanup": theme.TRACKS["voice"][0], "transition": theme.TRACKS["effects"][0], "color": theme.TRACKS["effects"][0],
-}  # fmt: skip
+COLORS = {kind: theme.TRACKS[track][0] for kind, track in TRACK_OF.items()} | {"cut": theme.QUIET}
 
 
 def one_row(*parts) -> QHBoxLayout:
@@ -153,10 +150,10 @@ class EditList(QStackedWidget):
 class ProblemList(QStackedWidget):
     """`check` starts looking in the background. After that, it looks again when the edit changes."""
 
-    count_changed = Signal(int)
+    count_changed = Signal(int)  # without the stand-ins, which are no mistakes
     locate = Signal(str)  # media id
     fix_text = Signal()
-    checked = Signal(object)  # the problems that are not ignored
+    checked = Signal(object)  # the problems that are not ignored, without the stand-ins
 
     _found = Signal(int, object)
 
@@ -204,12 +201,16 @@ class ProblemList(QStackedWidget):
         self.addWidget(Empty("check", "No problems found", "", again))
 
     def _look(self, problem: Problem) -> RowLook:
-        return RowLook(problem.title, problem.detail, clock(problem.at)[:-1], theme.DANGER if problem.kind == "missing" else theme.WARNING)
+        return RowLook(problem.title, problem.detail, clock(problem.at)[:-1], {"missing": theme.DANGER, "stand_in": theme.TRACKS["overlays"][0]}.get(problem.kind, theme.WARNING))
 
     @property
     def problems(self) -> list[Problem]:
         ignored = set(self._do.editor.project.extra.get("ignored", ()))
         return [p for p in self.all if p.key not in ignored]
+
+    @property
+    def mistakes(self) -> list[Problem]:
+        return [p for p in self.problems if p.kind != "stand_in"]
 
     def start_over(self) -> None:
         """Another project."""
@@ -238,13 +239,13 @@ class ProblemList(QStackedWidget):
         if this == self._round:
             self.all = problems
             self._show()
-            self.checked.emit(self.problems)
+            self.checked.emit(self.mistakes)
 
     def _show(self) -> None:
         problems, before = self.problems, self._current()
         self.list.show_rows(problems)
         self.setCurrentIndex(self.LIST if self.all else self.FINE)
-        self.count_changed.emit(len(problems))
+        self.count_changed.emit(len(self.mistakes))
         hidden = len(self.all) - len(problems)
         self._ignored_text.setText(f"{hidden} ignored" if hidden else "")
         self._show_ignored.setVisible(bool(hidden))
@@ -263,7 +264,7 @@ class ProblemList(QStackedWidget):
         self.fix.setText(problem.fix if problem else "Fix")
         self.fix.setEnabled(bool(problem and problem.fix))
         self.ignore.setEnabled(problem is not None)
-        self.fix_all.setVisible(len(same) > 1 and problem.kind not in ("missing", "unsure"))
+        self.fix_all.setVisible(len(same) > 1 and problem.kind not in ("missing", "unsure", "stand_in"))
         self.fix_all.setText(f"Fix all {len(same)} like this")
 
     def _picked(self) -> None:
@@ -281,6 +282,8 @@ class ProblemList(QStackedWidget):
         elif problem.kind == "unsure":
             self._do.editor.select(problem.ids)
             self.fix_text.emit()
+        elif problem.kind == "stand_in":
+            self._do.file_wanted.emit(problem.ids)
         else:
             self._apply([problem], "fix")
 

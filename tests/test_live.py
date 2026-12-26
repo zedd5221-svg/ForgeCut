@@ -10,9 +10,11 @@ from forgecut.captions.edits import restyle, set_text
 from forgecut.captions.look import look_for
 from forgecut.live.queue import Queue
 from forgecut.live.run import INSTANT, Run
-from forgecut.live.steps import ALL, Layers, Move, Put, _Whole, conflict, find_steps, same_edit
+from forgecut.live.steps import CUTS, Layers, Move, Put, _Whole, conflict, find_steps, same_edit
+from forgecut.plan.describe import TRANSITIONS
 from forgecut.plan.edits import bring_back, move, remove_parts, set_clips, split, take_away
-from forgecut.plan.schema import Agent, Cleanup, Clip, EditPlan, Format, FramePoint, MadeBy, Music, MusicSettings, Reframe, ReframeSettings, Sound, SoundSettings, Zoom
+from forgecut.plan.effects import set_bars, set_color, transition_at
+from forgecut.plan.schema import Agent, Cleanup, Clip, EditPlan, Format, Graphic, FramePoint, MadeBy, Music, MusicSettings, Overlay, Reframe, ReframeSettings, Sound, SoundSettings, Zoom
 from forgecut.plan.timing import Arrangement, plays
 
 from .test_edits import WIDE, fits
@@ -49,7 +51,7 @@ def cut_up(plan, dice, count=6):
 def changed(plan, dice):
     """What an AI could make of it."""
     playing = [e for e in plan.video if plays(e)]
-    for what in dice.sample(["cut", "back", "move", "speed", "look", "text", "zoom", "music", "shape", "again", "style"], dice.randint(1, 5)):
+    for what in dice.sample(["cut", "back", "move", "speed", "look", "text", "zoom", "graphic", "overlay", "music", "shape", "again", "style"], dice.randint(1, 5)):
         playing = [e for e in plan.video if plays(e)]
         if what == "cut":
             plan = cut_up(plan, dice, 3)
@@ -70,6 +72,14 @@ def changed(plan, dice):
         elif what == "zoom":
             clip = dice.choice(playing)
             plan = plan.changed(layers=(*plan.layers, Zoom(clip_id=clip.id, start=clip.start, end=min(clip.end, clip.start + 1))))
+        elif what == "graphic":
+            clip = dice.choice(playing)
+            plan = plan.changed(layers=(*plan.layers, Graphic(clip_id=clip.id, start=clip.start, end=clip.start + 3, settings={"kind": dice.choice(["behind", "list", "frame"]), "texts": [{"text": "Hello", "at": 0.5}]})))
+        elif what == "overlay":
+            clip = dice.choice(playing)
+            old = [l for l in plan.layers if l.type == "overlay"]
+            kept = [l.model_copy(update={"settings": l.settings.model_copy(update={"media_id": "mine"})}) if l in old and dice.random() < 0.5 else l for l in plan.layers]
+            plan = plan.changed(layers=(*kept, Overlay(clip_id=clip.id, start=clip.start, end=clip.start + 2, settings={"shows": "Dog", "media_id": dice.choice(["", "photo"])})))
         elif what == "music":
             plan = plan.changed(layers=(*plan.layers, Music(start=0, end=10, settings=MusicSettings(media_id="song"))))
         elif what == "shape":
@@ -297,7 +307,9 @@ def test_things_that_need_the_whole_video_wait_for_the_cuts():
     music = Layers(Agent.SOUND, "Adding the music", (), ((Music(start=0, end=5, settings=MusicSettings(media_id="s")), None),))
     before = EditPlan(video=(whole(),))
     cut = find_steps(before, remove_parts(before, [(before.video[0].id, 1, 2)], "x"))[0]
-    assert conflict(cut, music) and music.reads[0][0] == ALL
+    assert conflict(cut, music) and music.reads[0][0] == CUTS
+    zoom = Layers(Agent.EFFECTS, "Placing a zoom", (), ((Zoom(start=0, end=1.5), "m"),))
+    assert not conflict(zoom, music) and conflict(cut, zoom)  # these two can be done at the same time
 
 
 # Zooms, framing, music and sounds
@@ -313,6 +325,59 @@ def reel(plan, dice=None):
         layers.append(Sound(clip_id=clip.id, start=clip.start, end=clip.start + 0.4, settings=SoundSettings(media_id="pop")))
     layers += [Music(start=0, end=20, settings=MusicSettings(media_id="song")), Cleanup(start=0, end=20)]
     return plan.changed(layers=tuple(layers), format=Format(width=1080, height=1920, fps=30))
+
+
+def film(plan, dice):
+    """What Auto Edit adds for a film: also transitions where only the scene changes, so a clip is divided there."""
+    clip = dice.choice([e for e in plan.video if plays(e) and e.end - e.start > 2])
+    plan = split(plan, clip.id, dice.uniform(clip.start + 0.5, clip.end - 0.5))
+    playing = [e for e in plan.video if plays(e)]
+    for edit in dice.sample(playing[1:], min(4, len(playing) - 1)):
+        plan, _ = transition_at(plan, edit.id, dice.choice(["crossfade", "whip"]), "start", dice.uniform(0.2, 1), made_by=MadeBy.AUTO, locked=False)
+    plan, _ = transition_at(plan, playing[-1].id, "fade_black", "end", 1, made_by=MadeBy.AUTO, locked=False)
+    plan, _ = set_color(plan, {"look": "teal_orange", "grain": 0.2}, made_by=MadeBy.AUTO, locked=False)
+    plan, _ = set_color(plan, {"look": "moody"}, dice.choice(playing).id, made_by=MadeBy.AUTO, locked=False)
+    plan, _ = set_bars(plan, 2.39, made_by=MadeBy.AUTO, locked=False)
+    return plan.changed(format=Format(width=1920, height=1080, fps=30), genre={"id": "cinematic", "name": "Cinematic"})
+
+
+def silent(plan):
+    """Without the subtitles: `film` divides clips in the middle of a sentence, which Auto Edit never does."""
+    return plan.changed(layers=tuple(l for l in plan.layers if l.type != "caption"))
+
+
+def test_a_film_in_steps():
+    for seed in range(30):
+        dice = random.Random(seed)
+        fresh = EditPlan(video=(whole(),))
+        cut = titled(cut_up(fresh, dice))
+        for before, after in ((EditPlan(), film(cut, dice)), (cut, film(cut, dice)), (film(cut, dice), cut), (film(cut, dice), film(titled(cut_up(cut, dice, 2)), dice))):
+            steps = find_steps(before, after)
+            assert not any(isinstance(s, _Whole) for s in steps)
+            assert same_edit(carried_out(before, after), after), seed
+            queue, plan = Queue(steps), before
+            while queue.open:
+                number = dice.choice([n for n in queue.open if queue.blocked_by(n) is None])
+                plan = steps[number].do(plan)
+                queue.finish(number)
+            assert same_edit(silent(plan), silent(after)), seed
+            run = finish(make_run(before, after), dice)
+            assert run.box[0] == after and not any(e.skipped for e in run.log), seed
+
+
+def test_what_the_agents_say_about_a_film():
+    plan = EditPlan(video=(Clip(id="a", media_id="m", start=0, end=30), Clip(id="b", media_id="m", start=30, end=60)))
+    made = film(plan, random.Random(1))
+    steps = {s.text: s for s in find_steps(plan, made)}
+    passing = next(f"Adding {TRANSITIONS[l.settings.kind]}" for l in made.layers if l.type == "transition")
+    assert {"Going for Cinematic", "Making it wide", "Setting the colors", "Adding the black bars", passing} <= steps.keys()
+    assert steps["Setting the colors"].agent == Agent.COLOR and steps["Adding the black bars"].spot(plan).track == "look"
+    slider = steps["Setting the colors"].slider
+    assert (slider.name, slider.was, slider.now) == ("Teal and orange", 0, 1) and steps[passing].slider is None
+    darker = [find_steps(a, b)[0].slider for a, b in ((plan, set_color(plan, {"brightness": -0.5})[0]), (set_color(plan, {"brightness": -0.5})[0], plan))]
+    assert [(s.name, s.was, s.now) for s in darker] == [("Brightness", 0.5, 0.25), ("Brightness", 0.25, 0.5)]
+    spot = steps[passing].spot(plan)
+    assert spot.track == "transitions" and spot.start < spot.end <= 61
 
 
 def test_a_reel_in_steps():

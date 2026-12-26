@@ -136,10 +136,10 @@ def test_the_preview_moves_the_picture_like_the_export(app, clips, tmp_path, nam
 def test_other_speeds_keep_the_pitch(speed):
     at = np.arange(RATE * 20) / RATE
     tone = (np.sin(2 * np.pi * 220 * at) * 9000).astype(np.int16)
-    sound = Stretcher(np.stack([tone, tone], 1), RATE, speed)
+    sound = Stretcher(np.stack([tone, tone], 1), lambda at: RATE + at * speed)
     heard = sound.read(0, RATE * 5)[:, 0]
     loud = np.abs(np.fft.rfft(heard * np.hanning(len(heard))))
     assert np.fft.rfftfreq(len(heard), 1 / RATE)[loud.argmax()] == pytest.approx(220, abs=1.5)
     assert np.sqrt((heard**2).mean()) == pytest.approx(9000 / np.sqrt(2), rel=0.03)
-    pieces = np.concatenate([Stretcher(np.stack([tone, tone], 1), RATE, speed).read(a, a + 2400) for a in range(190_000, 200_000, 2400)])  # over the seam of two blocks
+    pieces = np.concatenate([Stretcher(np.stack([tone, tone], 1), lambda at: RATE + at * speed).read(a, a + 2400) for a in range(190_000, 200_000, 2400)])  # over the seam of two blocks
     assert np.allclose(pieces[:, 0], heard[190_000 : 190_000 + len(pieces)], atol=1)

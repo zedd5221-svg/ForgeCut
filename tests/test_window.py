@@ -4,6 +4,7 @@ import shutil
 import time
 
 import pytest
+import shiboken6
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
 from PySide6.QtGui import QDropEvent
 from PySide6.QtTest import QTest
@@ -29,6 +30,7 @@ def window(app):
     window.live.forget()
     window.project.dirty = False
     window.close()
+    shiboken6.delete(window)  # its signals keep it alive otherwise, and every window makes the next one slower
 
 
 def pause(seconds=0.02):

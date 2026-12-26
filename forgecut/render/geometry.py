@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..plan.curves import most_of, settled, value_of
 from ..plan.layers import path_at
 from ..plan.schema import ClipSettings, Crop, Format, LayerEdit, Reframe, Zoom
 from ..project.model import MediaItem
@@ -43,11 +44,16 @@ def zoom_level(zoom: Zoom, moment: float, speed: float = 1) -> float:
     """How far a zoom is in at this moment of the source. 1 is not at all."""
     if not zoom.start <= moment < zoom.end:
         return 1.0
-    much = zoom.settings.strength - 1
+    much = value_of(zoom.settings, "strength", moment) - 1
     if zoom.settings.style == "push":  # slowly closer, all the way to the end
         return 1 + much * smooth((moment - zoom.start) / (zoom.end - zoom.start))
+    if zoom.settings.style == "pull":  # it is close at once, and goes back quickly at first
+        return 1 + much * (1 - (moment - zoom.start) / (zoom.end - zoom.start)) ** 3
     ease = min(EASE * speed, (zoom.end - zoom.start) / 3)
     return 1 + much * min(smooth((moment - zoom.start) / ease), smooth((zoom.end - moment) / ease))
+
+
+MOVED = ("scale", "x", "y", "rotation")
 
 
 @dataclass(frozen=True)
@@ -62,14 +68,19 @@ class Shot:
 
     @classmethod
     def of(cls, item: MediaItem, settings: ClipSettings, shape: Format, layers: tuple[LayerEdit, ...] | list[LayerEdit] = ()) -> "Shot":
-        zooms = tuple(l for l in layers if l.type == "zoom" and l.enabled and l.settings.strength > 1)
+        zooms = tuple(l for l in layers if l.type == "zoom" and l.enabled and most_of(l.settings, "strength") > 1)
         return cls(item, settings, shape, zooms, next((l for l in layers if l.type == "reframe" and l.enabled), None))
 
     @property
     def plain(self) -> bool:
         """Shown whole and still, in the middle of the frame."""
         s = self.settings
-        return not self.zooms and self.path is None and s.crop == Crop() and s.scale == 1 and not (s.x or s.y or s.rotation)
+        return not self.zooms and self.path is None and s.crop == Crop() and s.scale == 1 and not (s.x or s.y or s.rotation) and not self.moves
+
+    @property
+    def moves(self) -> bool:
+        """Its place, size or turn has a curve."""
+        return any(c.name in MOVED for c in self.settings.curves)
 
     @property
     def box(self) -> tuple[int, int, int, int]:
@@ -77,20 +88,25 @@ class Shot:
 
     @property
     def size(self) -> tuple[float, float]:
-        """How large the picture is before any zoom."""
+        """How large the picture is before any zoom. Where its size has a curve, at its largest."""
+        wide, high = self._normal
+        scale = most_of(self.settings, "scale")
+        return wide * scale, high * scale
+
+    @property
+    def _normal(self) -> tuple[float, float]:
         _, _, wide, high = self.box
         if self.path:  # it fills the frame, and what sticks out is not seen
             scale = max(self.shape.width / wide, self.shape.height / high)
-            return wide * scale * self.settings.scale, high * scale * self.settings.scale
-        width, height = inside(wide, high, self.shape)
-        return width * self.settings.scale, height * self.settings.scale
+            return wide * scale, high * scale
+        return inside(wide, high, self.shape)
 
     def work_size(self, scale: float = 1, most: tuple[int, int] | None = None) -> tuple[int, int]:
         """The size to read the picture in, so the closest zoom is still sharp. `scale` is for a small preview.
         `most` is the size of the (cropped) file that is read, when that isn't the original."""
         _, _, wide, high = self.box
         most_wide, most_high = most or (wide, high)
-        closest = max([1.0, *(z.settings.strength for z in self.zooms)]) * scale
+        closest = max([1.0, *(most_of(z.settings, "strength") for z in self.zooms)]) * scale
         share = min(1.0, max(self.size[0] * closest / most_wide, self.size[1] * closest / most_high))
         return max(2, round(most_wide * share / 2) * 2), max(2, round(most_high * share / 2) * 2)
 
@@ -102,9 +118,10 @@ class Shot:
 
     def matrix(self, moment: float, width: int, height: int) -> np.ndarray:
         """Brings a picture of this size to its place in the frame, at this moment of the source."""
-        s, shape = self.settings, self.shape
-        big, tall = self.size
-        middle_x, middle_y = _middle(shape.width, big / s.scale if not self.path else shape.width), _middle(shape.height, tall / s.scale if not self.path else shape.height)
+        s, shape = settled(self.settings, moment), self.shape
+        broad, long = self._normal
+        big, tall = broad * s.scale, long * s.scale
+        middle_x, middle_y = _middle(shape.width, broad if not self.path else shape.width), _middle(shape.height, long if not self.path else shape.height)
         placed = _move(-width / 2, -height / 2)
         placed = np.diag([big / width, tall / height, 1.0]) @ placed
         if self.path:
@@ -116,9 +133,10 @@ class Shot:
             placed = np.array([[math.cos(turn), -math.sin(turn), 0], [math.sin(turn), math.cos(turn), 0], [0, 0, 1.0]]) @ placed
         placed = _move(middle_x + s.x * shape.width, middle_y + s.y * shape.height) @ placed
         for zoom in self.zooms:
-            level = zoom_level(zoom, moment, s.speed)
+            level = zoom_level(zoom, moment, value_of(self.settings, "speed", zoom.start))
             if level != 1:
-                x, y = zoom.settings.focus_x * shape.width, zoom.settings.focus_y * shape.height
+                focus = settled(zoom.settings, moment)
+                x, y = focus.focus_x * shape.width, focus.focus_y * shape.height
                 placed = _move(x, y) @ np.diag([level, level, 1.0]) @ _move(-x, -y) @ placed
         return placed
 
@@ -130,6 +148,18 @@ def _middle(frame: int, picture: float) -> float:
 
 def _move(x: float, y: float) -> np.ndarray:
     return np.array([[1, 0, x], [0, 1, y], [0, 0, 1.0]])
+
+
+def shrunk(picture: np.ndarray, matrix: np.ndarray, size: float) -> tuple[np.ndarray, np.ndarray]:
+    """A picture that gets much smaller is made smaller first, or its fine lines flicker."""
+    if size > 0.5:
+        return picture, matrix
+    import cv2
+
+    high, wide = picture.shape[:2]
+    by = max(0.01, size) * 1.4
+    small = cv2.resize(picture, (max(1, round(wide * by)), max(1, round(high * by))), interpolation=cv2.INTER_AREA)
+    return small, matrix @ np.diag([wide / small.shape[1], high / small.shape[0], 1.0])
 
 
 BLACK = (16, 128, 128)
@@ -147,10 +177,12 @@ def place(picture: np.ndarray, width: int, height: int, matrix: np.ndarray, shap
         picture[room + room // 4 :].reshape(-1, stride // 2)[: height // 2, : width // 2],
     )
     frame = np.empty(shape.width * shape.height * 3 // 2, np.uint8)
-    at, larger = 0, math.sqrt(abs(np.linalg.det(matrix[:2, :2]))) > 1.02
+    size = math.sqrt(abs(np.linalg.det(matrix[:2, :2])))
+    at, larger = 0, size > 1.02
     for number, plane in enumerate(planes):
         wide, high = (shape.width, shape.height) if number == 0 else (shape.width // 2, shape.height // 2)
         to = matrix if number == 0 else np.diag([0.5, 0.5, 1]) @ matrix @ np.diag([2.0, 2, 1])
+        plane, to = shrunk(plane, to, size)
         to = _move(-0.5, -0.5) @ to @ _move(0.5, 0.5)  # cv2 counts from the middle of the first pixel
         out = frame[at : at + wide * high].reshape(high, wide)
         cv2.warpAffine(np.ascontiguousarray(plane), to[:2], (wide, high), dst=out, flags=cv2.INTER_CUBIC if larger and number == 0 else cv2.INTER_LINEAR,

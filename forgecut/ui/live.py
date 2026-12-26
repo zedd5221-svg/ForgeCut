@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from ..core.settings import Settings
 from ..live.run import INSTANT, SPEEDS, Entry, Run, Worker
-from ..live.steps import Layers, Look, Shape, Spot, Step
+from ..live.steps import Genre, Layers, Look, Shape, Spot, Step
 from ..plan.schema import Agent, EditPlan
 from ..plan.timing import Arrangement
 from ..project.editor import Editor
@@ -76,8 +76,10 @@ class Show:
             trail.append((here.x(), here.y()))
             text = self._text(worker)
             waits = not worker.step
+            slider = worker.step.slider if isinstance(worker.step, Layers) else None
+            moved = (slider.name, slider.was + (slider.now - slider.was) * press) if slider else None
             shown.append(Pointer(worker.agent, here.x(), here.y(), text, press, target if target is None or press or not self.motion else None,
-                                 0.6 if waits else 1.0, self.motion, list(trail) if worker.state == "moving" else []))  # fmt: skip
+                                 0.6 if waits else 1.0, self.motion, list(trail) if worker.state == "moving" else [], moved))  # fmt: skip
         return shown
 
     def _goal(self, worker: Worker, target: QRectF) -> QPointF:
@@ -374,4 +376,4 @@ class LiveView(QObject):
 
 def is_look(step: Step) -> bool:
     """It changes how all subtitles or the whole picture look, not one thing on the timeline."""
-    return isinstance(step, Shape) or (isinstance(step, Layers) and step.text.startswith("Changing the look"))
+    return isinstance(step, (Shape, Genre)) or (isinstance(step, Layers) and step.text.startswith("Changing the look"))

@@ -10,22 +10,27 @@ from itertools import islice, takewhile
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QKeyEvent, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QAction, QBrush, QColor, QKeyEvent, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QAbstractScrollArea, QHBoxLayout, QMenu, QSlider, QStackedWidget, QToolTip, QVBoxLayout, QWidget
 
 from ..captions.edits import SHORTEST_LINE
 from ..captions.shown import Shown, shown_captions
 from ..plan.edits import SHORTEST, Gap, gaps, limits
-from ..plan.describe import KINDS_ONE, layer_text
+from ..fx import GROUPS, KINDS as EFFECTS
+from ..fx.kinds import DRAWN
+from ..fx.passing import GROUPS as PASSING_GROUPS, KINDS as PASSINGS
+from ..plan.describe import GRAPHICS, KINDS_ONE, LOOKS, layer_text
 from ..plan.effects import place
-from ..plan.schema import EditPlan, LayerEdit
+from ..plan.schema import TRACK_OF, WITH_FILE, EditPlan, LayerEdit
 from ..plan.timing import Arrangement, Placed, span
 from ..project.model import MediaItem
 from ..render.sound import PEAKS
 from . import theme
 from .commands import HEARD, LONG_SOUND, TRACK_NAMES, Commands
+from .fields import diamond
+from .fusion import fill_ready
 from .icons import icon
-from .widgets import MEDIA_TYPE, Button, Empty, OneLine, Panel, clock
+from .widgets import MEDIA_TYPE, Button, Empty, OneLine, Panel, clock, dragged, dragged_kinds
 
 LEFT = 14  # pixels before the first clip
 RULER = 24
@@ -34,8 +39,11 @@ EDGE = 7  # pixels where an edge can be held
 NEAR = 8  # pixels where something snaps
 MARK = 9  # width of a removed part
 MOST_ZOOM = 600.0  # pixels for a second
-BAND = 6  # height of the framing, under the zooms
-ROW_OF = {"zoom": "effects", "reframe": "effects", "transition": "effects", "color": "effects", "music": "music", "sound": "sounds", "cleanup": "voice"}
+BAND = 6  # height of the framing under the zooms, and of the black bars under the colors
+BANDS = ("reframe", "bars")
+LANED = ("fx", "overlays")  # what plays at the same time is put under each other
+LANES = 4
+HELD = ("zoom", "transition", "effect", "graphic", "overlay", "color", "bars", "music", "sound")  # these have edges to drag
 ALWAYS = ("video", "subtitles", "voice")  # the other rows are only there when something is on them
 
 
@@ -49,11 +57,26 @@ class Bar:
 
     @property
     def row(self) -> str:
-        return ROW_OF[self.layer.type]
+        return TRACK_OF[self.layer.type]
+
+
+def lanes_for(bars: list[Bar]) -> tuple[dict[str, int], dict[str, int]]:
+    """The lane of every bar in a row where they can lie over each other, and how many lanes each of these rows has."""
+    lane: dict[str, int] = {}
+    free: dict[str, list[float]] = {}  # for each lane, when it is free again
+    for bar in bars:
+        if bar.row in LANED:
+            ends = free.setdefault(bar.row, [])
+            place = next((n for n, end in enumerate(ends) if end <= bar.start + 0.01), len(ends))
+            if place == LANES:
+                place = min(range(LANES), key=lambda n: ends[n])
+            ends[place : place + 1] = [max(bar.end, ends[place]) if place < len(ends) else bar.end]
+            lane[bar.layer.id] = place
+    return lane, {row: len(ends) for row, ends in free.items()}
 
 
 def rows_for(plan: EditPlan) -> set[str]:
-    return {*ALWAYS, *(ROW_OF[l.type] for l in plan.layers if l.type != "caption" and l.enabled)}
+    return {*ALWAYS, *(TRACK_OF[l.type] for l in plan.layers if l.type != "caption" and l.enabled)}
 
 
 @dataclass
@@ -87,6 +110,7 @@ class Canvas(QAbstractScrollArea):
     line_opened = Signal(object)  # ids, to fix its text
     opened = Signal()  # show what is selected in the Inspector
     dropped = Signal(object, int, float)  # media ids, before the clip with this number, and the moment under the mouse
+    dropped_over = Signal(object, float, str)  # media ids to show over the video, the moment, and the overlay under the mouse or ""
     placed = Signal()  # the rows are somewhere else
 
     def __init__(self, commands: Commands, media: Callable[[], dict[str, MediaItem]], points: Callable[[str], list[float]], beats: Callable[[str], Sequence[float]] = lambda _: ()):
@@ -94,6 +118,8 @@ class Canvas(QAbstractScrollArea):
         super().__init__()
         self._do, self._media, self._points, self._beats_of = commands, media, points, beats
         self.bars: list[Bar] = []
+        self._lane: dict[str, int] = {}
+        self._lanes: dict[str, int] = {}
         self.beats: list[float] = []  # of the music, in seconds of the finished video
         self.expected: set[str] = set()  # rows that are there before anything is on them
         self.plan = EditPlan()
@@ -110,6 +136,7 @@ class Canvas(QAbstractScrollArea):
         self._snapped: float | None = None  # where the snap line is, in seconds of the finished video
         self._hover = Hit("empty")
         self._drop: int | None = None
+        self._drop_over: tuple[float, str] | None = None  # a picture that is dragged here: the moment, and the overlay it would replace
         self.glow: dict[str, str] = {}  # ids of edits, with a color
         self.rows: dict[str, QRectF] = {}
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
@@ -130,10 +157,12 @@ class Canvas(QAbstractScrollArea):
         self._gap_before = {gap.index: gap for gap in self.gaps}
         self.lines = shown_captions(self.order, all_tracks=True)
         self.bars = sorted((Bar(l, *there) for l in plan.layers if l.type != "caption" and l.enabled and (there := span(l, self.order))), key=lambda b: b.start)
-        self._framed = any(b.layer.type == "reframe" for b in self.bars)
+        self._banded = {b.row for b in self.bars if b.layer.type in BANDS}
+        before = self._lanes
+        self._lane, self._lanes = lanes_for(self.bars)
         self.show_beats()
         self._drag = self._snapped = None
-        if self._names() != list(self.rows):
+        if self._names() != list(self.rows) or self._lanes != before:
             self._place_rows()
         if self._fitted:
             self.fit()
@@ -148,6 +177,10 @@ class Canvas(QAbstractScrollArea):
                 shift = bar.start - bar.layer.settings.source_start
                 self.beats += [b + shift for b in self._beats_of(bar.layer.settings.media_id) if bar.start <= b + shift <= bar.end]
         self.viewport().update()
+
+    @property
+    def more_lanes(self) -> int:
+        return sum(self._lanes.values()) - len(self._lanes)
 
     def _names(self) -> list[str]:
         shown = rows_for(self.plan) | self.expected
@@ -264,7 +297,7 @@ class Canvas(QAbstractScrollArea):
         """The picture and the voice get the most room, and the other rows share the rest."""
         width, height, names = self.viewport().width(), self.viewport().height(), self._names()
         room = height - RULER - (len(names) + 1) * SPACE
-        share = {name: 1.8 if name in ("video", "voice") else 1.3 if name == "music" else 1.0 for name in names}
+        share = {name: 1.8 if name in ("video", "voice") else 1.3 if name == "music" else 1 + 0.55 * (self._lanes.get(name, 1) - 1) for name in names}
         small = min(34.0, max(15.0, room / sum(share.values())))
         rest = room - small * sum(s for name, s in share.items() if name not in ("video", "voice"))
         self.rows, top = {}, RULER + SPACE
@@ -320,6 +353,12 @@ class Canvas(QAbstractScrollArea):
             self._paint_drag(painter)
         if self._drop is not None:
             self._paint_place(painter, self._drop)
+        if self._drop_over:
+            at, onto = self._drop_over
+            box = self._bar_box(self._bar(onto)) if onto else QRectF(self._x(at) - 1.5, RULER, 3, self.viewport().height() - RULER)
+            painter.setPen(QPen(QColor(theme.ACCENT), 2) if onto else Qt.PenStyle.NoPen)
+            painter.setBrush(Qt.BrushStyle.NoBrush if onto else QColor(theme.ACCENT))
+            painter.drawRoundedRect(box, 4 if onto else 0, 4 if onto else 0)
         if self._snapped is not None:
             painter.setPen(QPen(QColor(theme.TEXT), 1, Qt.PenStyle.DashLine))
             x = round(self._x(self._snapped)) + 0.5
@@ -375,11 +414,14 @@ class Canvas(QAbstractScrollArea):
         item = self._media().get(clip.edit.media_id)
         hovered = self._hover.kind == "clip" and clip.id in self._hover.ids
         name = item.path.stem if item else "Missing file"
-        self._paint_box(painter, self._clip_box(clip, "video"), "video", chosen, hovered, f"{name}  {clip.length:.1f} s")
+        speed = "  speed changes" if any(c.name == "speed" for c in clip.settings.curves) else ""
+        self._paint_box(painter, self._clip_box(clip, "video"), "video", chosen, hovered, f"{name}  {clip.length:.1f} s{speed}")
+        if clip.edit.type == "clip" and clip.settings.curves:
+            self._paint_marks(painter, self._clip_box(clip, "video"), clip.edit, clip.to_out, low, high)
         box = self._clip_box(clip, "voice")
         self._paint_box(painter, box, "voice", chosen, hovered, "" if item and item.has_audio else "No sound")
         if item and item.id in self.waves:
-            self._paint_wave(painter, box, self.waves[item.id], clip.edit.start, clip.settings.speed, "voice", low, high)
+            self._paint_wave(painter, box, self.waves[item.id], lambda passed: clip.to_source(clip.at + passed), "voice", low, high)
 
     def _bar_box(self, bar: Bar) -> QRectF:
         row = self.rows[bar.row]
@@ -387,16 +429,19 @@ class Canvas(QAbstractScrollArea):
             left = max(4.0, self._x(0) + 4)
             return QRectF(left, row.bottom() - 18, min(104.0, max(20.0, self._x(self.order.length) - left - 4)), 15)
         a, b = self._x(bar.start), self._x(bar.end)
-        if bar.layer.type == "reframe":
+        if bar.layer.type in BANDS:
             return QRectF(a + 0.5, row.bottom() - BAND, max(2.0, b - a - 1), BAND)
-        under = BAND + 1 if self._framed and bar.row == "effects" else 0
+        if (lanes := self._lanes.get(bar.row, 1)) > 1:
+            tall = row.height() / lanes
+            return QRectF(a + 0.5, row.top() + self._lane.get(bar.layer.id, 0) * tall, max(3.0, b - a - 1), tall - 1)
+        under = BAND + 1 if bar.row in self._banded else 0
         return QRectF(a + 0.5, row.top(), max(3.0, b - a - 1), row.height() - under)
 
     def _paint_bar(self, painter: QPainter, bar: Bar, chosen: bool, low: int, high: int) -> None:
         layer, box = bar.layer, self._bar_box(bar)
         hovered = self._hover.kind == "layer" and layer.id in self._hover.ids
-        if layer.type == "reframe":
-            color = QColor(theme.ACCENT if chosen else theme.TRACKS["effects"][0])
+        if layer.type in BANDS:
+            color = QColor(theme.ACCENT if chosen else theme.TRACKS[bar.row][0])
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(color if chosen or hovered else color.darker(160))
             painter.drawRoundedRect(box, 2.5, 2.5)
@@ -404,28 +449,46 @@ class Canvas(QAbstractScrollArea):
         if layer.type == "cleanup":
             self._paint_box(painter, box, "voice", chosen, hovered, "Cleaned up", MARK)
             return
-        item = self._media().get(layer.settings.media_id) if layer.type in ("music", "sound") else None
+        heard = layer.type in ("music", "sound")
+        item = self._media().get(layer.settings.media_id) if layer.type in WITH_FILE else None
         self._paint_box(painter, box, bar.row, chosen, hovered, "")
-        if item and item.id in self.waves:
-            self._paint_wave(painter, box, self.waves[item.id], layer.settings.source_start, 1, bar.row, low, high)
+        if layer.type == "overlay" and item is None and not chosen:  # a stand-in, or its file is gone
+            painter.setPen(QPen(QColor(theme.TRACKS[bar.row][0]), 1, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
+        if heard and item and item.id in self.waves:
+            self._paint_wave(painter, box, self.waves[item.id], lambda passed: layer.settings.source_start + passed, bar.row, low, high)
         if layer.type == "music":
             painter.setPen(QPen(QColor(theme.TEXT), 1))
             step = max(1, round(5 * len(self.beats) / max(1.0, self.order.length * self.zoom)))  # not closer than this many pixels
             for beat in self.beats[::step]:
                 if bar.start <= beat < bar.end and low <= (x := self._x(beat)) <= high:
                     painter.drawLine(QPointF(x, box.bottom() - 5), QPointF(x, box.bottom() - 1))
-        text = item.path.stem if item else "Missing file" if layer.type in ("music", "sound") else layer_text(layer, {})
-        self._paint_name(painter, box.adjusted(1, 0, -1, 0), text, 6, over=item is not None)
+        text = self.text_of(layer, {item.id: item.path.stem} if item else {})
+        self._paint_name(painter, box.adjusted(1, 0, -1, 0), text, 6, over=heard and item is not None)
+        self._paint_marks(painter, box, layer, lambda at: bar.start + at, low, high)
 
-    def _paint_wave(self, painter: QPainter, box: QRectF, wave: np.ndarray, start: float, speed: float, track: str, low: int, high: int) -> None:
-        """`start` is the moment of the file at the left of the box."""
+    def _paint_marks(self, painter: QPainter, box: QRectF, edit, out: Callable[[float], float], low: int, high: int) -> None:
+        """The marks of all its settings, at the lower edge."""
+        settings = (edit.settings, *(n.settings for n in edit.settings.comp.nodes)) if getattr(edit.settings, "comp", None) else (edit.settings,)
+        times = sorted({m.at for s in settings for c in getattr(s, "curves", ()) for m in c.marks if len(c.marks) > 1 or c.name == self._do.setting})
+        last = -100.0
+        for at in times:
+            if low <= (x := self._x(out(at))) <= high and x - last >= 5 and box.left() - 1 <= x <= box.right() + 1:
+                last = x
+                diamond(painter, min(max(x, box.left() + 4), box.right() - 4), box.bottom() - 5, 3.4, QColor(theme.STAGE), QColor(theme.TEXT))
+
+    def text_of(self, layer: LayerEdit, names: dict[str, str]) -> str:
+        return layer_text(layer, names, bool(self.order.clips) and layer.clip_id == self.order.clips[0].id)
+
+    def _paint_wave(self, painter: QPainter, box: QRectF, wave: np.ndarray, moments: Callable[[np.ndarray], np.ndarray], track: str, low: int, high: int) -> None:
+        """`moments` turns seconds after the left of the box into those of the file."""
         left, right = box.left(), min(box.right(), high)
         left += max(0, int((low - left) / 2)) * 2  # the lines are always in the same places
         count = int((right - left) / 2)
         if count < 1 or not len(wave):
             return
-        begin = start + (left - box.left()) / self.zoom * speed
-        places = ((begin + np.arange(count + 1) * 2 / self.zoom * speed) * PEAKS).astype(int).clip(0, len(wave) - 1)
+        places = (moments((left - box.left() + np.arange(count + 1) * 2) / self.zoom) * PEAKS).astype(int).clip(0, len(wave) - 1)
         if places[-1] - places[0] > count:  # more than one value for each line: show the loudest
             loud = np.maximum.reduceat(wave[: places[-1] + 1], places[:-1])
         else:
@@ -536,7 +599,7 @@ class Canvas(QAbstractScrollArea):
         for bar in reversed(self.bars):
             box = self._bar_box(bar) if bar.row == row else QRectF()
             if box.left() - 1 <= spot.x() <= box.right() + 1 and box.top() - 1 <= spot.y() <= box.bottom() + 1:
-                return Hit("layer", (bar.layer.id,), self._side(box, spot.x()) if bar.layer.type in ("zoom", "music", "sound") else "", row)
+                return Hit("layer", (bar.layer.id,), self._side(box, spot.x()) if bar.layer.type in HELD else "", row)
         if row in ("video", "voice"):
             number = max(0, self.order.index_at(self._time(spot.x())))
             for gap in self._gaps_near(max(0, number - 1), number + 1):
@@ -594,7 +657,8 @@ class Canvas(QAbstractScrollArea):
         if hit.kind == "layer":
             layer = self._bar(hit.ids[0]).layer
             names = {m: item.path.name for m, item in self._media().items()}
-            return KINDS_ONE[layer.type] + ": " + layer_text(layer, names) + (f"\n{layer.reason}" if layer.reason else "")
+            more = "\nDouble-click to put your own picture or clip here." if layer.type == "overlay" and layer.settings.stand_in else ""
+            return KINDS_ONE[layer.type] + ": " + self.text_of(layer, names) + (f"\n{layer.reason}" if layer.reason else "") + more
         return ""
 
     # The mouse
@@ -670,7 +734,7 @@ class Canvas(QAbstractScrollArea):
         elif hit.kind == "layer":
             bar = self._bar(hit.ids[0])
             drag.start, drag.end = bar.start, bar.end
-            drag.kind = "layer" if bar.layer.type in ("zoom", "music", "sound") else "off"
+            drag.kind = "layer" if bar.layer.type in HELD else "off"
         else:
             drag.kind = "gap"
 
@@ -762,7 +826,7 @@ class Canvas(QAbstractScrollArea):
                 shift = self._snap(bar.end + moved, points) - bar.end
             shift = max(shift, -bar.start)
             drag.start, drag.end = bar.start + shift, bar.end + shift
-        if bar.layer.type == "zoom":  # it stays inside one clip, so show where it will really be
+        if bar.layer.type not in ("music", "sound"):  # it stays inside one clip or at a cut, so show where it will really be
             moved_plan = place(self.plan, bar.layer.id, drag.start, drag.end)
             drag.start, drag.end = span(next(l for l in moved_plan.layers if l.id == bar.layer.id), self.order)
         drag.text = f"{clock(max(0, drag.start))}, {drag.end - drag.start:.1f} s"
@@ -826,8 +890,8 @@ class Canvas(QAbstractScrollArea):
             self._seek_to(event)
         elif hit.kind == "layer":
             bar = self._bar(hit.ids[0])
-            if bar.layer.type == "zoom" and not bar.start <= self.playhead < bar.end:  # show what it does
-                self.seek.emit((bar.start + bar.end) / 2)
+            if bar.layer.type in ("zoom", "transition", "effect", "graphic", "overlay") and not bar.start <= self.playhead < bar.end:  # show what it does
+                self.seek.emit(bar.start + (bar.end - bar.start) * (0.75 if bar.layer.type == "graphic" else 0.5))
 
     def mouseDoubleClickEvent(self, event):
         hit = self.hit(event.position())
@@ -839,6 +903,8 @@ class Canvas(QAbstractScrollArea):
         elif hit.kind in ("clip", "layer"):
             self._do.editor.select(hit.ids)
             self.opened.emit()
+            if hit.kind == "layer" and (layer := self._bar(hit.ids[0]).layer).type == "overlay" and layer.settings.stand_in:
+                self._do.file_wanted.emit(hit.ids)
 
     def cancel_drag(self) -> bool:
         if not self._drag or self._drag.kind in ("", "seek"):
@@ -891,6 +957,19 @@ class Canvas(QAbstractScrollArea):
             elif layer.type == "reframe":
                 menu.addAction("Follow the face", lambda: do.follow_face([layer.clip_id]))
                 menu.addAction("Keep still", lambda: do.hold_frame(layer.clip_id, self._moment_of(layer)))
+            elif layer.type in ("effect", "transition"):
+                menu.addAction(f"Change the {layer.type}…", lambda: do.browse.emit(layer.type, hit.ids))
+                if layer.type == "effect":
+                    whole, all_ids = layer.clip_id is None, [i for i in do.selected_layers()] or list(hit.ids)
+                    if layer.settings.comp:
+                        menu.addAction("Open its boxes in Fusion", lambda: (do.editor.select(hit.ids), do.open_fusion.emit()))
+                    else:
+                        menu.addAction("Combine in Fusion", lambda: do.combine(all_ids))
+                    menu.addAction("Only for a moment" if whole else "Over the whole video", lambda: do.spread_effect(hit.ids, not whole))
+            elif layer.type == "overlay":
+                menu.addAction("Choose a picture or clip…" if layer.settings.stand_in else "Choose another file…", lambda: do.file_wanted.emit(hit.ids))
+                if not layer.settings.stand_in:
+                    menu.addAction("Use the stand-in again", lambda: do.stand_in(hit.ids))
             menu.addAction("Delete\tDel", do.delete)
             self._common_actions(menu, hit)
         else:
@@ -903,6 +982,12 @@ class Canvas(QAbstractScrollArea):
             menu.addAction("Paste\tCtrl+V", do.paste)
             menu.addAction("Add subtitle here", do.add_line)
             menu.addAction("Add zoom here", do.add_zoom)
+            fill_effects(menu.addMenu("Add effect"), do)
+            fill_transitions(menu.addMenu("Add transition"), do)
+            fill_graphics(menu.addMenu("Add graphic"), do)
+            fill_overlays(menu.addMenu("Add picture or clip"), do)
+            if hit.kind == "clip":
+                menu.addAction("Colors of this clip", lambda: (do.color(clip_ids=do.selected_clips()), self.opened.emit()))
         return menu
 
     def _moment_of(self, layer: LayerEdit) -> float:
@@ -915,6 +1000,7 @@ class Canvas(QAbstractScrollArea):
         ids = [i for i in do.editor.selected if do.edits([i])] or list(hit.ids)
         locked = all(e.locked for e in do.edits(ids))
         menu.addSeparator()
+        menu.addAction("Keep in the resources", do.keep_wanted.emit)
         menu.addAction("Settings", self.opened.emit)
         menu.addAction("Turn off", lambda: do.turn(ids, False))
         menu.addAction("Unlock" if locked else "Lock", lambda: do.lock(ids, not locked))
@@ -927,18 +1013,85 @@ class Canvas(QAbstractScrollArea):
 
     def dragMoveEvent(self, event):
         if event.mimeData().hasFormat(MEDIA_TYPE):
-            self._drop = self._do.place_at(self._time(event.position().x()))
+            self._drop_over = self._over(event)
+            self._drop = None if self._drop_over else self._do.place_at(self._time(event.position().x()))
             self.viewport().update()
             event.acceptProposedAction()
 
+    def _over(self, event) -> tuple[float, str] | None:
+        """A picture, a 3D model and kept titles always go over the video, and a clip does when it is dropped between the other ones there."""
+        kinds, hit = dragged_kinds(event, self._media()), self.hit(event.position())
+        if not self.plan.video or "audio" in kinds or "clips" in kinds or not (kinds and kinds <= {"image", "model", "layers"} or hit.row == "overlays"):
+            return None
+        return max(0.0, self._time(event.position().x())), hit.ids[0] if hit.kind == "layer" and hit.row == "overlays" else ""
+
     def dragLeaveEvent(self, _event):
-        self._drop = None
+        self._drop = self._drop_over = None
         self.viewport().update()
 
     def dropEvent(self, event):
-        to, self._drop = self._drop, None
-        self.dropped.emit(bytes(event.mimeData().data(MEDIA_TYPE)).decode().split(), len(self.order.clips) if to is None else to, self._time(event.position().x()))
+        to, over, self._drop, self._drop_over = self._drop, self._over(event), None, None
+        if over:
+            self.dropped_over.emit(dragged(event), *over)
+        else:
+            self.dropped.emit(dragged(event), len(self.order.clips) if to is None else to, self._time(event.position().x()))
         event.acceptProposedAction()
+        self.viewport().update()
+
+
+def fill_overlays(menu: QMenu, commands: Commands) -> None:
+    """The newest pictures of the project, a file from the PC, or a stand-in."""
+    for item in [i for i in commands.media().values() if i.kind == "image"][:-13:-1]:
+        menu.addAction(item.path.name.replace("&", "&&"), lambda i=item: commands.add_overlay(i))
+    if menu.actions():
+        menu.addSeparator()
+    menu.addAction("Choose a file…", lambda: commands.file_wanted.emit(()))
+    menu.addAction("Stand-in for what is said here", commands.add_overlay)
+
+
+def fill_graphics(menu: QMenu, commands: Commands) -> None:
+    for kind, name in GRAPHICS.items():
+        menu.addAction(name, lambda k=kind: commands.add_graphic(k))
+
+
+def fill_transitions(menu: QMenu, commands: Commands) -> None:
+    menu.addAction("See them all…", lambda: commands.browse.emit("transition", ()))
+    menu.addSeparator()
+    for group, name in PASSING_GROUPS.items():
+        more = menu.addMenu(name)
+        for kind in (k for k in PASSINGS.values() if k.group == group):
+            more.addAction(kind.name, lambda k=kind.id: commands.add_transition(k))
+
+
+def fill_fusion(menu: QMenu, commands: Commands) -> None:
+    fill_ready(menu, commands)
+    first = menu.actions()[0]
+    new = QAction("New, with only the video and the result", menu)
+    new.triggered.connect(lambda: commands.add_fusion())
+    menu.insertAction(first, new)
+    menu.insertSeparator(first)
+
+
+def fill_effects(menu: QMenu, commands: Commands) -> None:
+    menu.addAction("See them all…\tF", lambda: commands.browse.emit("effect", ()))
+    menu.addSeparator()
+    for group, name in GROUPS.items():
+        if group not in DRAWN:
+            _fill_group(menu.addMenu(name), commands, group)
+
+
+def _fill_group(menu: QMenu, commands: Commands, group: str) -> None:
+    for kind in (k for k in EFFECTS.values() if k.group == group):
+        menu.addAction(kind.name, lambda k=kind.id: commands.add_effect(k, whole=EFFECTS[k].whole))
+
+
+def fill_drawn(menu: QMenu, commands: Commands, group: str) -> None:
+    """Titles, motion graphics or 3D: things that are drawn over the video."""
+    menu.addAction("See them all…", lambda: commands.browse_group.emit(group))
+    if group == "space":
+        menu.addAction("Your own 3D model…", commands.model_wanted.emit)
+    menu.addSeparator()
+    _fill_group(menu, commands, group)
 
 
 def _inside_cuts(gap: Gap, amount: float) -> float:
@@ -1042,7 +1195,7 @@ class Timeline(Panel):
             row.addWidget(button)
         self.add_menu = QMenu(self)
         self.add_menu.aboutToShow.connect(lambda: self.fill_add_menu(self.add_menu))
-        self.add_more = Button("Add", tip="Add a zoom, music, a sound effect or a subtitle at the playhead")
+        self.add_more = Button("Add", tip="Add a zoom, an effect, a transition, a picture, colors, music, a sound effect or a subtitle at the playhead")
         self.add_more.setMenu(self.add_menu)
         row.addWidget(self.add_more)
         row.addSpacing(8)
@@ -1087,6 +1240,21 @@ class Timeline(Panel):
         do = self._do
         menu.clear()
         menu.addAction(icon("zoom", theme.MUTED), "Zoom", do.add_zoom)
+        fill_effects(menu.addMenu(icon("fx", theme.MUTED), "Effect"), do)
+        for group, picture, name in (("title", "title", "Title"), ("graphic", "motion", "Motion graphic"), ("space", "cube", "3D")):
+            fill_drawn(menu.addMenu(icon(picture, theme.MUTED), name), do, group)
+        fill_fusion(menu.addMenu(icon("fusion", theme.MUTED), "Fusion effect"), do)
+        menu.addAction(icon("ramp", theme.MUTED), "Zoom and turn by hand (X, Y, Z)", lambda: do.add_effect("transform"))
+        fill_transitions(menu.addMenu(icon("transition", theme.MUTED), "Transition"), do)
+        fill_graphics(menu.addMenu(icon("graphic", theme.MUTED), "Paper graphic"), do)
+        fill_overlays(menu.addMenu(icon("picture", theme.MUTED), "Picture or clip"), do)
+        looks = menu.addMenu(icon("color", theme.MUTED), "Color look")
+        for look, name in LOOKS.items():
+            if look not in ("none", "custom"):
+                looks.addAction(name, lambda l=look: do.color({"look": l}))
+        looks.addSeparator()
+        looks.addAction("Set the colors…", do.color)
+        menu.addAction(icon("bars", theme.MUTED), "Black bars, 2.39:1", do.bars)
         menu.addAction(icon("words", theme.MUTED), "Subtitle", do.add_line)
         files = [item for item in self._media().values() if item.kind == "audio"]
         for name, picture, music in (("Music", "music", True), ("Sound effect", "sound", False)):
@@ -1122,7 +1290,7 @@ class Timeline(Panel):
             self.facts.style().polish(self.facts)
 
     def _placed(self) -> None:
-        self.setMinimumHeight(190 + 28 * (len(self.canvas.rows) - len(ALWAYS)))  # every row can be seen, also while the agents work
+        self.setMinimumHeight(190 + 28 * (len(self.canvas.rows) - len(ALWAYS)) + 13 * self.canvas.more_lanes)  # every row can be seen, also while the agents work
         self.heads.place(self.canvas.rows)
         if not self.zoom_bar.isSliderDown():
             self.zoom_bar.setValue(round(self.canvas.zoom_share * 1000))
@@ -1146,7 +1314,7 @@ class Timeline(Panel):
             facts = [f"“{chosen[0].text}”" if len(chosen) == 1 else f"{len(chosen)} subtitles"]
         elif layers:
             names = {m: item.path.stem for m, item in self._media().items()}
-            facts = [KINDS_ONE[layers[0].type], layer_text(layers[0], names)] if len(layers) == 1 else [f"{len(layers)} effects"]
+            facts = [KINDS_ONE[layers[0].type], self.canvas.text_of(layers[0], names)] if len(layers) == 1 else [f"{len(layers)} effects"]
         else:
             facts = [f"{len(order.clips)} clip{'s' * (len(order.clips) != 1)}", clock(order.length)]
         self._quiet.stop()

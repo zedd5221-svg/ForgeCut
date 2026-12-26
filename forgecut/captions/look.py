@@ -24,6 +24,7 @@ class Style:
     capitals: bool = False
     border: float = 0.09  # share of the letter size
     marks_word: bool = False  # the spoken word gets the highlight color
+    marks_strong: bool = False  # the important words have it
     most_words: int = 14
 
 
@@ -34,6 +35,8 @@ STYLES = (
     Style("simple", "Simple", "Clear text at the bottom", "Arial", 0.05, 0.032, 0.89, 0.76, bold=False, border=0.08),
     Style("cinematic", "Cinematic", "Small and quiet, like a film", "Georgia", 0.044, 0.028, 0.91, 0.78,
           color="#F4EFE4", bold=False, italic=True, border=0.045),
+    Style("small_words", "Small words", "Two or three words, key words in color", "Arial", 0.05, 0.03, 0.8, 0.68,
+          highlight="#FFD93B", border=0.05, marks_strong=True, most_words=3),
 )  # fmt: skip
 
 

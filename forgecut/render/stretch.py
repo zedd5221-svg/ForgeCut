@@ -5,6 +5,7 @@ piece may shift a little, to where it fits best on the one before it (this is ca
 """
 
 from collections import OrderedDict
+from collections.abc import Callable
 
 import numpy as np
 
@@ -16,12 +17,14 @@ MOST_BLOCKS = 24
 _FADE = np.hanning(2 * HOP + 1)[:HOP, None].astype(np.float32)
 
 
-def stretch(source: np.ndarray, start: float, count: int, speed: float) -> np.ndarray:
-    """`count` samples of stretched sound, from `start` in the source. The numbers stay as they were."""
+def stretch(source: np.ndarray, count: int, wanted: np.ndarray) -> np.ndarray:
+    """`count` samples of stretched sound. `wanted` says for every piece (`count // HOP + 2` of them) where in the
+    source it is, in samples. The numbers stay as they were."""
     pieces = count // HOP + 2
     margin = SEARCH + 3 * HOP
+    start = float(wanted[0])
     first = int(start) - margin
-    need = int(pieces * HOP * speed) + 2 * margin + 2 * HOP
+    need = int(wanted[-1] - start) + 3 * HOP + 2 * margin + 2 * HOP
     sound = np.zeros((need, source.shape[1]), np.float32)
     a, b = max(0, first), min(len(source), first + need)
     if b > a:
@@ -33,7 +36,7 @@ def stretch(source: np.ndarray, start: float, count: int, speed: float) -> np.nd
     for number in range(pieces):
         if number:
             goes_on = at + HOP  # what would come next if the piece before just went on
-            wish = margin + round(number * HOP * speed)
+            wish = margin + round(float(wanted[number]) - start)
             pattern = rough[goes_on // STEP : goes_on // STEP + width]
             places = rough[wish // STEP - reach : wish // STEP + reach + width]
             fits = np.correlate(places, pattern, "valid")
@@ -50,14 +53,16 @@ def stretch(source: np.ndarray, start: float, count: int, speed: float) -> np.nd
 class Stretcher:
     """The stretched sound of one clip. Any part of it can be asked for; it is made in blocks and remembered."""
 
-    def __init__(self, source: np.ndarray, start: int, speed: float):
-        self._source, self._start, self._speed = source, start, speed
+    def __init__(self, source: np.ndarray, place: Callable[[np.ndarray], np.ndarray]):
+        """`place` gives for samples of the clip, counted from its start, which samples of the source they are."""
+        self._source, self._place = source, place
         self._blocks: OrderedDict[int, np.ndarray] = OrderedDict()
 
     def _block(self, number: int) -> np.ndarray:
         if number not in self._blocks:
             # A little longer than it should be, so it can fade into the next one.
-            self._blocks[number] = stretch(self._source, self._start + number * BLOCK * self._speed, BLOCK + HOP, self._speed)
+            many = BLOCK + HOP
+            self._blocks[number] = stretch(self._source, many, self._place(number * BLOCK + np.arange(many // HOP + 2) * float(HOP)))
             while len(self._blocks) > MOST_BLOCKS:
                 self._blocks.popitem(last=False)
         self._blocks.move_to_end(number)

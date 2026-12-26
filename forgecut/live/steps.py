@@ -9,21 +9,26 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from ..captions.shown import shown_captions
+from ..fx import name_of
+from ..plan.describe import LOOKS, TRANSITIONS, shape_text
 from ..plan.edits import _use as with_video
-from ..plan.schema import TINY, Agent, Clip, ClipSettings, Cut, EditPlan, Format, LayerEdit, new_id
+from ..plan.layers import anchor
+from ..plan.schema import TINY, TRACK_OF, Agent, Clip, ClipSettings, ColorSettings, Cut, EditPlan, Format, GenreUse, LayerEdit, new_id
 from ..plan.timing import Arrangement, plays
 
 ALL = "*"
+CUTS = "video *"  # every clip of every file
+PAPER = {"behind": "Putting paper behind the person", "list": "Making a page with a list", "frame": "Putting the video on a page"}
 Claim = tuple[str, float, float]  # what is changed: an area, and a part of it in seconds
 
 CUTTING = {
     "silence": "Removing {n:.1f} s of silence", "pause": "Removing a {n:.1f} s pause", "filler": "Removing a filler word", "repeat": "Removing repeated words",
     "mistake": "Removing a mistake", "boring": "Removing a slow part, {n:.1f} s", "off_topic": "Removing an off-topic part, {n:.1f} s", "other": "Removing {n:.1f} s",
 }  # fmt: skip
-LAYER_AGENT = {"caption": Agent.SUBTITLE, "zoom": Agent.EFFECTS, "reframe": Agent.EFFECTS, "transition": Agent.EFFECTS, "color": Agent.COLOR, "music": Agent.SOUND, "sound": Agent.SOUND, "cleanup": Agent.SOUND}  # fmt: skip
-LAYER_TRACK = {"caption": "subtitles", "music": "music", "sound": "sounds", "cleanup": "voice"}
-LAYER_NAME = {"zoom": "a zoom", "reframe": "the framing", "transition": "a transition", "color": "the colors", "music": "the music", "sound": "a sound effect", "cleanup": "the sound cleanup"}
-NEW_LAYER = {"zoom": "Placing a zoom", "music": "Adding music under the video", "sound": "Adding a sound effect", "cleanup": "Cleaning up the sound"}
+LAYER_AGENT = {"caption": Agent.SUBTITLE, "zoom": Agent.EFFECTS, "reframe": Agent.EFFECTS, "transition": Agent.EFFECTS, "effect": Agent.EFFECTS, "graphic": Agent.EFFECTS, "overlay": Agent.EFFECTS, "color": Agent.COLOR, "bars": Agent.COLOR, "music": Agent.SOUND, "sound": Agent.SOUND, "cleanup": Agent.SOUND}  # fmt: skip
+COLOR_AMOUNTS = ("look", "brightness", "contrast", "saturation", "temperature", "vignette", "grain")
+LAYER_NAME = {"zoom": "a zoom", "reframe": "the framing", "transition": "a transition", "effect": "an effect", "graphic": "the paper", "overlay": "an overlay", "color": "the colors", "bars": "the letterbox", "music": "the music", "sound": "a sound effect", "cleanup": "the sound cleanup"}
+NEW_LAYER = {"zoom": "Placing a zoom", "color": "Setting the colors", "bars": "Adding the black bars", "music": "Adding music under the video", "sound": "Adding a sound effect", "cleanup": "Cleaning up the sound"}
 
 
 @dataclass(frozen=True)
@@ -33,6 +38,15 @@ class Spot:
     track: str
     start: float
     end: float
+
+
+@dataclass(frozen=True)
+class Slider:
+    """A setting that moves while the agent works, from 0 to 1."""
+
+    name: str
+    was: float
+    now: float
 
 
 @dataclass(frozen=True)
@@ -89,7 +103,7 @@ def conflict(a: Step, b: Step) -> bool:
 
 def touches(some: Iterable[Claim], others: Iterable[Claim]) -> bool:
     others = tuple(others)
-    return any(x == ALL or y == ALL or (x == y and a < d - TINY and c < b - TINY) for x, a, b in some for y, c, d in others)
+    return any(ALL in (x, y) or (x == y and a < d - TINY and c < b - TINY) or (CUTS in (x, y) and x.startswith("video ") and y.startswith("video ")) for x, a, b in some for y, c, d in others)
 
 
 # The video track
@@ -118,6 +132,20 @@ class Shape(Step):
 
     def do(self, plan):
         return plan.changed(format=self.format)
+
+
+@dataclass(frozen=True)
+class Genre(Step):
+    """The edit remembers which genre it was made with."""
+
+    genre: GenreUse | None = None
+
+    @property
+    def writes(self):
+        return (("genre", 0, 1),)
+
+    def do(self, plan):
+        return plan.changed(genre=self.genre)
 
 
 @dataclass(frozen=True)
@@ -235,15 +263,17 @@ class Layers(Step):
 
     old: tuple[tuple[LayerEdit, str | None], ...] = ()
     new: tuple[tuple[LayerEdit, str | None], ...] = ()
+    came_from: tuple[Claim, ...] = ()  # a cut divided a longer layer into these, so that cut comes first
 
     @property
     def writes(self):
-        return tuple((f"{l.type} {m or ''}", l.start, l.end) for l, m in (*self.old, *self.new))
+        cuts = ((f"video {m}", l.start - 0.001, l.start + 0.001) for l, m in self.new if l.type == "transition")  # it can divide a clip there
+        return (*((f"{l.type} {m or ''}", l.start, l.end) for l, m in (*self.old, *self.new)), *cuts)
 
     @property
     def reads(self):
         """What belongs to a clip needs the cuts around it. What has its own place in the finished video needs all of them."""
-        return tuple((f"video {m}", l.start, l.end) if m else (ALL, 0, 0) for l, m in (*self.old, *self.new))
+        return (*((f"video {m}", l.start, l.end) if m else (CUTS, 0, 0) for l, m in (*self.old, *self.new)), *self.came_from)
 
     def do(self, plan):
         owners = {e.id: e.media_id for e in plan.video}
@@ -251,14 +281,19 @@ class Layers(Step):
         for old, media_id in self.old:
             key = content(old, media_id)
             found = next((l for l in sorted(left, key=lambda l: l.id != old.id) if content(l, owners.get(l.clip_id)) == key), None)
+            if found is None and old.type in ("color", "transition"):  # these go along with the edges of their clip
+                found = next((l for l in left if owners.get(l.clip_id) == media_id and _goes_along(l, old)), None)
             if found:
                 left.remove(found)
                 gone += 1
-        if self.old and not gone:
-            return None
+        if self.old and self.new and not gone and self.old[0][0].type not in ("color", "transition"):
+            return None  # somebody took it away. Colors and transitions can also be gone because their clip changed
         used = {l.id for l in left} | owners.keys()
         for layer, media_id in self.new:
             changes = {} if layer.id not in used else {"id": new_id()}
+            if layer.type == "transition" and media_id is not None:
+                plan = _with_edge(plan.changed(layers=tuple(left)), layer, media_id)
+                left = list(plan.layers)
             if media_id is not None:
                 owner = _owner(plan, layer, media_id)
                 if owner is None:
@@ -268,11 +303,31 @@ class Layers(Step):
             used.add(left[-1].id)
         return plan.changed(layers=tuple(left))
 
+    @property
+    def slider(self) -> Slider | None:
+        """The one that changes most, when this sets colors."""
+        if (self.new or self.old)[0][0].type != "color":
+            return None
+        was, now = (_amounts(part[0][0].settings) if part else {} for part in (self.old, self.new))
+        name = max(COLOR_AMOUNTS, key=lambda n: abs(now.get(n, 0) - was.get(n, 0)))
+        if abs(now.get(name, 0) - was.get(name, 0)) < 0.005:
+            return None
+        low = 0 if name in ("look", "vignette", "grain") else -1
+        look = next((LOOKS[p[0][0].settings.look] for p in (self.new, self.old) if p and p[0][0].settings.look != "none"), "")
+        return Slider(look if name == "look" else name.capitalize(), *((v.get(name, 0) - low) / (1 - low) for v in (was, now)))
+
     def spot(self, plan):
         layer, media_id = (self.new or self.old)[0]
-        track = LAYER_TRACK.get(layer.type, "effects")
+        track = TRACK_OF[layer.type]
         if media_id is None:
-            return Spot(track, layer.start, layer.end)
+            return Spot(track, layer.start, min(layer.end, max(layer.start, Arrangement(plan).length)))
+        if layer.type == "transition":  # its times are a place and a length
+            near = _spot(plan, media_id, anchor(layer) - 0.001, anchor(layer) + 0.001)
+            half = (layer.end - layer.start) / 2
+            return Spot(track, max(0.0, near.start - half), near.end + half)
+        if layer.type in ("graphic", "overlay", "effect"):  # it can go on over the next clips
+            start = _spot(plan, media_id, layer.start, layer.start + 0.01).start
+            return Spot(track, start, max(start, min(start + layer.end - layer.start, Arrangement(plan).length)))
         there = _spot(plan, media_id, layer.start, layer.end)
         return replace(there, track=track)
 
@@ -284,8 +339,23 @@ class Layers(Step):
         return named or [l.id for l in plan.layers if content(l, owners.get(l.clip_id)) in keys]
 
 
+def _amounts(settings: ColorSettings) -> dict[str, float]:
+    return {name: getattr(settings, name) for name in COLOR_AMOUNTS[1:]} | {"look": 0 if settings.look == "none" else settings.intensity}
+
+
+def _goes_along(layer: LayerEdit, old: LayerEdit) -> bool:
+    same = (layer.type, layer.settings, layer.enabled) == (old.type, old.settings, old.enabled)
+    return same and (layer.clip_id == old.clip_id or layer.start < old.end - TINY and layer.end > old.start + TINY)
+
+
+def _with_edge(plan: EditPlan, layer: LayerEdit, media_id: str) -> EditPlan:
+    """A transition is between two clips. Where the scene changes inside a clip, that becomes two first."""
+    video = _carved(plan.video, media_id, layer.start, None)
+    return plan if video is None or len(video) == len(plan.video) else with_video(plan, video)
+
+
 def _owner(plan: EditPlan, layer: LayerEdit, media_id: str) -> str | None:
-    middle = (layer.start + layer.end) / 2
+    middle = anchor(layer)
     if layer.type == "caption":
         middle = (layer.settings.words[0].start + layer.settings.words[0].end) / 2
     holding = [e for e in plan.video if e.media_id == media_id and e.start - TINY <= middle <= e.end + TINY]
@@ -312,18 +382,31 @@ def find_steps(before: EditPlan, after: EditPlan) -> list[Step]:
     for begin in (_no_start, _start):
         try:
             steps, plan = begin(before, after)
+            first = plan
             more, plan = _video_steps(plan, after)
             steps += more
+            if plan.genre != after.genre:
+                steps.append(Genre(Agent.DIRECTOR, f"Going for {after.genre.name}" if after.genre else "Leaving out the genre", after.genre))
             if plan.format != after.format:
                 steps.append(Shape(Agent.DIRECTOR, _shape_text(after.format), after.format))
             for step in _layer_steps(plan, after):
                 plan = step.do(plan) or plan
-                steps.append(step)
-            if same_edit(plan.changed(format=after.format), after):
+                steps.append(_with_origin(step, first))
+            if same_edit(plan.changed(format=after.format, genre=after.genre), after):
                 return steps
         except _Hard:
             continue
     return [_Whole(Agent.DIRECTOR, "Putting the edit together", after)]
+
+
+def _with_origin(step: Step, first: EditPlan) -> Step:
+    """A cut in the middle of a subtitle divides it, and only then its second half can be corrected."""
+    if not isinstance(step, Layers) or not step.old:
+        return step
+    owners = {e.id: e.media_id for e in first.video}
+    long = [(l.type, f"video {owners.get(l.clip_id)}", l.start, l.end) for l in first.layers if l.clip_id]
+    claims = {(video, a, b) for old, m in step.old for kind, video, a, b in long if (kind, video) == (old.type, f"video {m}") and a < old.end - TINY and old.start < b - TINY and (a < old.start - TINY or b > old.end + TINY)}
+    return replace(step, came_from=tuple(sorted(claims))) if claims else step
 
 
 @dataclass(frozen=True)
@@ -430,8 +513,15 @@ def _put_text(edit: Clip | Cut, now: list[Clip | Cut]) -> dict:
     old = next((_state(e)[1] for e in now if plays(e)), ClipSettings())
     new = _state(edit)[1]
     changed = {name for name in ClipSettings.model_fields if getattr(old, name) != getattr(new, name)}
+    speeds = [next((c for c in s.curves if c.name == "speed"), None) for s in (old, new)]
+    if speeds[0] != speeds[1]:
+        return {"text": "Shaping how fast it plays" if speeds[1] else f"Setting the speed to {new.speed:g}x"}
     if "speed" in changed:
         return {"text": f"Setting the speed to {new.speed:g}x"}
+    if "between" in changed:
+        return {"text": {"none": "No pictures in between", "mix": "Mixing the pictures in between", "make": "Making new pictures in between"}[new.between], "agent": Agent.EFFECTS}
+    if "motion_blur" in changed:
+        return {"text": "Adding motion blur" if new.motion_blur else "Taking the motion blur away", "agent": Agent.EFFECTS}
     if changed & {"volume", "fade_in", "fade_out"}:
         return {"text": f"Setting the volume to {new.volume:.0%}" if "volume" in changed else "Fading the sound", "agent": Agent.SOUND}
     return {"text": "Changing the picture of a clip", "agent": Agent.EFFECTS}
@@ -535,7 +625,8 @@ def _caption_steps(after: EditPlan, old: list, new: list) -> list[Step]:
 def _shape_text(shape: Format | None) -> str:
     if shape is None:
         return "Back to the shape of the original"
-    return "Making it a vertical reel" if shape.height > shape.width else "Changing the shape of the video"
+    name = shape_text(shape)
+    return f"Making it {'a ' if 'reel' in name else ''}{name.split(',')[0]}" if name else "Changing the shape of the video"
 
 
 def _frame_steps(old: list, new: list) -> list[Step]:
@@ -547,9 +638,17 @@ def _frame_steps(old: list, new: list) -> list[Step]:
     return [Layers(Agent.EFFECTS, text, tuple(old), tuple(new))]
 
 
+def _color_steps(old: list, new: list) -> list[Step]:
+    """The colors of clips, all at once: when a clip is cut or grows, its colors are divided or joined."""
+    if not old and not new:
+        return []
+    return [Layers(Agent.COLOR, "Removing the colors" if not new else "Changing the colors" if old else "Setting the colors", tuple(old), tuple(new))]
+
+
 def _other_steps(old: list, new: list) -> list[Step]:
-    steps = _frame_steps(*([p for p in part if p[0].type == "reframe"] for part in (old, new)))
-    old, new = ([p for p in part if p[0].type != "reframe"] for part in (old, new))
+    frame, color = (lambda p: p[0].type == "reframe"), (lambda p: p[0].type == "color" and p[1] is not None)
+    steps = _frame_steps(*(list(filter(frame, part)) for part in (old, new))) + _color_steps(*(list(filter(color, part)) for part in (old, new)))
+    old, new = ([p for p in part if not frame(p) and not color(p)] for part in (old, new))
     left = list(old)
     for layer, media_id in new:
         was = next((o for o in left if o[0].id == layer.id), None) or next(
@@ -559,6 +658,15 @@ def _other_steps(old: list, new: list) -> list[Step]:
         text = f"Changing {LAYER_NAME[layer.type]}" if was else NEW_LAYER.get(layer.type, f"Adding {LAYER_NAME[layer.type]}")
         if layer.type == "zoom" and not was and layer.reason.startswith("“"):
             text = f"Zooming in on {layer.reason[: layer.reason.find('”') + 1]}"
+        if layer.type == "zoom" and not was and layer.settings.style == "pull":
+            text = "Starting close to the face"
+        if layer.type == "graphic" and not was:
+            title = layer.settings.texts[0].text if layer.settings.texts and layer.settings.kind != "list" else ""
+            text = f"Writing “{_short(title)}” on paper" if title else PAPER[layer.settings.kind]
+        if layer.type in ("effect", "transition"):
+            text = f"{'Changing to' if was else 'Adding'} {(name_of if layer.type == 'effect' else TRANSITIONS.get)(layer.settings.kind)}"
+        if layer.type == "overlay" and not was and layer.settings.shows:
+            text = f"{'Drawing' if layer.settings.stand_in else 'Showing'} “{_short(layer.settings.shows)}”"
         steps.append(Layers(LAYER_AGENT[layer.type], text, (was,) if was else (), ((layer, media_id),)))
     gone = [Layers(LAYER_AGENT[l.type], f"Removing {LAYER_NAME[l.type]}", ((l, m),)) for l, m in left]
     return gone + steps
@@ -580,7 +688,7 @@ def _seen(plan: EditPlan) -> tuple:
                 playing.append((edit.media_id, edit.start, edit.end, settings))
     owners = {e.id: e.media_id for e in plan.video}
     layers = Counter(content(l, owners.get(l.clip_id)) for l in plan.layers)
-    return [(m, round(a, 3), round(b, 3), s) for m, a, b, s in playing], layers, plan.format
+    return [(m, round(a, 3), round(b, 3), s) for m, a, b, s in playing], layers, plan.format, plan.genre
 
 
 def _count(number: int, name: str) -> str:

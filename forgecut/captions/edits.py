@@ -47,6 +47,13 @@ def _styled(caption: Caption, changes: dict) -> Caption:
     return caption.model_copy(update={"settings": settings})
 
 
+def by_hand(plan: EditPlan, before: EditPlan) -> EditPlan:
+    """The captions that are not as they were are the user's own now, so Auto Edit and another genre leave them alone."""
+    old = {l.id: l for l in before.layers}
+    mine = {"made_by": MadeBy.MANUAL, "agent": None, "locked": True}
+    return plan.changed(layers=tuple(l.model_copy(update=mine) if l.type == "caption" and l != old.get(l.id) else l for l in plan.layers))
+
+
 def refit(plan: EditPlan, ids: set[str], shape: Format, fits: Fits) -> EditPlan:
     """Divides the lines that have too many words for their size, in parts of about the same length."""
     by_id = {l.id: l for l in plan.layers if l.type == "caption"}
@@ -157,11 +164,11 @@ def set_times(plan: EditPlan, ids: Iterable[str], start: float, end: float) -> E
     if end - start < SHORTEST_LINE or (abs(start - line.start) < TINY and abs(end - line.end) < TINY):
         return plan
     shift = start - line.start if abs((end - start) - (line.end - line.start)) < TINY else 0
-    words = [(w.text, w.start + shift, w.end + shift) for w in line.words]
-    cut = [(t, min(max(a, start), end), min(max(b, start), end)) for t, a, b in words]
-    if any(b - a < min(0.05, w[2] - w[1]) for (_, a, b), w in zip(cut, words)):  # some would disappear: squeeze all of them
+    words = [(w.text, w.start + shift, w.end + shift, w.strong) for w in line.words]
+    cut = [(t, min(max(a, start), end), min(max(b, start), end), s) for t, a, b, s in words]
+    if any(b - a < min(0.05, w[2] - w[1]) for (_, a, b, _), w in zip(cut, words)):  # some would disappear: squeeze all of them
         scale = (end - start) / (line.end - line.start)
-        cut = [(w.text, start + (w.start - line.start) * scale, start + (w.end - line.start) * scale) for w in line.words]
+        cut = [(w.text, start + (w.start - line.start) * scale, start + (w.end - line.start) * scale, w.strong) for w in line.words]
     return _swap(plan, line.ids, [_by_hand(c) for c in _in_clips(order, cut, start, end, line)])
 
 
@@ -189,15 +196,27 @@ def set_word(plan: EditPlan, ids: Iterable[str], number: int, start: float, end:
     return _swap(plan, [caption.id], [_by_hand(caption_with(caption, words, caption.start, caption.end))])
 
 
+def set_strong(plan: EditPlan, ids: Iterable[str], number: int, strong: bool) -> EditPlan:
+    """Whether a word of a line is an important one."""
+    line = find_line(plan, ids)
+    if line is None or not 0 <= number < len(line.words):
+        return plan
+    word = line.words[number]
+    caption = next(l for l in plan.layers if l.id == word.caption_id)
+    words = list(caption.settings.words)
+    words[word.number] = words[word.number].model_copy(update={"strong": strong})
+    return _swap(plan, [caption.id], [_by_hand(caption_with(caption, words, caption.start, caption.end))])
+
+
 def _neighbours(plan: EditPlan, line: Shown) -> tuple[float, float]:
     order = Arrangement(plan)
     others = [l for l in shown_captions(order, all_tracks=True) if not set(l.ids) & set(line.ids)]
     return max((l.end for l in others if l.start <= line.start), default=0.0), min((l.start for l in others if l.start > line.start), default=order.length)
 
 
-def _in_clips(order: Arrangement, words: list[tuple[str, float, float]], start: float, end: float, like: Shown) -> list[Caption]:
+def _in_clips(order: Arrangement, words: list[tuple[str, float, float, bool]], start: float, end: float, like: Shown) -> list[Caption]:
     """Captions for words at these times of the finished video, one for every clip they are in."""
-    groups: list[tuple[Placed, list[tuple[str, float, float]]]] = []
+    groups: list[tuple[Placed, list[tuple[str, float, float, bool]]]] = []
     for word in words:
         clip = order.clip_at(min((word[1] + word[2]) / 2, order.length - 1e-6))
         if groups and groups[-1][0].id == clip.id:
@@ -210,10 +229,10 @@ def _in_clips(order: Arrangement, words: list[tuple[str, float, float]], start: 
         b = end if number == len(groups) - 1 else min(clip.until, end)
         a, b = min(max(a, clip.at), clip.until), max(clip.at, min(b, clip.until))
         spoken, at = [], clip.to_source(a)
-        for text, first, last in inside:
+        for text, first, last, strong in inside:
             first = max(at, clip.to_source(min(max(first, a), b)))
             at = max(first, clip.to_source(min(max(last, a), b)))
-            spoken.append(Word(text=text, start=first, end=at))
+            spoken.append(Word(text=text, start=first, end=at, strong=strong))
         settings = like.settings.model_copy(update={"words": tuple(spoken), "joined": like.settings.joined if number == 0 else True})
         captions.append(Caption(id=ids.pop(0) if ids else new_id(), clip_id=clip.id, start=clip.to_source(a), end=max(at, clip.to_source(b)), settings=settings))
     return captions
@@ -274,7 +293,7 @@ def add_line(plan: EditPlan, at: float, text: str, look: dict) -> tuple[EditPlan
     if until - at < 0.3 or not order.clips:
         return None
     settings = CaptionSettings.model_construct(**look, words=(), joined=False)
-    words = [(w.text, w.start, w.end) for w in spread(text.split(), at, until)]
+    words = [(w.text, w.start, w.end, False) for w in spread(text.split(), at, until)]
     made = [_by_hand(c) for c in _in_clips(order, words, at, until, Shown(at, until, (), settings))]
     return plan.changed(layers=(*plan.layers, *made)), made[0].id
 

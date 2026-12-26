@@ -10,9 +10,9 @@ from forgecut.analysis.faces import Finder, find_faces, steady
 from forgecut.analysis.result import FACE_STEP, Analysis, Face, Line, Sound, Span, Transcript, Word
 from forgecut.auto.beat import beats_in, on_the_beat
 from forgecut.auto.best import hook
-from forgecut.auto.edit import REEL, Options, auto_edit, report
+from forgecut.auto.edit import Options, auto_edit, report
 from forgecut.auto.effects import CALM, HOOK, Effect, Song, add_music, add_sounds, add_zooms, important
-from forgecut.auto.reframe import follow, paths_for, window_of
+from forgecut.auto.reframe import REEL, follow, paths_for, window_of
 from forgecut.check.problems import over_faces
 from forgecut.core.ffmpeg import run_tool
 from forgecut.media.probe import probe
@@ -217,7 +217,7 @@ def test_a_reel(app):  # noqa: F811
     faces = tuple((face(0.25, 0.4, 0.12),) for _ in range(300))
     found = {"v": talking(faces=faces, beats=())}
     beats = tuple(np.arange(0, 40, 0.5).tolist())
-    options = Options(reel=True, zooms=True, cleanup=True, music=Song("song", 40, beats=beats), effects=(Effect("pop", 0.4, "pop"),), style="bold_reel")
+    options = Options(shape="reel", zooms=True, cleanup=True, music=Song("song", 40, beats=beats), effects=(Effect("pop", 0.4, "pop"),), style="bold_reel")
     plan = auto_edit(whole(24), {"v": WIDE}, found, options, lambda *_: True)
     assert plan.format == REEL and Arrangement(plan).clips[0].edit.start > 2.5  # without "hi guys welcome to my video"
     assert plan.video[0].type == "cut" and plan.video[0].reason == "Starts with something stronger"
@@ -235,11 +235,11 @@ def test_a_reel(app):  # noqa: F811
 
 def test_auto_edit_keeps_what_was_made_by_hand(app):  # noqa: F811
     found = {"v": talking(faces=((face(0.25),),) * 300)}
-    plan = auto_edit(whole(24), {"v": WIDE}, found, Options(reel=True), lambda *_: True)
+    plan = auto_edit(whole(24), {"v": WIDE}, found, Options(shape="reel"), lambda *_: True)
     clip = Arrangement(plan).clips[-1]
     plan = set_path(plan, clip.id, (FramePoint(time=clip.edit.start, x=0.8, y=0.5),))
     plan, zoom = zoom_at(plan, clip.at + 0.2, 1)
-    again = auto_edit(plan, {"v": WIDE}, found, Options(reel=True, zooms=True), lambda *_: True)
+    again = auto_edit(plan, {"v": WIDE}, found, Options(shape="reel", zooms=True), lambda *_: True)
     assert any(l.id == zoom for l in again.layers)
     assert any(l.type == "reframe" and l.locked and l.settings.path[0].x == 0.8 for l in again.layers)
     held = plan.changed(tracks=Tracks(effects=Track(locked=True), music=Track(locked=True), sounds=Track(locked=True), voice=Track(locked=True)))

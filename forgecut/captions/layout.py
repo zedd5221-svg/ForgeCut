@@ -137,16 +137,22 @@ def lay_out_shown(shown: Shown, width: int, height: int) -> Block:
     return lay_out([word.text for word in shown.words], shown.settings, width, height)
 
 
-def paint(painter: QPainter, block: Block, settings: CaptionSettings, height: int, spoken: int) -> None:
-    """Draws on a painter that uses the pixels of the finished video. `spoken` is the word to mark."""
+def marked_words(settings: CaptionSettings, spoken: int, strong: frozenset[int]) -> frozenset[int]:
+    """The words in the highlight color."""
+    style = style_of(settings.style)
+    return (frozenset((spoken,)) if style.marks_word else frozenset()) | (strong if style.marks_strong else frozenset())
+
+
+def paint(painter: QPainter, block: Block, settings: CaptionSettings, height: int, spoken: int, strong: frozenset[int] = frozenset()) -> None:
+    """Draws on a painter that uses the pixels of the finished video. `spoken` is the word that is said now."""
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    marks = style_of(settings.style).marks_word
+    marks = marked_words(settings, spoken, strong)
     plain, marked = QPainterPath(), QPainterPath()
     for line in block.lines:
         base = line.y + block.face.up
         for number, offset, start in zip(line.words, line.offsets, line.starts):
             text = line.text[start:].split(" ", 1)[0]
-            (marked if marks and number == spoken else plain).addText(QPointF(line.x + offset, base), block.face.font, text)
+            (marked if number in marks else plain).addText(QPointF(line.x + offset, base), block.face.font, text)
     both = QPainterPath(plain)
     both.addPath(marked)
     pen = QPen(QColor(settings.outline), 2 * border_of(settings, height), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)

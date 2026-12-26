@@ -94,7 +94,7 @@ class ActivityPanel(Panel):
         self.result = ""
         self.options = Button(icon_name="sliders", tip="How the agents are shown")
         self.options.clicked.connect(self._open_options)
-        close = Button(icon_name="close", tip="Back to the media library")
+        close = Button(icon_name="close", tip="Back to the resources")
         close.clicked.connect(self.closed)
         head = QHBoxLayout()
         head.setSpacing(2)
@@ -204,20 +204,25 @@ class ActivityPanel(Panel):
         self._fit()
 
     def _fit(self) -> None:
-        """With little room the agents get one line each, and then the list goes. Nothing is squeezed."""
+        """With little room the agents get one line each, and then the list goes. When they are finished and
+        that is not enough, the list of what they did says more than the agents. Nothing is squeezed."""
         now = (self.size(), tuple(self._rows), self.controls.isHidden(), self.after.isHidden(), self.status.text())
         if now == self._fits:
             return
         self._fits = now
-        for task, log in ((True, True), (False, True), (False, False)):
+        ways = [(True, True, True), (True, False, True), (True, False, False)]
+        if not self.after.isHidden():
+            ways += [(False, False, True), (False, False, False)]
+        for agents, task, log in ways:
             for row in self._rows.values():
+                row.setVisible(agents)
                 row.task.setVisible(task)
                 row.updateGeometry()
             self.log.setVisible(log)
             self._room.changeSize(0, 0, vData=QSizePolicy.Policy.Minimum if log else QSizePolicy.Policy.Expanding)
             self.body.invalidate()
             self.body.activate()
-            if self.body.totalMinimumSize().height() <= self.height():
+            if self.body.minimumHeightForWidth(self.width()) <= self.height():  # with all the lines of the text
                 break
 
     def _status(self) -> str:

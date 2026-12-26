@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "id": "tutorial",
+  "name": "Tutorial",
+  "about": "Clear and calm: readable words, and nothing in the way",
+  "sample": [
+    "desk",
+    "room"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "ending": 1
+  },
+  "zooms": {
+    "words": true,
+    "slow": "never",
+    "strength": 1.2,
+    "every": 7
+  },
+  "transitions": {
+    "kinds": {
+      "slide": 1
+    },
+    "share": 0.5,
+    "every": 10,
+    "length": 0.4
+  },
+  "effects": {
+    "whole": {
+      "progress": 1
+    }
+  },
+  "overlays": {
+    "style": "window",
+    "every": 7,
+    "long": 3,
+    "enter": "slide"
+  },
+  "colors": {
+    "look": "none",
+    "brightness": 0.04,
+    "contrast": 0.05
+  },
+  "captions": {
+    "style": "highlight"
+  },
+  "music": {
+    "moods": [
+      "calm",
+      "soft",
+      "lofi",
+      "corporate",
+      "background",
+      "tech",
+      "minimal",
+      "study"
+    ],
+    "volume": 0.14,
+    "duck": 0.75
+  },
+  "sounds": {
+    "volume": 0.25,
+    "every": 8
+  },
+  "suits": {
+    "speech": 0.9,
+    "motion": -0.7,
+    "faces": 0,
+    "scenes": -0.2,
+    "words": [
+      "step",
+      "how",
+      "click",
+      "first",
+      "next",
+      "learn",
+      "tutorial",
+      "tip",
+      "tips",
+      "open",
+      "press",
+      "paano",
+      "una",
+      "sunod",
+      "pindutin"
+    ],
+    "why": "readable subtitles and few effects keep the focus on the steps"
+  }
+}

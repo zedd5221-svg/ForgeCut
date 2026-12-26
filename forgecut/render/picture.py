@@ -8,14 +8,16 @@ A clip that is shown whole and still comes out of FFmpeg finished. Of the others
 reads and resizes the picture, and geometry.py puts it in its place in every frame.
 """
 
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..plan.schema import Format, LayerEdit
-from ..plan.timing import Arrangement, frames_of, source_time
+from ..plan.timing import Arrangement, Placed, frames_of, source_time
 from ..project.model import MediaItem
 from .geometry import Shot, inside
+from .look import Look, Passing
 
 MOST_PARTS = 16  # clips in one group
 CLOSE = 8.0  # seconds; reading on over a gap this small is quicker than opening the file again
@@ -31,6 +33,15 @@ class Part:
     frames: int
     shot: Shot
     black: bool = False
+    room: tuple[float, float] | None = None  # only pictures of the source between these moments. Outside of them it stands still
+    inside: tuple[float, float] | None = None  # the zoom and the framing are those of a moment between these
+    clip: Placed | None = None
+    at: int = 0  # the number of its first frame in the finished video
+
+    @property
+    def warped(self) -> bool:
+        """Its speed changes, or it gets new pictures. `warp.py` reads it."""
+        return not self.black and self.clip is not None and (self.clip.pace is not None or self.clip.settings.between != "none")
 
     @property
     def plain(self) -> bool:
@@ -43,7 +54,9 @@ class Part:
 
     def moment(self, number: int) -> float:
         """Of the source, in one of its frames."""
-        return self.first + number * self.speed / self.shot.shape.fps
+        fps = self.shot.shape.fps
+        moment = self.first + number * self.speed / fps if self.clip is None or self.clip.pace is None else source_time(self.clip, self.at + number, fps)
+        return min(max(moment, self.inside[0]), self.inside[1]) if self.inside else moment
 
 
 def layers_by_clip(order: Arrangement) -> dict[str | None, list[LayerEdit]]:
@@ -73,12 +86,34 @@ def parts_of(arrangement: Arrangement, media: dict[str, MediaItem], shape: Forma
         if b > a:
             item = media[clip.edit.media_id]
             shot = shot_of(clip, item, shape, owned, tracks.effects.hidden)
-            parts.append(Part(item, source_time(clip, a, fps), clip.edit.end, clip.settings.speed, b - a, shot, tracks.video.hidden or item.kind == "audio"))
+            parts.append(Part(item, source_time(clip, a, fps), clip.edit.end, clip.settings.speed, b - a, shot, tracks.video.hidden or item.kind == "audio", clip=clip, at=a))
     return parts
 
 
+def beside(look: Look, passing: Passing, media: dict[str, MediaItem], shape: Format) -> list[tuple[int, Part]]:
+    """The second pictures of a transition: the new clip until the cut, and then the old one. With the frame where each starts."""
+    if not passing.needs_both:
+        return []
+    fps, tracks, owned, found = shape.fps, look.order.plan.tracks, layers_by_clip(look.order), []
+    for number, first, end in ((passing.after, passing.first, passing.cut), (passing.before, passing.cut, passing.end)):
+        clip, there = look.order.clips[number], look.beside(number, first)
+        item = media[clip.edit.media_id]
+        shot = shot_of(clip, item, shape, owned, tracks.effects.hidden)
+        until = clip.to_source(end / fps)
+        inside = (clip.edit.start, max(clip.edit.start, clip.edit.end - 1e-4))
+        found.append((first, Part(item, there.moment, until, clip.settings.speed, end - first, shot, tracks.video.hidden or item.kind == "audio", (there.low, there.high), inside, clip, first)))
+    return found
+
+
 def groups(parts: list[Part]) -> list[list[Part]]:
-    return [parts[at : at + MOST_PARTS] for at in range(0, len(parts), MOST_PARTS)]
+    """A clip whose speed changes is always alone."""
+    found: list[list[Part]] = []
+    for part in parts:
+        if part.warped or not found or found[-1][0].warped or len(found[-1]) == MOST_PARTS:
+            found.append([part])
+        else:
+            found[-1].append(part)
+    return found
 
 
 def canvas(parts: list[Part]) -> tuple[int, int]:
@@ -102,7 +137,7 @@ def group_args(parts: list[Part], shape: Format) -> list[str | Path]:
                 names.append(f"p{len(names)}")
                 graph.append(f"color=black:s={shape.width}x{shape.height}:r={shape.fps:.6f},trim=end_frame={part.frames}{grow},{_COLORS}[{names[-1]}]")
             continue
-        zero = max(0.0, run[0].first - MARGIN)
+        zero = math.floor(max(0.0, run[0].first - MARGIN) * 1000) / 1000  # FFmpeg rounds it to what the file can count
         number = len(inputs)
         inputs.append(["-ss", f"{zero:.6f}", "-t", f"{run[-1].end - zero + MARGIN:.6f}", "-i", run[0].item.path])
         cuts = [f"s{number}_{n}" for n in range(len(run))]
@@ -128,9 +163,14 @@ def part_filters(part: Part, at: float, shape: Format, room: tuple[int, int]) ->
         look = [f"crop={width}:{height}:{x}:{y}", picture_filters(part.item, *part.size)]
     if room != part.size:
         look.append(f"pad={room[0]}:{room[1]}:0:0")
+    start, end = max(0, at - MARGIN), at + part.end - part.first + MARGIN
+    if part.room:
+        zero = part.first - at
+        start, end = max(start, part.room[0] - zero), min(end, part.room[1] - zero)
     return ",".join([
-        f"trim=start={max(0, at - MARGIN):.6f}:end={at + part.end - part.first + MARGIN:.6f}",
-        f"setpts=(PTS-{at:.6f}/TB)/{part.speed:g}",
+        f"trim=start={start:.6f}:end={end:.6f}",
+        "settb=1/1000000",  # some files only count in milliseconds, which is too rough
+        f"setpts=(PTS{-at:+.6f}/TB)/{part.speed:g}",
         f"fps={shape.fps:.6f}:start_time=0",
         "tpad=stop=-1:stop_mode=clone",  # the picture can end before the sound
         f"trim=end_frame={part.frames}",

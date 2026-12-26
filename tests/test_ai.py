@@ -3,6 +3,7 @@
 import json
 import logging
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +19,7 @@ from forgecut.ai.session import Question, ask
 from forgecut.ai.team import TEAM, ask_team
 from forgecut.ai.usage import LIMIT, Usage
 from forgecut.ai.view import make_view, summary
+from forgecut.auto.reframe import shape_now
 from forgecut.captions.layout import fits
 from forgecut.captions.look import look_for
 from forgecut.captions.shown import shown_captions
@@ -26,7 +28,8 @@ from forgecut.core.log import _Safe
 from forgecut.core.settings import Settings
 from forgecut.plan.changes import changes
 from forgecut.plan.edits import lock, remove_parts, set_clips
-from forgecut.plan.schema import Agent, Caption, CaptionSettings, Clip, Cut, EditPlan, Kept, MadeBy, Track, Tracks, Word
+from forgecut.plan.effects import bars_of, color_of
+from forgecut.plan.schema import WHOLE, Agent, Caption, CaptionSettings, Clip, Color, ColorSettings, Cut, EditPlan, Kept, MadeBy, Track, Tracks, Word
 from forgecut.plan.timing import Arrangement
 
 from .fake_ai import KEY
@@ -357,7 +360,7 @@ def test_the_monthly_limit(ai, tmp_path):
     usage.add(7000, 1500)
     assert "85%" in usage.warning
     guess = usage.estimate("openai", SYSTEM, [question().message()])
-    assert 1000 < guess < 4000
+    assert 1000 < guess < 6500
     ai.answers = [{"say": "x", "edits": []}]
     with pytest.raises(AIError, match="only 1,500 are left") as e:
         ask(chosen(ai), question(), usage)
@@ -380,16 +383,16 @@ def test_a_team_asks_once_for_every_agent(ai, tmp_path):
     """Each agent does only its own part, and sees what the one before did."""
     usage = Usage(Settings(tmp_path / "s.db"))
     look = {"op": "look", "lines": [], "setting": "color", "value": "#FF0000"}
-    ai.answers = [{"say": "Shorter now.", "edits": [cut(1), look]}, {"say": "", "edits": []}, {"say": "", "edits": []}, {"say": "And red.", "edits": [look, cut(1)]}]
+    ai.answers = [{"say": "Shorter now.", "edits": [cut(1), look]}, *[{"say": "", "edits": []}] * 3, {"say": "And red.", "edits": [look, cut(1)]}]
     asked = replace(question(), again=view)
     outcome = ask_team(chosen(ai), asked, usage)
-    assert len(ai.asked) == len(TEAM) == 4 and outcome.answer.say == "Shorter now. And red."
+    assert len(ai.asked) == len(TEAM) == 5 and outcome.answer.say == "Shorter now. And red."
     asked = [json.dumps(body) for body in ai.asked]
-    assert all(f"you are the {name}" in body for name, body in zip(("Cutter", "Effects agent", "Sound agent", "Subtitle agent"), asked))
+    assert all(f"you are the {name}" in body for name, body in zip(("Cutter", "Effects agent", "Color agent", "Sound agent", "Subtitle agent"), asked))
     before, after = text(base()), text(outcome.applied.plan)
     assert len(after) < len(before) and [e.op for e in outcome.answer.edits] == ["cut", "look"]  # nobody did the work of another
     assert {l.settings.color for l in outcome.applied.plan.layers} == {"#FF0000"}
-    assert usage.used == outcome.tokens == 4000
+    assert usage.used == outcome.tokens == 5000
 
 
 def test_a_team_keeps_what_is_ready_when_one_fails(ai, tmp_path):
@@ -476,9 +479,119 @@ def test_a_reel_and_back():
     assert back.format is None and not of(back, "reframe") and {l.settings.size for l in of(back, "caption")} == {look_for("simple", False)["size"]}
 
 
+def test_the_shapes_of_a_film():
+    wide = apply(base(), {"op": "shape", "to": "wide"}).plan
+    assert wide.format.width * 9 == wide.format.height * 16 and bars_of(wide).settings.ratio == 2.39 and bars_of(wide).made_by == MadeBy.AI
+    seen = view(wide)
+    assert "bars, 0.0-15.0, 2.39:1" in seen.text and not of(apply(wide, effects("bars", "delete")).plan, "bars")
+    assert not of(apply(wide, {"op": "shape", "to": "cinema"}).plan, "bars") and shape_now(apply(wide, {"op": "shape", "to": "original"}).plan) == "original"
+
+
+def passage(clip, kind="crossfade", seconds=0.6):
+    return {"op": "transition", "clip": clip, "kind": kind, "seconds": seconds, "reason": "Another place"}
+
+
+def colors(setting, value, *clips):
+    return {"op": "colors", "clips": list(clips), "setting": setting, "value": str(value)}
+
+
+def test_transitions_between_clips():
+    parts = apply(base(), cut(2)).plan  # two clips
+    done = apply(parts, passage(2, "whip", 0.4), passage(0, "fade_black", 1), passage(1, "fade_black", 99), passage(7))
+    assert len(done.errors) == 2 and "between 0.1 and 5" in done.errors[0] and "no clip 7" in done.errors[1]
+    middle, end = sorted(of(done.plan, "transition"), key=lambda t: t.settings.at, reverse=True)
+    assert (middle.settings.kind, middle.settings.at, end.settings.kind, end.settings.at) == ("whip", "start", "fade_black", "end")
+    assert middle.end - middle.start == pytest.approx(0.4) and (middle.made_by, middle.agent, middle.locked, middle.reason) == (MadeBy.AI, Agent.EFFECTS, False, "Another place")
+    seen = view(done.plan)
+    assert "transition" in seen.text and "whip, into clip 2" in seen.text and "fade_black, at the end of the video" in seen.text
+    number = seen.effects.index(middle.id) + 1
+    longer = apply(done.plan, effects("transition", "seconds", 1.2, [number]))
+    assert {round(t.end - t.start, 2) for t in of(longer.plan, "transition")} == {1.2, 1.0}
+    again = apply(done.plan, passage(2, "crossfade"))  # instead of the other one
+    assert len(of(again.plan, "transition")) == 2 and "crossfade" in {t.settings.kind for t in of(again.plan, "transition")}
+    mine = done.plan.changed(layers=tuple(l.model_copy(update={"locked": True}) if l.id == middle.id else l for l in done.plan.layers))
+    left = apply(mine, passage(2), effects("transition", "delete"))
+    assert of(left.plan, "transition") == [next(l for l in mine.layers if l.id == middle.id)] and "you locked" in left.skipped[0]
+    assert apply(parts, cut(3, 4), passage(2)).errors  # that clip is gone
+    first = view(parts).clips[0].id
+    only = apply(parts, passage(2), passage(1), chosen=[first])
+    assert [t.clip_id for t in of(only.plan, "transition")] == [first] and "outside of what you selected" in only.skipped[0]
+
+
+def test_colors_of_the_video_and_of_clips():
+    parts = apply(base(), cut(2)).plan
+    done = apply(parts, colors("look", "warm_film"), colors("intensity", 0.5), colors("brightness", -0.2, 2))
+    whole, one = color_of(done.plan), color_of(done.plan, view(parts).clips[1].id)
+    assert (whole.settings.look, whole.settings.intensity, whole.agent, whole.locked) == ("warm_film", 0.5, Agent.COLOR, False) and one.settings.brightness == -0.2
+    text = view(done.plan).text
+    assert "look warm_film, intensity 0.50" in text and "look none, brightness -0.20, only clip 2" in text
+    wrong = apply(parts, colors("look", "custom"), colors("look", "neon"), colors("grain", -1), colors("contrast", "a lot"), colors("contrast", 0.1, 5))
+    assert len(wrong.errors) == 5 and wrong.plan == parts
+    own = parts.changed(layers=(*parts.layers, Color(start=0, end=WHOLE, settings=ColorSettings(look="custom", lut="Holiday secret.cube"), locked=True, made_by=MadeBy.MANUAL)))
+    assert "own look of the user" in view(own).text and "secret" not in view(own).text  # no names of files
+    assert apply(own, colors("contrast", 0.1)).plan == own and apply(own, colors("contrast", 0.1), allow_locked=True).plan != own
+    second = view(parts).clips[1].id
+    only = apply(parts, colors("saturation", -0.5), chosen=[second])
+    assert color_of(only.plan) is None and color_of(only.plan, second).settings.saturation == -0.5
+    assert not of(apply(done.plan, effects("color", "delete")).plan, "color")
+
+
 def test_locked_tracks_keep_their_effects():
-    lock_all = Tracks(**{name: Track(locked=True) for name in ("effects", "music", "sounds", "voice")})
+    lock_all = Tracks(**{name: Track(locked=True) for name in ("effects", "music", "sounds", "voice", "transitions", "look")})
     plan = base(tracks=lock_all)
     done = apply(plan, zoom(1), {"op": "music", "volume": 1}, {"op": "clean_sound", "noise": 1, "even": 1}, {"op": "shape", "to": "reel"}, effects("zoom", "delete"),
-                 {"op": "sound_effect", "line": 1, "words": "", "start": 0, "kind": "pop", "reason": ""}, song=lambda _: SONG, effect=lambda _: POP)  # fmt: skip
-    assert done.plan == plan and not done.errors and len(done.skipped) == 4
+                 {"op": "sound_effect", "line": 1, "words": "", "start": 0, "kind": "pop", "reason": ""}, passage(0), colors("contrast", 0.2), song=lambda _: SONG, effect=lambda _: POP)  # fmt: skip
+    assert done.plan == plan and not done.errors and len(done.skipped) == 7
+
+
+# Paper graphics
+
+
+def graphic(kind="behind", texts=("Title",), **more):
+    return {"op": "graphic", "line": 0, "words": "", "start": 0.0, "seconds": 4.0, "kind": kind, "texts": list(texts), "reason": "looks nice"} | more
+
+
+def test_the_ai_puts_paper_in_the_video():
+    done = apply(base(), graphic(line=3, words="best", texts=["Best part"]), graphic("list", ["One", "Two"], start=0.5, seconds=3), graphic("frame", [], start=1))
+    papers = of(done.plan, "graphic")
+    assert not done.errors and [l.settings.kind for l in papers] == ["behind", "list"] and done.skipped == ("One thing was left alone, because there is a graphic there already.",)
+    said = {w.text.strip(): w for w in words()}
+    assert papers[0].start == pytest.approx(said["best"].start) and (papers[0].made_by, papers[0].agent, papers[0].locked) == (MadeBy.AI, Agent.EFFECTS, False)
+    assert papers[1].end - papers[1].start == pytest.approx(3) and not papers[1].settings.subtitles
+    seen = view(done.plan)
+    assert "graphic, 0.5-3.5, list, “One”, “Two”" in seen.text and "3 texts on titles, graphics" in summary(seen)
+    assert not of(apply(done.plan, effects("graphic", "delete")).plan, "graphic")
+    for wrong in (graphic("list", ["One"]), graphic(texts=["A", "B"]), graphic(seconds=90), graphic(texts=["x" * 61]), graphic(line=99)):
+        assert apply(base(), wrong).errors
+    locked = apply(base(tracks=Tracks(graphics=Track(locked=True))), graphic(), effects("graphic", "off"))
+    assert not of(locked.plan, "graphic") and "Graphics track is locked" in " ".join(locked.skipped)
+
+
+# Overlays
+
+
+def overlay(shows="Coffee", **more):
+    return {"op": "overlay", "line": 0, "words": "", "start": 0.0, "seconds": 2.0, "shows": shows, "look": "same", "reason": "it is said here"} | more
+
+
+def test_the_ai_shows_what_is_said():
+    asked = []
+    photo = item(id="photo", kind="image", path=Path("C:/me/secret holiday.png"))
+    own = {"picture": lambda shows: asked.append(shows) or (photo if shows == "Beach" else None)}
+    done = apply(base(), overlay(line=3, words="best"), overlay("Beach", start=0.5, seconds=3, look="card"), overlay("Dog", start=1), **own)
+    coffee, beach = sorted(of(done.plan, "overlay"), key=lambda l: -l.start)
+    assert not done.errors and len(done.skipped) == 1 and asked[:2] == ["Coffee", "Beach"] and done.sounds == (photo,)
+    said = {w.text.strip(): w for w in words()}
+    assert coffee.start == pytest.approx(said["best"].start) and coffee.settings.stand_in and coffee.settings.icon and (coffee.made_by, coffee.agent, coffee.locked) == (MadeBy.AI, Agent.EFFECTS, False)
+    assert beach.settings.media_id == "photo" and beach.settings.look == "card" and beach.end - beach.start == pytest.approx(3)
+    seen = view(done.plan)
+    assert "“Coffee”, a stand-in" in seen.text and "a file of the user" in seen.text and "secret" not in seen.text and "holiday" not in seen.text and "graphics and overlays" in summary(seen)
+    assert not of(apply(done.plan, effects("overlay", "delete")).plan, "overlay")
+    for wrong in (overlay(""), overlay("x" * 61), overlay(seconds=90), overlay(line=99)):
+        assert apply(base(), wrong, **own).errors, wrong
+    with pytest.raises(ValueError):
+        apply(base(), overlay(look="secret"))
+    locked = apply(base(tracks=Tracks(overlays=Track(locked=True))), overlay(), effects("overlay", "off"))
+    assert not of(locked.plan, "overlay") and "Overlays track is locked" in " ".join(locked.skipped)
+    alone = apply(base(), overlay("Rocket"))
+    assert of(alone.plan, "overlay")[0].settings.stand_in  # without files of the user there is always a stand-in

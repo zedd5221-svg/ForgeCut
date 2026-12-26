@@ -40,7 +40,7 @@ def on_the_beat(video: tuple[Clip | Cut, ...], beats: Sequence[float], found: di
             first = bisect_left(beats, until - reach)
             near = [b for b in beats[first : first + 40] if abs(b - until) <= reach]
             for beat in sorted(near, key=lambda b: abs(b - until)):
-                end = edit.end + (beat - until) * Placed(edit, at).settings.speed
+                end = edit.end + Placed(edit, at).to_source(beat) - Placed(edit, at).to_source(until)
                 if _may_end(edit, gap, end, known, talks):
                     edits[number] = edit.model_copy(update={"end": end})
                     edits[number + 1] = _retold(gap.model_copy(update={"start": end}))

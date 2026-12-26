@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "id": "vlog",
+  "name": "Vlog",
+  "about": "Everyday life: easy cuts, warm and friendly",
+  "sample": [
+    "street",
+    "cafe"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "shots": 4,
+    "ending": 1
+  },
+  "zooms": {
+    "words": true,
+    "slow": "without_speech",
+    "strength": 1.15,
+    "slow_strength": 1.08,
+    "every": 5
+  },
+  "transitions": {
+    "kinds": {
+      "whip": 0.4,
+      "crossfade": 0.3,
+      "light_leak": 0.3
+    },
+    "share": 0.5,
+    "every": 6,
+    "length": 0.4
+  },
+  "effects": {
+    "kinds": {
+      "leak": 0.6,
+      "sparkle": 0.3
+    },
+    "every": 14,
+    "strength": 0.9,
+    "words": true
+  },
+  "overlays": {
+    "style": "sticker",
+    "every": 6,
+    "loop": "float"
+  },
+  "colors": {
+    "look": "warm_film",
+    "intensity": 0.45,
+    "brightness": 0.04,
+    "saturation": 0.08
+  },
+  "captions": {
+    "style": "highlight"
+  },
+  "music": {
+    "moods": [
+      "vlog",
+      "happy",
+      "chill",
+      "lofi",
+      "acoustic",
+      "sunny",
+      "travel",
+      "upbeat"
+    ],
+    "volume": 0.25,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.3,
+    "every": 6
+  },
+  "suits": {
+    "speech": 0.4,
+    "motion": 0.3,
+    "faces": 0.5,
+    "scenes": 0.5,
+    "words": [
+      "today",
+      "day",
+      "morning",
+      "trip",
+      "food",
+      "eat",
+      "home",
+      "friends",
+      "ngayon",
+      "kain",
+      "tara",
+      "biyahe",
+      "bahay"
+    ],
+    "why": "warm colors and easy cuts keep it friendly"
+  }
+}

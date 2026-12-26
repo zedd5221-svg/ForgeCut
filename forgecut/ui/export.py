@@ -13,7 +13,7 @@ from .. import APP_NAME
 from ..captions.ass import write_ass
 from ..captions.layout import lay_out_shown
 from ..captions.look import written
-from ..captions.shown import shown_captions, srt
+from ..captions.shown import on_picture, shown_captions, srt
 from ..core.settings import Settings
 from ..plan.schema import EditPlan, Format
 from ..plan.timing import Arrangement, format_of
@@ -46,8 +46,8 @@ def safe_name(text: str) -> str:
 
 def make_job(plan: EditPlan, media: dict[str, MediaItem], shape: Format, out: Path, subtitles: str, card: bool) -> ExportJob:
     """Written with the text layout of the preview, so the subtitles come out the same."""
-    lines = shown_captions(Arrangement(plan))
-    ass = write_ass(lines, shape.width, shape.height, shape.fps) if lines and subtitles in ("burned", "both") else None
+    lines, burned = shown_captions(Arrangement(plan)), on_picture(Arrangement(plan))
+    ass = write_ass(burned, shape.width, shape.height, shape.fps) if burned and subtitles in ("burned", "both") else None
     text = None
     if lines and subtitles in ("srt", "both"):
         rows = [[" ".join(written(line.words[n].text, line.settings) for n in row.words) for row in lay_out_shown(line, shape.width, shape.height).lines] for line in lines]
@@ -216,16 +216,18 @@ class ExportWindow(QDialog):
         self.look.hide()
         self.start.setText("Export")
 
-    def show_problems(self, problems: list) -> None:
+    def show_problems(self, problems: list, stand_ins: int = 0) -> None:
+        """`stand_ins` is how many overlays are only drawings. Those can stay."""
         self._problems = problems
+        left = f" {'1 overlay is' if stand_ins == 1 else f'{stand_ins} overlays are'} still a drawing: replace {'it' if stand_ins == 1 else 'them'} on the timeline, or keep {'it' if stand_ins == 1 else 'them'}." if stand_ins else ""
         self.look.setVisible(bool(problems))
         if problems:
             counts = Counter(p.title for p in problems).most_common(3)
             names = ", ".join(f"{name.lower()}" + (f" ({count})" if count > 1 else "") for name, count in counts)
-            self._found_text.setText(f"{'1 problem' if len(problems) == 1 else f'{len(problems)} problems'} found: {names}.")
+            self._found_text.setText(f"{'1 problem' if len(problems) == 1 else f'{len(problems)} problems'} found: {names}.{left}")
             self.start.setText("Export anyway")
         else:
-            self._found_text.setText("No problems found in your edit.")
+            self._found_text.setText(f"No problems found in your edit.{left}")
         waiting, self._waiting = self._waiting, False
         if waiting and self.isVisible() and self.pages.currentIndex() == self.OPTIONS:
             self.start.setEnabled(True)

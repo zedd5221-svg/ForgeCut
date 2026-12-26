@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "id": "hype_reel",
+  "name": "Hype Reel",
+  "about": "Fast shots, whips and hard zooms, on the beat",
+  "sample": [
+    "stage",
+    "street"
+  ],
+  "cutting": {
+    "strength": "aggressive",
+    "shots": 2,
+    "ending": 0.7
+  },
+  "zooms": {
+    "words": true,
+    "action": true,
+    "slow": "never",
+    "strength": 1.28,
+    "every": 2.6
+  },
+  "transitions": {
+    "kinds": {
+      "whip": 0.4,
+      "zoom_in": 0.4,
+      "flash": 0.25,
+      "spin": 0.15,
+      "slide": 0.15,
+      "glitch": 0.15
+    },
+    "share": 0.8,
+    "every": 2.6,
+    "length": 0.3
+  },
+  "effects": {
+    "kinds": {
+      "impact": 0.35,
+      "rgb": 0.3,
+      "zoom_burst": 0.2,
+      "glitch": 0.2,
+      "flash": 0.15
+    },
+    "every": 4.5,
+    "words": true
+  },
+  "overlays": {
+    "style": "sticker",
+    "every": 4,
+    "long": 1.8,
+    "size": 0.44,
+    "color": "#FFE14D",
+    "accent": "#FF7AB8",
+    "enter": "slam",
+    "loop": "pulse"
+  },
+  "colors": {
+    "look": "teal_orange",
+    "intensity": 0.6,
+    "contrast": 0.15,
+    "saturation": 0.2
+  },
+  "captions": {
+    "style": "bold_reel"
+  },
+  "music": {
+    "moods": [
+      "hype",
+      "trap",
+      "edm",
+      "phonk",
+      "bass",
+      "energy",
+      "workout",
+      "hard",
+      "drop",
+      "sport"
+    ],
+    "volume": 0.4,
+    "duck": 0.55
+  },
+  "sounds": {
+    "volume": 0.45,
+    "every": 2.6
+  },
+  "suits": {
+    "speech": -0.3,
+    "motion": 1,
+    "faces": 0,
+    "scenes": 0.7,
+    "words": [
+      "go",
+      "fast",
+      "win",
+      "game",
+      "power",
+      "crazy",
+      "insane",
+      "laban",
+      "bilis",
+      "panalo"
+    ],
+    "why": "fast shots and hard zooms keep up with it"
+  }
+}

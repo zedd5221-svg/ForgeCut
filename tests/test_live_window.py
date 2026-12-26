@@ -8,6 +8,7 @@ from PySide6.QtTest import QTest
 from forgecut.captions.edits import set_text
 from forgecut.live.run import INSTANT, Worker
 from forgecut.plan.edits import delete, remove_parts, set_clips
+from forgecut.plan.effects import set_bars, set_color, transition_at
 from forgecut.plan.schema import Agent, Clip, EditPlan, Music, MusicSettings, Zoom
 from forgecut.plan.timing import Arrangement
 from forgecut.project.model import Project
@@ -74,6 +75,34 @@ def test_every_cursor_is_where_the_change_is(live):
     row = canvas.rows["subtitles" if worker.agent == Agent.SUBTITLE else "video"]
     top = canvas.viewport().mapTo(live, row.topLeft().toPoint()).y()
     assert top <= pointer.y <= top + row.height()
+
+
+def test_the_agents_make_a_film(live):
+    """Transitions, colors and black bars: every cursor is on the row that changes, and the slider moves to the real value."""
+    plan = live.project.plan
+    first, second = [e.id for e in plan.video if e.type == "clip"][:2]
+    after, _ = transition_at(plan, second, "crossfade", made_by="auto", locked=False)
+    after, _ = set_color(after, {"look": "teal_orange", "intensity": 0.8}, made_by="auto", locked=False)
+    after, _ = set_color(after, {"contrast": 0.5}, first, made_by="auto", locked=False)
+    after = set_bars(after, 2.39, made_by="auto", locked=False)[0].changed(genre={"id": "cinematic", "name": "Cinematic"})
+    go(live, after, "Change the genre")
+    seen, sliders = {}, {}
+    canvas = live.timeline.canvas
+
+    def ended():
+        for one in live.overlay.pointers:
+            if one.press:
+                seen[one.text] = one.agent, canvas.viewport().mapFrom(live, QPoint(round(one.x), round(one.y))).y()
+                if one.slider:
+                    sliders.setdefault(one.slider[0], []).append(one.slider[1])
+        return live.told_of
+
+    wait(ended)
+    assert live.project.plan == after and {"Setting the colors", "Adding Crossfade", "Adding the black bars", "Going for Cinematic"} <= seen.keys()
+    for text, row in (("Setting the colors", "look"), ("Adding the black bars", "look"), ("Adding Crossfade", "transitions")):
+        agent, y = seen[text]
+        assert canvas.rows[row].top() <= y <= canvas.rows[row].bottom() and agent == (Agent.EFFECTS if row == "transitions" else Agent.COLOR)
+    assert sliders["Teal and orange"] == sorted(sliders["Teal and orange"]) and 0 < sliders["Teal and orange"][-1] <= 0.8 and sliders["Contrast"][-1] <= 0.75
 
 
 def test_pause_speed_skip_and_stop(live):
@@ -190,6 +219,20 @@ def test_the_checker_goes_to_the_problems(live):
     assert seen and (not problems or seen[0].text == problems[0].title) and Agent.CHECKER in live.activity._rows
 
 
+def test_nothing_in_the_panel_is_squeezed(live):
+    """With a long result there is no room for the agents and the list. When they are finished, the list is what stays."""
+    go(live, planned(live))
+    wait(lambda: live.told_of and not live.live.moving)
+    panel = live.activity
+    panel.can_go_again, panel.result = True, "What came out of it, with a lot of words. " * 9
+    for high in (1000, 700, 560, 460):
+        panel.setFixedHeight(high)
+        panel.refresh()
+        pause(0.05)
+        rows = [r for r in panel._rows.values() if r.isVisibleTo(panel)]
+        assert all(r.height() >= r.minimumSizeHint().height() for r in rows) and (rows or panel.log.isVisibleTo(panel) or high < 500), high
+
+
 def test_a_long_edit_stays_quick(live):
     """100 cuts: the window must stay quick, and nothing is lost."""
     media = live.project.media[0].id
@@ -255,9 +298,9 @@ def test_team_mode_shows_its_price(chat, live, service):  # noqa: F811
     one = live.assistant.estimate(chat._ask_about("Remove the last part"))
     live.assistant.set_team(True)
     pause(0.4)
-    assert live.assistant.estimate(chat._ask_about("Remove the last part")) > 1.8 * one and "4 requests" in chat.cost.text()
+    assert live.assistant.estimate(chat._ask_about("Remove the last part")) > 1.8 * one and "5 requests" in chat.cost.text()
     ask(chat, "Remove the last part", {"say": "Done.", "edits": [cut(4)]}, {"say": "", "edits": []})
-    assert len(service.asked) == 4 and len(Arrangement(live.project.plan).clips) == 2
+    assert len(service.asked) == 5 and len(Arrangement(live.project.plan).clips) == 2
 
 
 # The replay

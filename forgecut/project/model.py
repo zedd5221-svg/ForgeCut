@@ -16,8 +16,8 @@ class MediaItem(BaseModel):
 
     id: str = Field(default_factory=new_id)
     path: Path
-    kind: Literal["video", "audio"]
-    duration: float
+    kind: Literal["video", "audio", "image", "model"]
+    duration: float  # 0 for a picture and a 3D model
     size: int
     modified: int
     width: int = 0
@@ -35,6 +35,16 @@ class MediaItem(BaseModel):
     @property
     def has_audio(self) -> bool:
         return bool(self.audio_codec)
+
+    @property
+    def flat(self) -> bool:
+        """A picture or a clip: it can lie over the video."""
+        return self.kind in ("video", "image")
+
+    @property
+    def plays(self) -> bool:
+        """It has a length, and can be a clip on the timeline."""
+        return self.kind in ("video", "audio")
 
     @property
     def vertical(self) -> bool:

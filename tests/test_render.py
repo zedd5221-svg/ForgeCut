@@ -99,6 +99,27 @@ def test_other_frame_rates_and_speeds_match_the_preview_too(numbered, tmp_path):
     assert seen == wanted(plan, 25) and len(seen) == 75
 
 
+@pytest.mark.parametrize("ending", ["mov", "mkv"])  # the second one only counts in milliseconds
+def test_a_tie_between_two_pictures_is_never_left_to_rounding(app, numbered, tmp_path, ending):
+    """Half a frame after every frame, the next picture starts at that very moment. The preview and the export take the same one."""
+    from .test_look import shown
+
+    run_tool("ffmpeg", ["-v", "error", "-i", numbered, "-an", "-c:v", "libx264", "-qp", "4", "-g", "30", tmp_path / f"ties.{ending}"])
+    item = probe(tmp_path / f"ties.{ending}")
+    for fps, video in (
+        (30, (clip(item, 0, 1.03), clip(item, 1.68, 3.29), clip(item, 6.05, 7.33))),  # it starts at 50.4 frames, and the clip at 30.9
+        (15, (clip(item, 0, 1.4), clip(item, 5, 6))),  # like a 60 fps file in a 30 fps video
+        (30, (clip(item, 1, 3, settings=ClipSettings(speed=2)), clip(item, 5, 6, settings=ClipSettings(speed=0.5)))),
+    ):
+        plan, shape = EditPlan(video=video), SMALL.model_copy(update={"fps": fps})
+        made = [read_code(p) for p in frames_in(make(plan, [item], tmp_path / "x", shape))]
+        assert made == [read_code(16 + p[..., 1] * 219.0 / 255) for p in shown(plan, [item], range(len(made)), shape)]
+        firsts = frames_of(Arrangement(plan), fps)
+        for placed, a, b in zip(Arrangement(plan).clips, firsts, firsts[1:]):
+            by = placed.settings.speed * 30 / fps
+            assert {y - x for x, y in zip(made[a:b], made[a + 1 : b])} <= ({by} if by >= 1 else {0, 1}), (fps, made)  # none is skipped or shown twice
+
+
 def test_many_cuts_stay_in_sync(numbered, tmp_path):
     """Forty cuts, more than fit in one group, at times that are never exactly on a frame."""
     item = probe(numbered)

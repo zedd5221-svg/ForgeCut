@@ -1,5 +1,6 @@
 """Looks for mistakes in the edit that are easy to miss: words that are cut in half, subtitles
 that are out of sync or can't be read, black pictures, jumps in the volume, missing files.
+At the end come the overlays that are still stand-ins. Those are no mistakes, only something the user can do.
 
 `find_problems` only looks. `fix_problem` gives back a new plan.
 """
@@ -16,12 +17,17 @@ import numpy as np
 from ..analysis.result import FACE_STEP, MOTION_STEP, Analysis
 from ..captions.edits import set_times
 from ..captions.layout import lay_out_shown
-from ..captions.shown import Shown, in_clip, shown_captions
+from ..captions.shown import Shown, in_clip, on_picture, shown_captions
+from ..fx import SAFE_FLASHES, flashes, name_of
+from ..fx.kinds import calmer
+from ..graphics.layout import seen_on
 from ..plan.edits import delete, remove_parts, set_clips, trim
+from ..plan.effects import set_layers
 from ..plan.layers import caption_with
-from ..plan.schema import Caption, CaptionSettings, EditPlan, Format, Word
-from ..plan.timing import Arrangement, Placed, frames_of, source_time
+from ..plan.schema import WITH_FILE, Caption, CaptionSettings, EditPlan, Format, Word
+from ..plan.timing import Arrangement, Placed, frames_of, overlays_of, pages_of, source_time, span
 from ..project.model import MediaItem
+from ..render.colors import read_cube
 from ..render.picture import layers_by_clip, shot_of
 from ..render.sound import RATE, Extra, Mixer
 
@@ -36,9 +42,9 @@ QUIET = -45.0
 TALL_TOP, TALL_BOTTOM = 0.08, 0.83  # a phone app puts its buttons over the rest of a vertical video
 
 TITLES = {
-    "missing": "File not found", "word": "Cut inside a word", "sync": "Subtitle out of sync", "overlap": "Two subtitles at once",
+    "missing": "File not found", "look": "Color look not found", "word": "Cut inside a word", "sync": "Subtitle out of sync", "overlap": "Two subtitles at once",
     "area": "Text where it can't be read", "face": "Text over a face", "unsure": "Maybe not the right word", "black": "Black picture",
-    "frozen": "Frozen picture", "short": "Very short clip", "loud": "The volume jumps",
+    "frozen": "Frozen picture", "short": "Very short clip", "loud": "The volume jumps", "flash": "Flashing light", "stand_in": "Stand-in to replace",
 }  # fmt: skip
 
 
@@ -64,22 +70,62 @@ def find_problems(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, 
     known = {m: a for m, a in found.items() if a is not None}
     problems: list[Problem] = []
     for look in (
-        lambda: _missing(order, plan, media, missing), lambda: _cut_words(order, known), lambda: _out_of_sync(plan, known), lambda: _overlaps(order),
+        lambda: _missing(order, plan, media, missing), lambda: _lost_looks(plan, order), lambda: _cut_words(order, known), lambda: _out_of_sync(plan, known), lambda: _overlaps(order),
         lambda: _unreadable(plan, order, shape), lambda: _over_faces(plan, order, media, known, shape), lambda: _unsure(order), lambda: _dark_and_still(order, known),
-        lambda: _short(order), lambda: _jumps(order, sounds or {}, extra),
+        lambda: _short(order), lambda: _jumps(order, sounds or {}, extra), lambda: _flashing(order, plan), lambda: _stand_ins(order),
     ):  # fmt: skip
         if stopped():
             return []
         problems += look()
-    return sorted(problems, key=lambda p: (p.kind != "missing", p.at))
+    return sorted(problems, key=lambda p: (p.kind != "missing", p.kind == "stand_in", p.at))
 
 
 def _missing(order: Arrangement, plan: EditPlan, media, missing: set[str]) -> list[Problem]:
     done = []
     for media_id in sorted(missing & plan.media_ids()):
-        first = next((c for c in order.clips if c.edit.media_id == media_id), None)
+        first = next(((c.at, c.id) for c in order.clips if c.edit.media_id == media_id), None) or next(
+            ((there[0], l.id) for l in plan.layers if _uses(l, media_id) and (there := span(l, order))), None)  # fmt: skip
         name = media[media_id].path.name if media_id in media else "A file"
-        done.append(Problem("missing", first.at if first else 0, (first.id,) if first else (), f"{name} was moved, renamed or deleted.", f"missing {media_id}", "Locate file…", (media_id,)))
+        done.append(Problem("missing", first[0] if first else 0, (first[1],) if first else (), f"{name} was moved, renamed or deleted.", f"missing {media_id}", "Locate file…", (media_id,)))
+    return done
+
+
+def _uses(layer, media_id: str) -> bool:
+    if layer.type == "effect":
+        return media_id in layer.settings.files()
+    return layer.type in WITH_FILE and layer.settings.media_id == media_id
+
+
+def _lost_looks(plan: EditPlan, order: Arrangement) -> list[Problem]:
+    """A .cube file that isn't in the app's folder any more. The picture then has no look."""
+    done = []
+    for layer in plan.layers:
+        if layer.type == "color" and layer.enabled and layer.settings.look == "custom" and (there := span(layer, order)) and read_cube(layer.settings.lut) is None:
+            name = layer.settings.lut or "The file"
+            done.append(Problem("look", there[0], (layer.id,), f"{name} was moved or deleted, so its colors are not shown. Add it again in the Inspector.", f"look {layer.settings.lut}", "Use no look", (layer.id,)))
+    return done
+
+
+def _flashing(order: Arrangement, plan: EditPlan) -> list[Problem]:
+    done = []
+    for layer in plan.layers:
+        if layer.type == "effect" and layer.enabled and not plan.tracks.fx.hidden and (there := span(layer, order)) and (many := flashes(layer.settings)) > SAFE_FLASHES + 0.05:
+            text = f"{name_of(layer.settings.kind)} flashes {many:.0f} times in a second. More than {SAFE_FLASHES} can be dangerous for people with epilepsy."
+            done.append(Problem("flash", there[0], (layer.id,), text, f"flash {layer.settings.kind} {many:.1f}", "Make it slower", (layer.id,)))
+    return done
+
+
+def _stand_ins(order: Arrangement) -> list[Problem]:
+    """One for everything that is shown, also when it is there more than once."""
+    groups: dict[str, list] = defaultdict(list)
+    for over in overlays_of(order):
+        if over.layer.settings.stand_in:
+            groups[over.layer.settings.shows.lower() or over.layer.id].append(over)
+    done = []
+    for name, overs in groups.items():
+        shows, many = overs[0].layer.settings.shows, f" It is there {len(overs)} times." if len(overs) > 1 else ""
+        what = f"There is no picture of “{shows}” yet, so ForgeCut drew one." if shows else "This is only a drawing."
+        done.append(Problem("stand_in", overs[0].start, tuple(o.layer.id for o in overs), f"{what}{many} Put your own picture or clip there, or keep it.", f"stand-in {name}", "Choose a file…"))
     return done
 
 
@@ -136,10 +182,11 @@ def _out_of_sync(plan: EditPlan, found: dict[str, Analysis]) -> list[Problem]:
         if len(late) < max(1, len(words) * 0.5) or (len(words) == 1 and len(_plain(words[0].text)) < 4):
             continue
         shift = statistics.median(late)
-        if abs(shift) / clip.settings.speed > LATE:
-            how = f"{abs(shift) / clip.settings.speed:.1f} seconds too {'late' if shift > 0 else 'early'}"
+        shift, late = shift / clip.speed_at(caption.start), shift
+        if abs(shift) > LATE:
+            how = f"{abs(shift):.1f} seconds too {'late' if shift > 0 else 'early'}"
             done.append(Problem("sync", clip.to_out(max(clip.edit.start, caption.start)), (caption.id,), f'"{_brief(caption)}" is {how}.',
-                                f"sync {caption.id} {shift:.1f}", "Put it back", (caption.id, shift / clip.settings.speed)))  # fmt: skip
+                                f"sync {caption.id} {late:.1f}", "Put it back", (caption.id, shift)))  # fmt: skip
     return done
 
 
@@ -197,8 +244,9 @@ def over_faces(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, Ana
 def _over_faces(plan: EditPlan, order: Arrangement, media, found: dict[str, Analysis], shape: Format) -> list[Problem]:
     owned, firsts = layers_by_clip(order), frames_of(order, shape.fps)
     groups: dict[tuple, list[tuple[Shown, float]]] = defaultdict(list)
-    for line in shown_captions(order):
-        number = order.index_at((line.start + line.end) / 2)
+    pages = pages_of(order)
+    for line in on_picture(order):
+        number, page = order.index_at((line.start + line.end) / 2), next((p for p in pages if p.start <= (line.start + line.end) / 2 < p.end), None)
         clip = order.clips[number]
         item, known = media.get(clip.edit.media_id), found.get(clip.edit.media_id)
         if not item or not known or not known.faces:
@@ -210,6 +258,11 @@ def _over_faces(plan: EditPlan, order: Arrangement, media, found: dict[str, Anal
         for face in known.faces[min(len(known.faces) - 1, int(moment / FACE_STEP))]:
             left, top = shot.seen(face.x, face.y, moment)
             right, bottom = shot.seen(face.x + face.w, face.y + face.h, moment)
+            if page:
+                corners = [seen_on(page.layer.settings, x / shape.width, y / shape.height) for x, y in ((left, top), (right, bottom))]
+                if None in corners:
+                    continue
+                (left, top), (right, bottom) = ((x * shape.width, y * shape.height) for x, y in corners)
             wide, high = min(right, text.right()) - max(left, text.left()), min(bottom, text.bottom()) - max(top, text.top())
             if wide > 0 and high > 0:
                 covered = max(covered, high / max(1.0, bottom - top))
@@ -245,7 +298,7 @@ def _dark_and_still(order: Arrangement, found: dict[str, Analysis]) -> list[Prob
         for kind, start, end, least in spans:
             a, b = max(start, clip.edit.start), min(end, clip.edit.end)
             if b - a >= least:
-                done.append(Problem(kind, clip.to_out(a), (clip.id,), f"{(b - a) / clip.settings.speed:.1f} seconds of {'black' if kind == 'black' else 'a picture that does not move'}.",
+                done.append(Problem(kind, clip.to_out(a), (clip.id,), f"{clip.to_out(b) - clip.to_out(a):.1f} seconds of {'black' if kind == 'black' else 'a picture that does not move'}.",
                                     f"{kind} {clip.edit.media_id} {start:.1f}", "Remove it", (clip.id, a, b)))  # fmt: skip
     return done
 
@@ -318,6 +371,11 @@ def fix_problem(plan: EditPlan, problem: Problem, media: dict[str, MediaItem], s
         return _move_text(plan, problem, shape)
     if problem.kind in ("black", "frozen"):
         return remove_parts(plan, [data], problem.title)
+    if problem.kind == "look":
+        return set_layers(plan, data, {"look": "none", "lut": ""})
+    if problem.kind == "flash":
+        layer = next((l for l in plan.layers if l.id == data[0]), None)
+        return set_layers(plan, data, calmer(layer.settings).model_dump()) if layer else plan
     if problem.kind == "short":
         return delete(plan, data)
     if problem.kind == "loud":

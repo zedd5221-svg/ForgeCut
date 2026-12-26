@@ -32,6 +32,7 @@ class Pointer:
     alpha: float = 1.0
     cursor: bool = True  # with reduced motion there is only the highlight
     trail: list[tuple[float, float]] = field(default_factory=list)
+    slider: tuple[str, float] | None = None  # the name of a setting that it moves, and where that is now, 0 to 1
 
 
 @dataclass
@@ -62,15 +63,16 @@ class Painting:
             if one.cursor:
                 words = text.elidedText(one.text, Qt.TextElideMode.ElideRight, WIDEST) if one.text else ""
                 wide = bold.horizontalAdvance(NAMES[one.agent]) + 14
-                broad = max(wide, text.horizontalAdvance(words) + 18 if words else 0)
-                tall = 20 + (26 if words else 0)
+                broad = max(wide, text.horizontalAdvance(words) + 18 if words else 0, 176 if one.slider else 0)
+                deep = 24 + (22 if one.slider else 0)
+                tall = 20 + (deep + 2 if words else 0)
                 taken = [d.tag.united(d.bubble) if d.bubble else d.tag for d in done if d.pointer.cursor]
                 places = [(one.x + 13, one.y + 14), (one.x + 13, one.y - tall - 6), (one.x - broad - 8, one.y + 14), (one.x - broad - 8, one.y - tall - 6)]
                 places += [(one.x + 13, one.y - tall - 6 - n * 50) for n in range(1, 4)]
                 boxes = [QRectF(min(max(4.0, x), max(4.0, width - broad - 4)), min(max(4.0, y), max(4.0, height - tall - 4)), broad, tall) for x, y in places]
                 box = next((b for b in boxes if not any(b.adjusted(-3, -3, 3, 3).intersects(t) for t in taken)), boxes[0])
                 tag = QRectF(box.left(), box.top(), wide, 20)
-                bubble = QRectF(box.left(), box.top() + 22, broad, 24) if words else None
+                bubble = QRectF(box.left(), box.top() + 22, broad, deep) if words else None
                 area = area.united(box.adjusted(-4, -4, 6, 6)).united(QRectF(one.x - 22, one.y - 22, 46, 46))
                 for x, y in one.trail:
                     area = area.united(QRectF(x - 6, y - 6, 12, 12))
@@ -132,7 +134,23 @@ class Painting:
             painter.drawRoundedRect(laid.bubble, 6, 6)
             painter.setFont(self.font)
             painter.setPen(QColor(theme.TEXT))
-            painter.drawText(laid.bubble.adjusted(9, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter, laid.text)
+            line = QRectF(laid.bubble.left() + 9, laid.bubble.top(), laid.bubble.width() - 13, 24)
+            painter.drawText(line, Qt.AlignmentFlag.AlignVCenter, laid.text)
+            if one.slider:
+                self._slider(painter, line.translated(0, 21).adjusted(0, 0, -6, -4), *one.slider, color)
+
+    def _slider(self, painter: QPainter, area: QRectF, name: str, value: float, color: QColor) -> None:
+        text = QFontMetricsF(self.font).elidedText(name, Qt.TextElideMode.ElideRight, 88)
+        painter.setPen(QColor(theme.MUTED))
+        painter.drawText(area, Qt.AlignmentFlag.AlignVCenter, text)
+        left, middle = area.left() + 96, area.center().y()
+        knob = left + 5 + (area.right() - left - 10) * min(1.0, max(0.0, value))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.BORDER))
+        painter.drawRoundedRect(QRectF(left, middle - 2, area.right() - left, 4), 2, 2)
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF(left, middle - 2, knob - left, 4), 2, 2)
+        painter.drawEllipse(QPointF(knob, middle), 5, 5)
 
 
 class Overlay(QWidget):

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QButtonGroup, QDialog, QFileDialog, QHBoxLayout, Q
 from ..core.ffmpeg import tool_command
 from ..core.paths import temp_dir
 from ..live.run import Run
-from ..live.steps import Shape, Spot, Step
+from ..live.steps import Genre, Shape, Spot, Step
 from ..plan.schema import EditPlan
 from ..playback.pictures import Pictures, Scene
 from ..playback.player import EditPlayer
@@ -50,6 +50,10 @@ class Recording:
     media: dict[str, MediaItem]
     files: dict[str, Path] = field(default_factory=dict)  # preview copies
     waves: dict[str, np.ndarray] = field(default_factory=dict)
+    cuts: dict[str, tuple[float, ...]] = field(default_factory=dict)  # where the scenes change
+
+    def scene(self, plan: EditPlan) -> Scene:
+        return Scene(plan, self.media, self.files, cuts=lambda m: self.cuts.get(m, ()))
 
 
 class Stage:
@@ -116,7 +120,7 @@ class Stage:
 
     def _place(self, step: Step, spot: Spot) -> QRectF:
         if is_look(step):
-            if isinstance(step, Shape):
+            if isinstance(step, (Shape, Genre)):
                 return self.PICTURE
             row = self.canvas.rows["subtitles"]
             return QRectF(14, self.LINE.top() + row.top(), 108, row.height())
@@ -220,7 +224,7 @@ class Recorder(QObject):
             return
         stage = self._stage
         if stage.advance(1 / FPS):
-            scene = Scene(stage.plan, stage.recording.media, stage.recording.files)
+            scene = stage.recording.scene(stage.plan)
             if scene.frames:
                 stage.picture = self._pictures.make(scene, min(round(stage.at * scene.shape.fps), scene.frames - 1), *stage.picture_size(scene))
         image = stage.paint()  # kept in a name, because its memory is gone together with it
@@ -382,7 +386,7 @@ class ReplayWindow(QDialog):
 
     def _ask_picture(self) -> None:
         stage = self.stage
-        scene = Scene(stage.plan, stage.recording.media, stage.recording.files)
+        scene = stage.recording.scene(stage.plan)
         if scene.frames:
             self.player.set_size(*stage.picture_size(scene))
             self.player.set_scene(scene, {}, stage.at)

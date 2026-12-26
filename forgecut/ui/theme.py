@@ -1,6 +1,8 @@
 """Colors, sizes and the stylesheet. The greys are neutral on purpose: a tinted
 window would change how the user judges the colors of their video."""
 
+from contextlib import contextmanager
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
@@ -41,9 +43,18 @@ TRACKS = {
     "subtitles": ("#C79BF2", "#3D2D4F"),
     "voice": ("#6CC79B", "#1F3D31"),
     "effects": ("#F2B35E", "#4A3517"),
+    "fx": ("#E07BE0", "#452045"),
+    "transitions": ("#F08A72", "#4A261E"),
+    "graphics": ("#E9DD6A", "#45411B"),
+    "overlays": ("#D5DCE8", "#39414F"),
+    "look": ("#8BD67F", "#28411F"),
     "music": ("#5FC6D6", "#17393F"),
     "sounds": ("#E58CB4", "#472536"),
 }
+
+# Labels that the user gives to folders and files.
+LABELS = {"red": "#FF7B6E", "orange": "#FF9F4A", "yellow": "#F2CF4B", "green": "#7FCB72", "blue": "#6FA3F2", "purple": "#C08BF2"}
+NOTE, ON_NOTE = "#E9DD9A", "#2B2710"
 
 BODY = 14
 SMALL = 12
@@ -85,6 +96,9 @@ QPushButton[flat="true"]:focus {{ border: 2px solid {ACCENT}; min-width: 32px; m
 QPushButton[flat="true"]:checked {{ background: {ACCENT_SOFT}; }}
 QPushButton[small="true"] {{ min-width: 24px; min-height: 24px; }}
 QPushButton[small="true"]:focus {{ min-width: 22px; min-height: 22px; }}
+
+QPushButton[mark="true"] {{ min-width: 0; min-height: 0; border-radius: 4px; }}
+QPushButton[mark="true"]:focus {{ min-width: 0; min-height: 0; }}
 
 QPushButton[segment="true"] {{ background: transparent; border: 1px solid {BORDER}; padding: 0 8px; min-height: 28px; font-size: {SMALL}px; color: {MUTED}; }}
 QPushButton[segment="true"]:hover {{ background: {HOVER}; color: {TEXT}; }}
@@ -131,6 +145,7 @@ QProgressBar::chunk {{ background: {ACCENT}; border-radius: 3px; }}
 #cardTitle {{ font-weight: 600; }}
 #mine {{ background: {ACCENT_SOFT}; border: 1px solid {BORDER}; border-radius: 8px; }}
 QPushButton[row="true"] {{ min-height: 24px; min-width: 0; text-align: left; background: transparent; }}
+QPushButton[row="true"]:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; }}
 #card QPushButton[row="true"] {{ background: transparent; }}
 #card QPushButton[row="true"]:hover {{ background: {HOVER}; }}
 #error {{ color: {DANGER}; font-size: {SMALL}px; }}
@@ -167,7 +182,8 @@ QSlider::handle:horizontal:disabled {{ background: {DISABLED}; }}
 QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
 QScrollBar:vertical {{ width: 10px; background: transparent; }}
 QScrollBar::handle:vertical {{ background: {BORDER_STRONG}; border-radius: 3px; min-height: 28px; margin: 2px; }}
-QScrollBar::handle:vertical:hover {{ background: {MUTED}; }}
+QScrollBar::handle:vertical:disabled {{ background: transparent; }}
+QScrollBar::handle:vertical:hover:enabled {{ background: {MUTED}; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ height: 0; background: transparent; }}
 QScrollBar:horizontal {{ height: 10px; background: transparent; }}
 QScrollBar::handle:horizontal {{ background: {BORDER_STRONG}; border-radius: 3px; min-width: 28px; margin: 2px; }}
@@ -175,6 +191,18 @@ QScrollBar::handle:horizontal:hover {{ background: {MUTED}; }}
 QSplitter::handle {{ background: transparent; }}
 QSplitter::handle:hover {{ background: {BORDER_STRONG}; border-radius: 3px; }}
 """
+
+
+@contextmanager
+def styled_once():
+    """For building a whole window. Otherwise every widget is styled again each time that something around it gets a parent."""
+    app = QApplication.instance()
+    sheet = app.styleSheet()
+    app.setStyleSheet("")
+    try:
+        yield
+    finally:
+        app.setStyleSheet(sheet)
 
 
 def apply_theme(app: QApplication) -> None:

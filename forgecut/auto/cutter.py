@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ..analysis.result import MOTION_STEP, Analysis, Word
-from .speech import Slip, find_fillers, find_mistakes, find_repeats
+from .speech import Slip, find_fillers, find_mistakes, find_punchlines, find_repeats
 
 SMALLEST_CUT = 0.15
 SMALLEST_CLIP = 0.35  # a shorter rest without words is only a flash
@@ -37,6 +37,20 @@ STRENGTHS = {
 
 
 @dataclass(frozen=True)
+class Pace:
+    """What a genre changes about cutting. `first` and `last` say which part of the video this is, from 0 to 1."""
+
+    shots: float | None = None  # seconds of one shot at the start of the video, without speech
+    ending: float = 1  # how long shots are at the end, compared with the start
+    punchline: float = 0  # seconds of the pause before it that stay
+    first: float = 0
+    last: float = 1
+
+    def shot(self, share: float) -> float:
+        return self.shots * (1 + (self.ending - 1) * (self.first + (self.last - self.first) * share))
+
+
+@dataclass(frozen=True)
 class Removal:
     start: float
     end: float
@@ -52,10 +66,12 @@ def has_speech(found: Analysis) -> bool:
     return bool(found.transcript and len(found.transcript.words) >= 3)
 
 
-def find_removals(found: Analysis, start: float, end: float, strength: str) -> list[Removal]:
+def find_removals(found: Analysis, start: float, end: float, strength: str, pace: Pace = Pace()) -> list[Removal]:
     """What to remove between `start` and `end` of the file."""
     rules = STRENGTHS[strength]
-    parts = _in_speech(found, start, end, rules) if has_speech(found) else _without_speech(found, start, end, rules)
+    parts = _in_speech(found, start, end, rules) if has_speech(found) else _without_speech(found, start, end, rules, pace)
+    if pace.punchline and has_speech(found):
+        parts = _with_timing(parts, found.transcript.words, pace.punchline)
     words = found.transcript.words if found.transcript else []
     return _tidy(parts, words, start, end)
 
@@ -79,6 +95,18 @@ def _in_speech(found: Analysis, start: float, end: float, rules: Strength) -> li
             if b - a >= rules.pause:
                 parts.append(Removal(a + rules.room, b - rules.room, "pause", ""))
     return parts
+
+
+def _with_timing(parts: list[Removal], words: list[Word], keep: float) -> list[Removal]:
+    """The pause before a punchline makes it funny, so this much of it stays."""
+    starts = [words[first].start for first, _ in find_punchlines(words)]
+    done = []
+    for part in parts:
+        if part.kind in ("silence", "pause") and any(-0.05 <= s - part.end < 0.4 for s in starts):
+            part = replace(part, end=max(part.start, part.end - keep))
+        if part.length > 0:
+            done.append(part)
+    return done
 
 
 def _around_words(start: float, end: float, words: list[Word]) -> list[tuple[float, float]]:
@@ -108,7 +136,7 @@ def _cut_words(words: list[Word], slip: Slip, room: float, start: float, end: fl
     return Removal(a, max(a, b), slip.kind, slip.reason)
 
 
-def _without_speech(found: Analysis, start: float, end: float, rules: Strength) -> list[Removal]:
+def _without_speech(found: Analysis, start: float, end: float, rules: Strength, pace: Pace) -> list[Removal]:
     motion = np.array(found.motion or ())
     if not len(motion):
         return []
@@ -119,7 +147,16 @@ def _without_speech(found: Analysis, start: float, end: float, rules: Strength) 
     for a, b in zip(edges[::2] * MOTION_STEP, edges[1::2] * MOTION_STEP):
         if b - a >= rules.still and b - a < (end - start) * 0.9:
             parts.append(Removal(a + 0.5, b - 0.5, "boring", f"Nothing moves for {b - a:.1f} s"))
-    if rules.longest:
+    if pace.shots:
+        for a, b in scenes(found, start, end):
+            long = pace.shot((a - start) / (end - start))
+            if b - a > long * 1.3:  # a long scene gives several shots
+                many = max(1, round((b - a) / (long * 2)))
+                for n in range(many):
+                    x, y = a + (b - a) * n / many, a + (b - a) * (n + 1) / many
+                    keep = best_window(found, x, y, long)
+                    parts += [Removal(p, q, "boring", "Kept the liveliest part of this scene") for p, q in ((x, keep[0]), (keep[1], y)) if q > p]
+    elif rules.longest:
         for a, b in scenes(found, start, end):
             if b - a > rules.longest * 1.3:
                 keep = best_window(found, a, b, rules.longest)

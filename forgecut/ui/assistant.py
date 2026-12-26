@@ -14,7 +14,8 @@ from ..ai.session import Question
 from ..ai.team import TEAM, told
 from ..ai.usage import Usage
 from ..ai.view import View, make_view
-from ..auto.folders import LONGEST_EFFECT, SHORTEST_SONG, OwnSounds
+from ..auto.folders import LONGEST_EFFECT, SHORTEST_SONG, OwnFiles
+from ..auto.overlays import over_items
 from ..captions.layout import fits
 from ..core.settings import Settings
 from ..plan.schema import EditPlan
@@ -56,8 +57,9 @@ class Assistant(QObject):
 
     def rules(self, plan: EditPlan, allow_locked: bool = False) -> Rules:
         media = self.media()
-        sounds = OwnSounds(list(media.values()), self._folder("music_folder"), self._folder("sounds_folder"), self.settings.get("last_song", ""))
-        return Rules(media, {m: self._found(m) for m in plan.media_ids()}, fits, frozenset(QFontDatabase.families()), self.settings.get("dictionary", {}), allow_locked, sounds.song, sounds.effect)
+        pictures = self._folder("pictures_folder") if self.settings.get("auto_edit", {}).get("pictures") else None
+        own = OwnFiles(list(media.values()), self._folder("music_folder"), self._folder("sounds_folder"), self.settings.get("last_song", ""), pictures, over_items(media.values(), plan))
+        return Rules(media, {m: self._found(m) for m in plan.media_ids()}, fits, frozenset(QFontDatabase.families()), self.settings.get("dictionary", {}), allow_locked, own.song, own.effect, own.picture)
 
     def sees(self) -> bool:
         """Whether the chosen model may be able to look at pictures."""

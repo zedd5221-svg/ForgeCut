@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "id": "horror",
+  "name": "Horror",
+  "about": "Slow and dark, few words, and one sudden cut on the scare",
+  "sample": [
+    "forest",
+    "hall"
+  ],
+  "cutting": {
+    "strength": "light",
+    "shots": 7,
+    "ending": 0.6,
+    "scare": true
+  },
+  "zooms": {
+    "words": false,
+    "slow": "always",
+    "slow_strength": 1.15,
+    "every": 7
+  },
+  "transitions": {
+    "kinds": {
+      "fade_black": 1
+    },
+    "share": 0.5,
+    "every": 8,
+    "length": 1,
+    "opening": "fade_black",
+    "closing": "fade_black",
+    "edge_length": 1.5
+  },
+  "effects": {
+    "kinds": {
+      "heartbeat": 0.4,
+      "signal": 0.35,
+      "ghost": 0.3
+    },
+    "every": 10,
+    "whole": {
+      "fog": 0.3
+    }
+  },
+  "colors": {
+    "look": "moody",
+    "intensity": 0.9,
+    "brightness": -0.12,
+    "contrast": 0.1,
+    "saturation": -0.25,
+    "temperature": -0.3,
+    "vignette": 0.5,
+    "grain": 0.35
+  },
+  "captions": {
+    "style": "simple",
+    "share": 0.35
+  },
+  "music": {
+    "moods": [
+      "horror",
+      "dark",
+      "tense",
+      "scary",
+      "suspense",
+      "creepy",
+      "drone",
+      "fear"
+    ],
+    "volume": 0.18,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.6,
+    "every": 12
+  },
+  "suits": {
+    "speech": -0.4,
+    "motion": -0.5,
+    "faces": -0.2,
+    "scenes": -0.5,
+    "words": [
+      "dark",
+      "ghost",
+      "scary",
+      "night",
+      "alone",
+      "afraid",
+      "dead",
+      "multo",
+      "takot",
+      "gabi",
+      "dilim"
+    ],
+    "why": "cold colors and slow cuts build the tension"
+  }
+}

@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "id": "comedy",
+  "name": "Comedy",
+  "about": "Fast cuts, sudden zooms and big captions, with a pause before the punchline",
+  "sample": [
+    "cafe",
+    "room"
+  ],
+  "cutting": {
+    "strength": "aggressive",
+    "shots": 3,
+    "ending": 1,
+    "punchline": 0.7
+  },
+  "zooms": {
+    "words": true,
+    "action": true,
+    "slow": "never",
+    "strength": 1.42,
+    "every": 2.8
+  },
+  "transitions": {
+    "kinds": {},
+    "share": 0
+  },
+  "effects": {
+    "kinds": {
+      "zoom_burst": 0.35,
+      "shake": 0.35,
+      "speed_lines": 0.3,
+      "comic": 0.2
+    },
+    "every": 6,
+    "words": true
+  },
+  "overlays": {
+    "style": "sticker",
+    "every": 4.5,
+    "long": 2,
+    "size": 0.46,
+    "enter": "bounce",
+    "loop": "wiggle"
+  },
+  "colors": {
+    "look": "none",
+    "brightness": 0.05,
+    "contrast": 0.05,
+    "saturation": 0.15
+  },
+  "captions": {
+    "style": "bold_reel",
+    "size": 1.12
+  },
+  "music": {
+    "moods": [
+      "funny",
+      "comedy",
+      "quirky",
+      "silly",
+      "cartoon",
+      "playful",
+      "sneaky",
+      "ukulele"
+    ],
+    "volume": 0.2,
+    "duck": 0.7
+  },
+  "sounds": {
+    "volume": 0.5,
+    "every": 3
+  },
+  "suits": {
+    "speech": 0.8,
+    "motion": 0.2,
+    "faces": 0.7,
+    "scenes": 0,
+    "words": [
+      "funny",
+      "joke",
+      "laugh",
+      "haha",
+      "weird",
+      "awkward",
+      "stupid",
+      "tawa",
+      "nakakatawa",
+      "biro",
+      "loko"
+    ],
+    "why": "fast cuts and sudden zooms make a joke land"
+  }
+}

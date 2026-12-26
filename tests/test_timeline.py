@@ -3,6 +3,7 @@
 import warnings
 
 import pytest
+import shiboken6
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QMouseEvent
 from PySide6.QtTest import QTest
@@ -581,6 +582,7 @@ def test_work_comes_back_after_a_crash(edit, monkeypatch):
         other.project.dirty = False
     finally:
         other.close()
+        shiboken6.delete(other)
     assert not find_lost()
 
 

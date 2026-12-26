@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "id": "paper_collage",
+  "name": "Paper Collage",
+  "about": "Torn paper, big titles and lists around you",
+  "sample": [
+    "studio"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "shots": 4,
+    "ending": 1
+  },
+  "zooms": {
+    "words": true,
+    "slow": "never",
+    "strength": 1.16,
+    "every": 5,
+    "opening": 1.5
+  },
+  "transitions": {
+    "kinds": {
+      "tear": 1
+    },
+    "share": 0.6,
+    "every": 5,
+    "length": 0.6
+  },
+  "graphics": {
+    "style": "paper",
+    "long": 5,
+    "gap": 3
+  },
+  "overlays": {
+    "style": "paper",
+    "every": 4.5,
+    "long": 2.6,
+    "size": 0.44,
+    "accent": "#2FA39B",
+    "loop": "wiggle",
+    "loop_strength": 0.25
+  },
+  "colors": {
+    "look": "none",
+    "contrast": 0.06,
+    "saturation": 0.06
+  },
+  "captions": {
+    "style": "small_words"
+  },
+  "music": {
+    "moods": [
+      "upbeat",
+      "lofi",
+      "funk",
+      "beat",
+      "chill",
+      "vlog",
+      "happy"
+    ],
+    "volume": 0.2,
+    "duck": 0.65
+  },
+  "sounds": {
+    "volume": 0.4,
+    "every": 3
+  },
+  "suits": {
+    "speech": 0.8,
+    "motion": -0.3,
+    "faces": 0.8,
+    "scenes": -0.3,
+    "words": [
+      "tips",
+      "tip",
+      "tool",
+      "app",
+      "ideas",
+      "reasons",
+      "ways",
+      "things",
+      "create",
+      "free",
+      "business",
+      "money",
+      "paraan",
+      "dahilan",
+      "bagay",
+      "libre"
+    ],
+    "why": "paper titles and lists show what is said",
+    "shape": "reel"
+  }
+}

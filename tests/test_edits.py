@@ -9,10 +9,13 @@ import pytest
 from forgecut.captions.edits import add_line, delete_lines, merge_lines, replace_text, restyle, set_text, set_times, split_line
 from forgecut.captions.look import look_for
 from forgecut.captions.shown import shown_captions
+from forgecut.plan.curves import value_at, with_marks
 from forgecut.plan.edits import (
     add_media, bring_back, delete, drop_media, duplicate, gaps, give_back, lock, move, remove_parts, restore, set_clips, split, take_away, trim, turn, used_by_clips,
 )
-from forgecut.plan.schema import Agent, Caption, CaptionSettings, Clip, ClipSettings, Cut, EditPlan, Format, MadeBy, Word
+from forgecut.plan.schema import WHOLE, Agent, Caption, CaptionSettings, Clip, ClipSettings, Color, Curve, Cut, EditPlan, Effect, Format, MadeBy, Mark, Overlay, Sound, Transition, Word
+from forgecut.plan.effects import transition_at
+from forgecut.plan.marks import RAMPS, Target, ramp, with_settings
 from forgecut.plan.timing import Arrangement, plays
 from forgecut.project import autosave
 from forgecut.project.editor import Editor
@@ -368,9 +371,9 @@ def covered(plan, step=None, media="m"):
 def in_sync(plan, step=None):
     order = Arrangement(plan)
     owners = {e.id: e for e in plan.video}
-    for layer in plan.layers:
+    for layer in (l for l in plan.layers if l.clip_id):
         owner = owners[layer.clip_id]
-        for word in layer.settings.words:
+        for word in layer.settings.words if layer.type == "caption" else ():
             middle = (word.start + word.end) / 2
             assert owner.start - 1e-6 <= middle <= owner.end + 1e-6, (step, word, owner, layer.start, layer.end)
     lines = shown_captions(order)
@@ -382,20 +385,99 @@ def in_sync(plan, step=None):
             assert -1e-6 <= at <= order.length + 1e-6
 
 
+def test_a_part_and_its_copy_come_together_with_one_of_everything():
+    first = Clip(id="a", media_id="m", start=0, end=4)
+    copy, taken = Clip(id="b", media_id="m", start=0, end=10), Cut(id="c", media_id="m", start=4, end=10)
+    sound = lambda i, owner, file="pop": Sound(id=i, clip_id=owner, start=6, end=6.5, settings={"media_id": file})  # noqa: E731
+    layers = (Overlay(id="o1", clip_id="c", start=6, end=8), Overlay(id="o2", clip_id="c", start=6, end=8), sound("s1", "c"), Overlay(id="o3", clip_id="b", start=6, end=8), sound("s2", "b"))
+    plan = EditPlan(video=(first, taken, copy), layers=layers)
+    assert {l.id for l in restore(plan, ["c"]).layers} == {l.id for l in layers}  # both parts are played, with everything
+    away = delete(plan, ["b"])
+    longer = trim(away, "a", 0, 10, 30)
+    owner = next(e.id for e in longer.video if plays(e))
+    here = [l.id for l in longer.layers if l.clip_id == owner]
+    assert here in (["o1", "o2", "s1"], ["o3", "s2"]) and Arrangement(longer).length == pytest.approx(10)
+
+
+def well_dressed(plan, step=None):
+    """Every clip keeps its colors from its first to its last moment. Transitions are at the edges, one at most.
+    An overlay or an effect starts in the clip that it belongs to, for as long as it was, and there is one for every clip that has this moment."""
+    edges = set()
+    colors = {}
+    for layer in plan.layers:
+        if layer.type == "color":
+            colors.setdefault(layer.clip_id, []).append((layer.start, layer.end))
+    for edit in plan.video:
+        if edit.media_id == "m":
+            at = edit.start
+            for start, end in sorted(colors.get(edit.id, ())):
+                assert start <= at + 0.001, (step, edit, colors.get(edit.id))
+                at = max(at, end)
+            assert at >= edit.end - 0.001, (step, edit, colors.get(edit.id))
+    owners = {e.id: e for e in plan.video}
+    for layer in plan.layers:
+        if layer.type == "transition":
+            owner, side = owners[layer.clip_id], layer.settings.at
+            assert abs(layer.start - (owner.start if side == "start" else owner.end)) < 1e-6, (step, layer, owner)
+            assert (owner.id, side) not in edges, step
+            edges.add((owner.id, side))
+        elif layer.type == "effect" and layer.clip_id is None:
+            assert (layer.start, layer.end) == (0, WHOLE), step
+        elif layer.type == "effect":
+            owner, moment = owners[layer.clip_id], layer.settings.seed
+            assert layer.start == moment and layer.end - layer.start == pytest.approx(3) and owner.start - 0.001 <= moment <= owner.end + 0.001, (step, layer, owner)
+            assert (owner.id, "fx", moment) not in edges, step
+            edges.add((owner.id, "fx", moment))
+        elif layer.type == "overlay":
+            owner, moment = owners[layer.clip_id], float(layer.settings.shows[1:])
+            assert layer.start == moment and layer.end - layer.start == pytest.approx(2) and owner.start - 0.001 <= moment <= owner.end + 0.001, (step, layer, owner)
+            assert (owner.id, moment) not in edges, step
+            edges.add((owner.id, moment))
+
+
+EVEN = (0.0, 0.0, 1.0, 1.0)  # a straight line between two marks
+LOUDER = Curve(name="volume", marks=(Mark(at=0, value=0, bend=EVEN), Mark(at=30, value=1.5, bend=EVEN)))  # so the volume says which second of the file it is
+STRONGER = Curve(name="strength", marks=(Mark(at=0, value=0.1), Mark(at=2.5, value=0.9)))
+
+
+def marks_in_place(plan, step=None):
+    """The marks of a clip stay on their moment of the file, and those of an effect on theirs since its start."""
+    for edit in plan.video:
+        for curve in getattr(edit.settings, "curves", ()):
+            if curve.name == "volume":
+                middle = (edit.start + edit.end) / 2
+                assert value_at(curve, middle) == pytest.approx(middle * 0.05, abs=2e-3), (step, edit)
+                assert all(m.value == pytest.approx(m.at * 0.05, abs=2e-3) for m in curve.marks), (step, curve)
+            assert all(a.at < b.at for a, b in zip(curve.marks, curve.marks[1:])), (step, curve)
+    for layer in plan.layers:
+        if layer.type == "effect" and layer.clip_id:
+            assert layer.settings.curves == (STRONGER,), (step, layer)
+    order = Arrangement(plan)
+    for before, after in zip(order.clips, order.clips[1:]):
+        assert after.at == pytest.approx(before.until, abs=1e-6), step
+    for clip in order.clips:
+        for share in (0.0, 0.3, 0.8, 1.0):
+            out = clip.at + share * clip.length
+            assert clip.to_out(clip.to_source(out)) == pytest.approx(out, abs=2e-3), (step, clip)
+
+
 def test_thousands_of_random_edits_lose_nothing(app):
     """Whatever the user does: no moment of the video is lost, every word stays with its picture, and undo works."""
     for seed in range(60):
         dice = random.Random(seed)
-        clip = Clip(id="c0", media_id="m", start=0, end=30)
+        clip = Clip(id="c0", media_id="m", start=0, end=30, settings=ClipSettings(curves=(LOUDER,)))
         spoken = [caption(clip, " ".join(f"w{n}_{k}" for k in range(5)), n * 2.0, id=f"s{n}") for n in range(15)]
-        editor = Editor(Project(plan=EditPlan(video=(clip,), layers=tuple(spoken))))
+        dressed = (Color(clip_id="c0", start=0, end=30, settings={"look": "moody"}), Transition(clip_id="c0", start=0, end=0.5), Transition(clip_id="c0", start=30, end=31, settings={"at": "end"}))
+        dressed += tuple(Overlay(id=f"o{n}", clip_id="c0", start=n, end=n + 2, settings={"shows": f"o{n}"}) for n in (3, 11, 24))
+        dressed += (*(Effect(id=f"e{n}", clip_id="c0", start=n, end=n + 3, settings={"kind": "glitch", "seed": n, "curves": (STRONGER,)}) for n in (5, 6, 20)), Effect(id="all", start=0, end=WHOLE, settings={"kind": "vhs"}))
+        editor = Editor(Project(plan=EditPlan(video=(clip,), layers=(*spoken, *dressed))))
         seen = [editor.plan]
         for _ in range(50):
             plan = before = editor.plan
             playing = [e for e in plan.video if plays(e)]
             cuts = gaps(plan)
             one = dice.choice(playing) if playing else None
-            what = dice.choice(["split", "split", "trim", "trim", "delete", "restore", "part", "move", "copy", "text", "times", "turn", "remove", "back", "set"])
+            what = dice.choice(["split", "split", "trim", "trim", "delete", "restore", "part", "move", "copy", "text", "times", "turn", "remove", "back", "set", "pass", "ramp"])
             if what == "split" and one:
                 plan = split(plan, one.id, dice.uniform(one.start, one.end))
             elif what == "trim" and one:
@@ -423,6 +505,11 @@ def test_thousands_of_random_edits_lose_nothing(app):
                 edit = dice.choice(dice.choice(cuts).cuts)
                 at = dice.uniform(edit.start, edit.end)
                 plan = bring_back(plan, [(edit.id, at, at + dice.uniform(0.05, 1))])
+            elif what == "pass" and one:
+                plan, _ = transition_at(plan, one.id, dice.choice(["slide", "whip"]), dice.choice(["start", "end"]), dice.uniform(0.1, 2))
+            elif what == "ramp" and one:
+                kind = dice.choice([*RAMPS])
+                plan = with_settings(plan, Target(one.id), with_marks(one.settings, "speed", ramp(one, kind))) if one.type == "clip" else plan
             elif what == "set" and one:
                 plan = set_clips(plan, [one.id], {"speed": dice.choice([0.5, 1, 2])})
             elif rows := shown(plan):
@@ -432,7 +519,9 @@ def test_thousands_of_random_edits_lose_nothing(app):
                 seen.append(plan)
             assert covered(plan, (seed, what, video(before), video(plan))) == pytest.approx(30, abs=0.001), (seed, what)
             in_sync(plan, (seed, what))
-            for tiny in (e for e in plan.video if e.type == "clip" and e.end - e.start < 0.04):  # only from a piece that was tiny
+            well_dressed(plan, (seed, what, video(before), video(plan)))
+            marks_in_place(plan, (seed, what, video(before), video(plan)))
+            for tiny in (e for e in plan.video if e.type == "clip" and e.enabled and e.end - e.start < 0.04):  # only from a piece that was tiny
                 assert any(e.end - e.start < 0.06 and e.start < tiny.end and e.end > tiny.start for e in before.video), (seed, what)
         for before in reversed(seen[:-1]):
             editor.undo()

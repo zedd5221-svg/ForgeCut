@@ -1,6 +1,6 @@
 """Writes subtitles as an ASS file, which FFmpeg draws into the finished video."""
 
-from .layout import Block, border_of, lay_out_shown
+from .layout import Block, border_of, lay_out_shown, marked_words
 from .look import style_of
 from .shown import Shown
 
@@ -56,13 +56,13 @@ def _texts(shown: Shown, block: Block, height: int, spoken: int) -> list[str]:
         rf"\fn{settings.font}\fs{block.face.tall:.3f}\b{int(style.bold)}\i{int(style.italic)}"
         rf"\1c{_color(settings.color)}\3c{_color(settings.outline)}\bord{border_of(settings, height):.2f}\shad0"
     )
-    made = []
+    made, marks = [], marked_words(settings, spoken, shown.strong)
     for line in block.lines:
         middle = line.x + block.face.width(line.text) / 2
         words = []
         for number, start in zip(line.words, line.starts):
             text = _escape(line.text[start:].split(" ", 1)[0])
-            words.append(rf"{{\1c{_color(settings.highlight)}}}{text}{{\1c{_color(settings.color)}}}" if number == spoken else text)
+            words.append(rf"{{\1c{_color(settings.highlight)}}}{text}{{\1c{_color(settings.color)}}}" if number in marks else text)
         made.append(rf"{{\an5\pos({middle:.2f},{line.y + block.face.tall / 2:.2f}){look}}}" + " ".join(words))
     return made
 

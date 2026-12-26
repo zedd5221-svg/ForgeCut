@@ -11,7 +11,8 @@ from . import theme
 from .icons import icon
 
 
-MEDIA_TYPE = "application/x-forgecut-media"  # what is dragged from the library to the timeline
+MEDIA_TYPE = "application/x-forgecut-media"  # what is dragged from the resources to the timeline or the preview: ids
+KIND_TYPE = "application/x-forgecut-kinds"  # and what each of them is
 
 
 class Button(QPushButton):
@@ -57,6 +58,17 @@ def label(text: str = "", name: str = "", wrap: bool = False) -> QLabel:
     return made
 
 
+def dragged(event) -> list[str]:
+    """The ids of what is dragged from the resources."""
+    return bytes(event.mimeData().data(MEDIA_TYPE)).decode().split()
+
+
+def dragged_kinds(event, media: dict) -> set[str]:
+    """What it is: the kinds of `MediaItem`, and "clips", "layers" or "note" for what the user kept."""
+    told = bytes(event.mimeData().data(KIND_TYPE)).decode().split()
+    return set(told) or {media[i].kind for i in dragged(event) if i in media}
+
+
 class OneLine(QLabel):
     """Text that ends in "…" when there is no room, with the full text as a tooltip."""
 
@@ -89,13 +101,17 @@ class Empty(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
         layout.addStretch()
-        for part in (picture, label(title, "emptyTitle", wrap=True), label(text, "emptyText", wrap=True)):
+        self._text = label(text, "emptyText", wrap=True)
+        for part in (picture, label(title, "emptyTitle", wrap=True), self._text):
             part.setAlignment(Qt.AlignmentFlag.AlignCenter)
             layout.addWidget(part)
         if button:
             layout.addSpacing(8)
             layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addStretch()
+
+    def set_text(self, text: str) -> None:
+        self._text.setText(text)
 
 
 class Notice(QFrame):

@@ -4,7 +4,7 @@ Every file's sound is unpacked once into plain samples (48 kHz, stereo, 16-bit).
 of it can then be read at once, which makes exact cuts easy.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,7 +13,8 @@ import numpy as np
 from ..analysis.result import Analysis, file_key
 from ..core.ffmpeg import stream_tool
 from ..core.paths import sound_dir
-from ..plan.schema import EditPlan, LayerEdit
+from ..plan.curves import curve_of, limits, shifted, values_at
+from ..plan.schema import Comp, Curve, EditPlan, LayerEdit, NodeSettings, PlainNode, SoundSettings
 from ..plan.timing import Arrangement, Placed, span
 from ..project.model import MediaItem
 from .loudness import SILENT, Meter
@@ -125,7 +126,7 @@ class Mixer:
         self._noise, self._even = (cleanup.noise, cleanup.even) if cleanup else (0.0, 0.0)
         self.target = cleanup.loudness if cleanup else None
         self._level, self._extra = (level or Level()) if self.target is not None else Level(), extra
-        self._others = [t for t in (_track(l, arrangement, sounds) for l in plan.layers if music and _is_heard(l, plan)) if t]
+        self._others = [t for l in plan.layers if music and _is_heard(l, plan) for t in _tracks(l, arrangement, sounds)]
         self._quiet = _under_speech(arrangement, extra, self._sounds) if any(t.duck for t in self._others) else None
         self._masters = bool(self._others) or self.target is not None
         self._starts = [round(clip.at * RATE) for clip in arrangement.clips] + [round(arrangement.length * RATE)]
@@ -184,22 +185,24 @@ class Mixer:
         clip = self._order.clips[number]
         out = np.zeros((stop - begin, 2), np.float32)
         source = self._sounds.get(clip.edit.media_id)
-        if source is None or not clip.settings.volume:
+        volume = curve_of(clip.settings, "volume")
+        loud = 1.0 if volume else clip.settings.volume
+        if source is None or not loud:
             return out
         zero, more = round(clip.edit.start * RATE), self._extra.get(clip.edit.media_id, Extra())
         clean = self._noise if more.clean is not None else 0.0
         for name, sound, share in (("dirty", source, 1 - clean), ("clean", more.clean, clean)):
             if not share:
                 continue
-            if clip.settings.speed == 1:
+            if clip.settings.speed == 1 and clip.pace is None:
                 part = sound[zero + begin : zero + stop]
             else:
                 if (number, name) not in self._stretched:
-                    self._stretched[number, name] = Stretcher(sound, zero, clip.settings.speed)
+                    self._stretched[number, name] = Stretcher(sound, lambda at, clip=clip: clip.to_source(clip.at + at / RATE) * RATE)
                 part = self._stretched[number, name].read(begin, stop)
-            out[: len(part)] += part.astype(np.float32) * (clip.settings.volume * share / 32768)
+            out[: len(part)] += part.astype(np.float32) * (loud * share / 32768)
         if self._even and more.levels is not None:
-            moments = (zero + np.arange(begin, stop + GRAIN, GRAIN) * clip.settings.speed) / RATE * LEVELS - 0.5
+            moments = clip.to_source(clip.at + np.arange(begin, stop + GRAIN, GRAIN) / RATE) * LEVELS - 0.5
             gain = 10 ** (np.interp(moments, np.arange(len(more.levels)), more.levels) * (self._even / 20))
             out *= np.interp(np.arange(stop - begin), np.arange(len(gain)) * GRAIN, gain)[:, None].astype(np.float32)
         fade = min(round(FADE * RATE), length // 2)
@@ -212,11 +215,20 @@ class Mixer:
                 level = np.minimum(level, (length - at) / fade)
             if (level < 1).any():
                 out *= level[:, None].astype(np.float32)
+        if volume:
+            out *= _volume(volume, clip.to_source(clip.at + np.arange(begin, stop + GRAIN, GRAIN) / RATE), stop - begin)
         slow = [(clip.settings.fade_in, np.arange(begin, stop)), (clip.settings.fade_out, length - np.arange(begin, stop))]
         for seconds, away in slow:  # the fades the user asked for
             if seconds and away.min() < seconds * RATE:
                 out *= np.clip(away / (seconds * RATE), 0, 1)[:, None].astype(np.float32)
         return out
+
+
+def _volume(curve: Curve, moments: np.ndarray, count: int) -> np.ndarray:
+    """How loud every sample is. `moments` are those of every `GRAIN` samples."""
+    low, high = limits(SoundSettings, "volume")
+    gain = np.clip(values_at(curve, moments), low, high)
+    return np.interp(np.arange(count), np.arange(len(gain)) * GRAIN, gain)[:, None].astype(np.float32)
 
 
 @dataclass(frozen=True)
@@ -231,6 +243,7 @@ class _Track:
     fade_in: int
     fade_out: int
     duck: float
+    curve: Curve | None = None  # of its volume
 
     def add_to(self, mixed: np.ndarray, start: int, quiet: np.ndarray | None, length: int) -> None:
         until = min(self.until, length, self.at + len(self.sound) - self.begin)
@@ -244,21 +257,54 @@ class _Track:
                 gain *= np.clip(away / fade, 0, 1).astype(np.float32)
         if self.duck and quiet is not None:
             gain *= 1 - self.duck * np.interp(at / RATE * QUIET_STEPS, np.arange(len(quiet)), quiet).astype(np.float32)
+        if self.curve:
+            gain *= _volume(self.curve, (np.arange(a, b + GRAIN, GRAIN) - self.at) / RATE, b - a)[:, 0]
         begin = self.begin + a - self.at
         mixed[a - start : b - start] += self.sound[begin : begin + b - a].astype(np.float32) * gain[:, None]
 
 
+SOUND_TRACKS = {"music": "music", "sound": "sounds", "effect": "fx"}
+
+
 def _is_heard(layer: LayerEdit, plan: EditPlan) -> bool:
-    return layer.type in ("music", "sound") and layer.enabled and not getattr(plan.tracks, "music" if layer.type == "music" else "sounds").hidden
+    if layer.type not in SOUND_TRACKS or not layer.enabled or getattr(plan.tracks, SOUND_TRACKS[layer.type]).hidden:
+        return False
+    return layer.type != "effect" or layer.settings.comp is not None
 
 
-def _track(layer: LayerEdit, order: Arrangement, sounds: dict[str, np.ndarray]) -> _Track | None:
-    there, s = span(layer, order), layer.settings
-    if there is None or s.media_id not in sounds or not s.volume:
-        return None
-    at, begin = round(there[0] * RATE), round(s.source_start * RATE)
-    until = at + round((layer.end - layer.start) * RATE)
-    return _Track(sounds[s.media_id], at, until, begin, s.volume, round(s.fade_in * RATE), round(s.fade_out * RATE), s.duck if layer.type == "music" else 0.0)
+def sounds_in(comp: Comp) -> Iterator[PlainNode]:
+    """The boxes with a sound of a Fusion effect that are connected to its result."""
+    joined = {l.source for l in comp.links if l.port == "sound"}
+    for node in comp.nodes:
+        if node.kind == "sound" and node.on and node.id in joined and node.settings.media_id:
+            yield node
+        elif node.kind == "effect" and node.on and node.settings.comp:
+            yield from sounds_in(node.settings.comp)
+
+
+def sounds_of(layer: LayerEdit) -> list[str]:
+    """The files that are heard in it."""
+    if layer.type == "effect":
+        return [n.settings.media_id for n in sounds_in(layer.settings.comp)] if layer.settings.comp else []
+    return [layer.settings.media_id] if layer.type in SOUND_TRACKS else []
+
+
+def _tracks(layer: LayerEdit, order: Arrangement, sounds: dict[str, np.ndarray]) -> list[_Track]:
+    there = span(layer, order)
+    if there is None:
+        return []
+    if layer.type != "effect":
+        return _track(layer.settings, there[0], there[0] + layer.end - layer.start, sounds, layer.settings.duck if layer.type == "music" else 0.0)
+    return [track for n in sounds_in(layer.settings.comp) if there[0] + n.settings.delay < there[1]
+            for track in _track(shifted(n.settings, -n.settings.delay), there[0] + n.settings.delay, there[1], sounds)]  # fmt: skip
+
+
+def _track(s: SoundSettings | NodeSettings, start: float, end: float, sounds: dict[str, np.ndarray], duck: float = 0.0) -> list[_Track]:
+    curve = curve_of(s, "volume")
+    if s.media_id not in sounds or not (curve or s.volume):
+        return []
+    at = round(start * RATE)
+    return [_Track(sounds[s.media_id], at, at + round((end - start) * RATE), round(s.source_start * RATE), 1.0 if curve else s.volume, round(s.fade_in * RATE), round(s.fade_out * RATE), duck, curve)]
 
 
 def _under_speech(order: Arrangement, extra: dict[str, Extra], sounds: dict[str, np.ndarray]) -> np.ndarray:
@@ -266,7 +312,7 @@ def _under_speech(order: Arrangement, extra: dict[str, Extra], sounds: dict[str,
     level = np.zeros(round(order.length * QUIET_STEPS) + 2, np.float32)
     at = np.arange(len(level)) / QUIET_STEPS
     for clip in order.clips:
-        if clip.edit.media_id not in sounds or not clip.settings.volume:
+        if clip.edit.media_id not in sounds or not (clip.settings.volume or curve_of(clip.settings, "volume")):
             continue
         for start, end in extra.get(clip.edit.media_id, Extra()).speech:
             a, b = max(start, clip.edit.start), min(end, clip.edit.end)
@@ -294,7 +340,7 @@ def _limited(mixed: np.ndarray, begin: int, count: int) -> np.ndarray:
 
 def _continues(a: Placed, b: Placed) -> bool:
     """Split, but nothing was removed: there must be no dip between them."""
-    return a.edit.media_id == b.edit.media_id and abs(a.edit.end - b.edit.start) < 1e-4 and a.settings.speed == b.settings.speed
+    return a.edit.media_id == b.edit.media_id and abs(a.edit.end - b.edit.start) < 1e-4 and a.settings.speed == b.settings.speed and a.pace is b.pace
 
 
 def to_bytes(samples: np.ndarray) -> bytes:
@@ -304,5 +350,5 @@ def to_bytes(samples: np.ndarray) -> bytes:
 def used_media(plan: EditPlan) -> list[str]:
     """In the order they first play. After them the music and the sound effects."""
     order = Arrangement(plan)
-    others = [l.settings.media_id for l in plan.layers if _is_heard(l, plan) and span(l, order)]
+    others = [m for l in plan.layers if _is_heard(l, plan) and span(l, order) for m in sounds_of(l)]
     return list(dict.fromkeys([*(clip.edit.media_id for clip in order.clips), *others]))
