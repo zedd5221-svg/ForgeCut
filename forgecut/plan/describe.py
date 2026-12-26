@@ -138,6 +138,8 @@ def transition_text(kind: str, at: str, length: float, first: bool = False) -> s
 def effect_text(settings: EffectSettings) -> str:
     if settings.kind == "fusion":
         return settings.text or "Fusion effect"
+    if settings.code:
+        return f"{name_of(settings.kind)} of “{settings.code.title or 'a song'}”"
     return ", ".join(part for part in (name_of(settings.kind), WHERE[settings.where]) if part)
 
 

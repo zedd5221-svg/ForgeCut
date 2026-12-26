@@ -11,9 +11,9 @@ from ..plan.schema import EffectSettings
 GROUPS = {
     "glitch": "Glitch and retro", "light": "Light", "camera": "Camera moves", "blur": "Blur and focus", "lens": "Lens and mirrors",
     "art": "Cartoon and art", "color": "Color", "weather": "Weather and party", "frame": "Frames and text", "person": "Around the person",
-    "title": "Titles", "graphic": "Motion graphics", "space": "3D",
+    "title": "Titles", "graphic": "Motion graphics", "space": "3D", "story": "Documentary",
 }  # fmt: skip
-DRAWN = ("title", "graphic", "space")  # these are things of their own, and not a change of the picture
+DRAWN = ("title", "graphic", "space", "story")  # these are things of their own, and not a change of the picture
 POINTS = ("callout", "arrow_drawn", "circle_drawn", "burst_pop", "pointer_3d")  # of these, the ones that show a place in the picture
 SLIDERS = ("zoom", "move_x", "move_y", "strength", "size", "amount", "speed", "angle", "tilt_x", "tilt_y", "turn_x", "turn_y", "x", "y", "blur")
 CHOICES = ("shape", "skin", "way")  # settings with a list to choose from
@@ -34,6 +34,7 @@ class Now:
     person: np.ndarray | None = None  # where the person is, from 0 to 255, as large as the picture
     motion: np.ndarray | None = None  # where everything comes from since the picture before, see `render/motion.py`
     past: EffectSettings | None = None  # what the settings were one picture earlier, when they change
+    song: float | None = None  # where the song of a coding edit is now, in seconds of its file
     film: object = None  # the file of the user in it: a picture (blue, green, red, how solid it is), or a `Mesh` of a 3D model
 
     @property
@@ -79,6 +80,8 @@ class Kind:
 
     def uses(self, name: str, settings: dict) -> bool:
         """Whether this setting does something now. The color of a gold thing doesn't."""
+        if name == "text" and settings.get("code"):  # it types the words of a song
+            return False
         needs = dict(self.only).get(name)
         return name in self.knobs and (needs is None or settings.get(needs[0]) in needs[1])
 

@@ -17,7 +17,7 @@ from ..core.ffmpeg import FFmpegError
 from ..project.model import MediaItem
 from . import result
 from .models import AnalysisError, download, find_model
-from .result import Analysis
+from .result import READ, Analysis
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,8 @@ class Job(BaseModel):
     language: str
     card: bool  # whether the graphics card may be used
     music: bool = False  # only its loudness and its beat
+    song: bool = False  # what is sung, its beat and its energy
+    lyrics: str = ""  # for a song, when the user knows them
 
 
 class Reporter:
@@ -53,8 +55,10 @@ class Reporter:
 def needed(job: Job, found: Analysis) -> list[str]:
     """Only what isn't known yet. Another model or language means listening again."""
     item, parts = job.item, []
+    if job.song:
+        return _for_song(job, found)
     text = found.transcript
-    listen = item.has_audio and not job.music and (text is None or (text.model, text.asked) != (job.model, job.language))
+    listen = item.has_audio and not job.music and (text is None or text.model != READ and (text.model, text.asked) != (job.model, job.language))
     if listen or (item.has_audio and found.sound is None):
         parts.append("sound")  # listening needs the samples too
     if item.kind == "video" and (found.cuts is None or found.motion is None or found.black is None):
@@ -66,6 +70,19 @@ def needed(job: Job, found: Analysis) -> list[str]:
     if item.has_audio and found.beats is None and (job.music or item.kind == "audio" or not (text and text.lines)):
         parts += ["beats"] if "sound" in parts else ["sound", "beats"]
     return parts
+
+
+def _for_song(job: Job, found: Analysis) -> list[str]:
+    parts, text = ["energy"] if found.energy is None else [], found.sung
+    if found.beats is None:
+        parts.append("beats")
+    hear = text is None or (text.model, text.asked) != (job.model, job.language)
+    place = bool(job.lyrics.strip()) and (hear or found.lyrics is None or (found.lyrics.text, found.lyrics.model) != (job.lyrics, job.model))
+    if hear or place:
+        parts += [] if find_model(job.model).ready else ["model"]
+        parts += ["singing"] if hear else []
+        parts += ["placing"] if place else []
+    return ["sound", *parts] if parts else []
 
 
 def analyze(job: Job, report: Reporter) -> None:
@@ -103,7 +120,19 @@ def analyze(job: Job, report: Reporter) -> None:
             from .speech import write_down
 
             keep(transcript=write_down(samples, model, job.language, job.card, progress))
-        elif part == "beats" and (job.item.kind == "audio" or not (found.transcript and found.transcript.lines)):
+        elif part == "energy":
+            from .singing import energy_of
+
+            keep(energy=energy_of(samples))
+        elif part == "singing":
+            from .singing import hear_song
+
+            keep(sung=hear_song(samples, job.item.path, model, job.language, job.card, progress), lyrics=None)
+        elif part == "placing":
+            from .singing import place_lyrics
+
+            keep(lyrics=place_lyrics(samples, job.item.path, job.lyrics, found.sung, model, job.card, progress))
+        elif part == "beats" and (job.song or job.item.kind == "audio" or not (found.transcript and found.transcript.lines)):
             from .beats import find_beats  # only for music and videos without speech: it is slow to load
 
             keep(beats=find_beats(samples))

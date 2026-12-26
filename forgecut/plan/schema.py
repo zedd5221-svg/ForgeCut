@@ -369,6 +369,7 @@ class EffectSettings(Moving):
     opacity: Fraction = 1
     blend: Blend = Field(default="normal", description="How it comes together with the picture below it")
     comp: "Comp | None" = Field(default=None, description="For the kind fusion: what it is made of")
+    code: "CodeSong | None" = Field(default=None, description="For the kind coding: what is typed. Without it, the text is typed")
 
     def files(self) -> set[str]:
         """The media files in it."""
@@ -377,9 +378,46 @@ class EffectSettings(Moving):
     def without_file(self, media_id: str = "") -> "EffectSettings":
         """It has this file no more. Without an id, it has none at all."""
         changes = {"media_id": ""} if self.media_id and media_id in ("", self.media_id) else {}
+        if self.code and media_id in ("", self.code.media_id):
+            changes["code"] = None
         if self.comp:
             changes["comp"] = self.comp.without_file(media_id)
         return self.model_copy(update=changes) if changes else self
+
+
+# A coding edit: the words of a song, typed as code
+
+
+class SungWord(Model):
+    """Its times are seconds in the file of the song."""
+
+    text: str = Field(min_length=1, max_length=60)
+    start: Seconds
+    end: Seconds
+
+
+class CodeLine(Model):
+    """One line of code. Its words say when it is typed, see `coding/typed.py`. Without words it is typed right after the line before."""
+
+    code: str = Field(default="", max_length=200)
+    depth: int = Field(default=0, ge=0, le=12, description="How many times it is indented")
+    words: tuple[SungWord, ...] = Field(default=(), max_length=60)
+    extra: Literal["", "error", "suggest", "ghost", "select"] = Field(default="", description="What the editor shows beside it")
+    note: str = Field(default="", max_length=60, description="What the error says")
+
+
+class CodeSong(Model):
+    """What is typed, and the song it belongs to. All times are seconds in the file of the song, so the code stays with the song when it is moved or cut."""
+
+    media_id: str = Field(default="", max_length=64)
+    begin: Seconds = 0
+    end: Seconds = 0
+    lines: tuple[CodeLine, ...] = Field(default=(), max_length=3000)
+    beats: tuple[Seconds, ...] = Field(default=(), max_length=20000)
+    power: tuple[Fraction, ...] = Field(default=(), max_length=20000, description="How strong each beat is")
+    language: str = Field(default="typescript", pattern=r"^[a-z0-9_]{1,30}$")
+    title: str = Field(default="", max_length=80, description="The name of the file in the editor")
+    maker: str = Field(default="", max_length=60)
 
 
 # Fusion: an effect that the user builds from connected boxes

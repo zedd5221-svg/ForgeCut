@@ -3,8 +3,9 @@
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
+from ..documentary import INK, REASON, SAYS_IT, ground_of, is_light
 from ..plan.schema import Caption, CaptionSettings, EditPlan
-from ..plan.timing import Arrangement, Placed, pages_of
+from ..plan.timing import Arrangement, Placed, pages_of, span
 
 JOIN_GAP = 1.2  # a sentence that goes on after a cut stays one line, unless it pauses this long
 
@@ -89,12 +90,30 @@ def shown_captions(arrangement: Arrangement, all_tracks: bool = False) -> list[S
 
 
 def on_picture(arrangement: Arrangement) -> list[Shown]:
-    """The lines that are drawn: not while a graphic is shown that has no place for them. A subtitle file still has all of them."""
+    """The lines that are drawn: not while a graphic is shown that has no place for them, or a documentary has the same words
+    in large letters. A subtitle file still has all of them."""
     lines, busy = shown_captions(arrangement), [(p.start, p.end) for p in pages_of(arrangement) if not p.layer.settings.subtitles]
+    ours = [(*there, l.settings) for l in arrangement.plan.layers if l.type == "effect" and l.enabled and l.reason.startswith(REASON) and (there := span(l, arrangement))]
+    busy += [(start, end) for start, end, s in ours if s.kind in SAYS_IT]
     for start, end in busy:
         parts = [(line, a, b) for line in lines for a, b in ((line.start, min(line.end, start)), (max(line.start, end), line.end))]
         lines = [line if (a, b) == (line.start, line.end) else replace(line, start=a, end=b) for line, a, b in parts if b - a > 0.02]
-    return lines
+    pages = sorted((start, end, color) for start, end, s in ours if (color := ground_of(s)))
+    pages = [(a, min(b, following[0]), color) for (a, b, color), following in zip(pages, pages[1:])] + pages[-1:]  # each one comes over the one before it
+    return _on_pages(lines, pages, {l.id for l in arrangement.plan.layers if l.type == "caption" and l.locked}) if pages else lines
+
+
+def _on_pages(lines: list[Shown], pages: list[tuple[float, float, str]], locked: set[str]) -> list[Shown]:
+    """White subtitles become dark on a light page of a documentary. What the user colored stays."""
+    done = []
+    for line in lines:
+        here = [(min(b, line.end) - max(a, line.start), color) for a, b, color in pages if min(b, line.end) - max(a, line.start) > 0.15]
+        if here and line.settings.color.upper() == "#FFFFFF" and not locked & set(line.ids) and sum(long for long, _ in here) > line.end - line.start - 0.35:
+            sides = {is_light(color): color for _, color in here}
+            color, outline = (INK if True in sides else "#FFFFFF", next(iter(sides.values()))) if len(sides) == 1 else ("#FFFFFF", INK)  # it can be read on both
+            line = replace(line, settings=line.settings.model_copy(update={"color": color, "outline": outline}))
+        done.append(line)
+    return done
 
 
 def _lost_its_start(caption: Caption, by_id: dict[str, Caption], arrangement: Arrangement) -> bool:

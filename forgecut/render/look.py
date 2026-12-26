@@ -27,7 +27,7 @@ from ..graphics.stage import Moment, Stage
 from ..plan.curves import most_of, settled, still_at, value_of
 from ..plan.schema import Color, ColorSettings, Format, TransitionSettings
 from ..plan.stack import GRAIN, order_of
-from ..plan.timing import Arrangement, Passage, Placed, continues, effects_of, frames_of, overlays_of, pages_of, passage_of, source_time
+from ..plan.timing import Arrangement, Passage, Placed, continues, effects_of, frames_of, overlays_of, pages_of, passage_of, songs_of, source_time
 from ..project.model import MediaItem
 from .colors import Grader, changes_nothing, looked_up
 from .geometry import smooth
@@ -101,6 +101,7 @@ class Look:
         self.passings = [] if plan.tracks.transitions.hidden else self._find(numbers)
         self._starts = [p.first for p in self.passings]
         self.pages, self.overs, self.effects = pages_of(order), overlays_of(order), effects_of(order)
+        self._songs = {e.layer.id: songs_of(order, e.layer.settings.code.media_id) for e in self.effects if e.layer.settings.code}
         self._with_files = any(e.layer.settings.files() for e in self.effects)
         self._blurred = {n for n, clip in enumerate(order.clips) if most_of(clip.settings, "motion_blur") > 0}
 
@@ -192,8 +193,12 @@ class Look:
         for e in self.effects:
             if e.start <= now < e.end:
                 s, at = e.layer.settings, now - e.start
-                past = settled(s, at - step) if s.curves and at >= step else None
-                found.append(Struck(settled(s, at), at, e.end - now, past, order_of(e.layer, e.start, e.end), e.layer.id, step))
+                past, song = settled(s, at - step) if s.curves and at >= step else None, None
+                if played := self._songs.get(e.layer.id):
+                    song = next((float(p.song(now)) for p in played if p.start - 1e-6 <= now < p.end), None)
+                    if song is None and e.layer.clip_id is None:  # another clip plays between two parts of the song
+                        continue
+                found.append(Struck(settled(s, at), at, e.end - now, past, order_of(e.layer, e.start, e.end), e.layer.id, step, song))
         return found
 
     def films(self, frame: int) -> list[Film]:

@@ -66,6 +66,11 @@ def models_dir() -> Path:
     return _made(data_dir() / "models")
 
 
+def narration_dir() -> Path:
+    """What the narrator read aloud, and the sounds ForgeCut made for a documentary. Projects use these files."""
+    return _made(data_dir() / "narration")
+
+
 def numba_dir() -> Path:
     return _made(data_dir() / "cache" / "numba")
 

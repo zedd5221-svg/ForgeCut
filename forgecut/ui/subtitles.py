@@ -35,6 +35,10 @@ class ColorButton(Button):
         self._name = name
         self.set_color(self._color)
 
+    @property
+    def color(self) -> str:
+        return self._color
+
     def set_color(self, color: str) -> None:
         self._color = color
         self.setAccessibleName(f"{self._name}: {color}")

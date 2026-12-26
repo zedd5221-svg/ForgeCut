@@ -2,6 +2,7 @@
 
 import base64
 import logging
+import random
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import replace
@@ -18,6 +19,8 @@ from ..auto.edit import with_genre
 from ..auto.overlays import Own, over_items, own_of
 from ..auto.subtitles import tidy_words
 from ..captions.layout import fits
+from ..coding import make
+from ..coding.make import Wishes
 from ..core.paths import PROJECT_SUFFIX, log_dir
 from ..core.settings import Settings
 from ..downloader.queue import Download
@@ -51,6 +54,8 @@ from .ai_settings import AISettings
 from .assistant import Assistant
 from .auto_edit import AutoEdit, Target
 from .bottom import Bottom
+from .coding import Base, CodingWindow, Wanted as WantedCode, keep_designs, last_designs
+from .documentary import DocumentaryWindow, Wanted as WantedDocumentary
 from .commands import Commands
 from .dictionary import DictionaryWindow
 from .downloads import DownloadsWindow
@@ -192,10 +197,13 @@ class MainWindow(QMainWindow):
         self.library.sure = lambda question: self._ok_to(question, "Delete", "Keep")
         self.commands.fetch = self._things
         self.commands.keep_wanted.connect(self._keep)
+        self.commands.code_wanted.connect(lambda effect, another: self.another_coding(effect) if another else self.open_coding(None, effect))
         self.library.selected.connect(self._select)
         self.library.clicked.connect(lambda item: self.preview.show_mode(False) if item else None)
         self.library.locate_clicked.connect(self.locate_media)
         self.library.show_clicked.connect(lambda item: show_in_folder(item.path))
+        self.library.coding_clicked.connect(lambda item: self.open_coding(mine) if (mine := self._ours(item)) else None)
+        self.library.documentary_clicked.connect(lambda item: self.open_documentary(mine) if (mine := self._ours(item)) else None)
         self.library.analyze_clicked.connect(self.analyze)
         self.library.remove_clicked.connect(self.remove_media)
         self.preview.locate_clicked.connect(self.locate_media)
@@ -227,6 +235,9 @@ class MainWindow(QMainWindow):
         self.auto = AutoEdit(settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, self.assistant, self, lambda: self.project.media)
         self.auto.settings_clicked.connect(self.open_ai_settings)
         self.auto.genre_clicked.connect(self._choose_genre)
+        self.coding: CodingWindow | None = None  # made when it is first opened
+        self.documentary: DocumentaryWindow | None = None
+        self._coding_wanted = ""  # the id of a coding edit that waits for what is known about its song
         self.gallery: GenreGallery | None = None  # the one that was opened last
         self._galleries: dict[QWidget, GenreGallery] = {}  # one for this window, and one for Auto Edit
         self._regenred.connect(self._genre_ready)
@@ -353,6 +364,8 @@ class MainWindow(QMainWindow):
         tools = self._menus.addMenu("&Tools")
         self._action(tools, "Auto &Edit…", "Ctrl+E", self.open_auto_edit)
         self._action(tools, "&Genre…", "Ctrl+G", self.open_genres)
+        self._action(tools, "&Documentary…", "Ctrl+M", self.open_documentary)
+        self._action(tools, "C&oding edit of a song…", "Ctrl+L", self.open_coding)
         self._action(tools, "&Review edits", "Ctrl+R", self.review_edits)
         self._action(tools, "&Check for problems", "Ctrl+K", self.check_edit)
         self._action(tools, "&Analyze", "Ctrl+T", self.analyze_selected)
@@ -1263,6 +1276,109 @@ class MainWindow(QMainWindow):
         """For the Auto Edit window."""
         self._open_gallery(self.auto.video(dict(self.copies.files)), self.auto.genre_now.use, self.auto, self.auto.set_genre)
 
+    # The coding edit: the words of a song, typed as code
+
+    def open_coding(self, item: MediaItem | None = None, effect_id: str = "") -> None:
+        """For a song. Without one: the coding edit that is there, or the song that is selected or in the edit."""
+        self.live.finish()
+        self.preview.pause()
+        plan, media = self.project.plan, self._media()
+        coded = [l for l in plan.layers if l.type == "effect" and l.settings.code and l.settings.code.media_id in media]
+        if item is None:
+            chosen = [l for l in coded if l.id == effect_id] or [l for l in coded if l.id in self.editor.selected] or coded[:1]
+            effect_id = chosen[0].id if chosen else ""
+            shown, music = self.preview.item, [l.settings.media_id for l in plan.layers if l.type == "music"]
+            songs = [i for i in (shown, *(media.get(m) for m in music), *self.project.media) if i and i.kind == "audio" and i.id in media]
+            item = media[chosen[0].settings.code.media_id] if chosen else songs[0] if songs else None
+        if not self.commands.open("fx"):
+            return
+        if self.coding is None:
+            self.coding = CodingWindow(self.settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, lambda: self.project.media, self)
+            self.coding.used.connect(self._use_coding)
+            self.coding.file_wanted.connect(self._song_for_coding)
+        self.coding.open_for(item, Base(plan, media, dict(self.copies.files), dict(self.copies.sounds), effect_id, self.preview.edit.volume))
+
+    def _song_for_coding(self) -> None:
+        start = self.settings.get("music_folder", QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MusicLocation))
+        path, _ = QFileDialog.getOpenFileName(self.coding, "Choose a song", start, f"Songs and videos ({_patterns(AUDIO_TYPES | VIDEO_TYPES)})")
+        if path:
+            self._with_file(Path(path).absolute(), lambda item: self.coding.take_song(item) if self.coding.isVisible() else None)
+
+    def _use_coding(self, wanted: WantedCode) -> None:
+        plan, song = self.project.plan, wanted.settings.code.media_id
+        if song not in self._media():  # it was removed meanwhile
+            return
+        if wanted.effect_id and any(l.id == wanted.effect_id for l in plan.layers):
+            self.editor.apply(make.changed(plan, wanted.effect_id, wanted.settings), "coding edit")
+            effect = wanted.effect_id
+        else:
+            if plan.video and wanted.place == "instead":
+                self.editor.keep_version("Before the coding edit", auto=True)
+            new, effect = make.put(plan, wanted.settings, wanted.place, wanted.shape)
+            self.editor.apply(new, "coding edit")
+        self.preview.show_mode(True)
+        self.editor.select([effect])
+        there = next((s for l in self.project.plan.layers if l.id == effect and (s := span(l, Arrangement(self.project.plan)))), None)
+        self.preview.edit.seek(there[0] if there else 0.0)
+
+    def another_coding(self, effect_id: str) -> None:
+        """The same song as another coding edit, without the window."""
+        layer = next((l for l in self.project.plan.layers if l.id == effect_id and l.type == "effect" and l.settings.code), None)
+        item = self._media().get(layer.settings.code.media_id) if layer else None
+        if item is None or not self.commands.open("fx"):
+            return
+        found = self.analyzer.result(item.id)
+        if found is None:  # still being read
+            self._coding_wanted = effect_id
+            self.analyzer.look(item)
+        elif found.sung is None:
+            self.open_coding(None, effect_id)
+        else:
+            old, before = layer.settings, last_designs(self.settings)
+            wishes = Wishes(old.code.begin, old.code.end, title=old.code.title, maker=old.code.maker, font=old.font)
+            made = make.made(make.sung_in(item.id, item.duration, found), wishes, random.randrange(10_000_000), before)
+            keep_designs(self.settings, make.remembered(before, made))
+            made = made.model_copy(update={"x": old.x, "opacity": old.opacity, "blend": old.blend} | ({"shape": old.shape} if old.x < 1 else {}))
+            self.editor.apply(make.changed(self.project.plan, effect_id, made), "another coding edit")
+
+    # The documentary: maps, charts and pages for what is said
+
+    def open_documentary(self, item: MediaItem | None = None) -> None:
+        """From a text, a video or a sound. Without an item, it is as it was left."""
+        self.live.finish()
+        self.preview.pause()
+        if not self.commands.open("fx"):
+            return
+        if self.documentary is None:
+            self.documentary = DocumentaryWindow(self.settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, lambda: self.project.media, self)
+            self.documentary.used.connect(self._use_documentary)
+            self.documentary.file_wanted.connect(self._file_for_documentary)
+            self.documentary.path_given.connect(self._path_for_documentary)
+        self.documentary.open_for(Base(self.project.plan, self._media(), dict(self.copies.files), dict(self.copies.sounds), "", self.preview.edit.volume), item)
+
+    def _file_for_documentary(self, types: tuple[str, ...]) -> None:
+        picture = IMAGE_TYPES[0] in types
+        place = QStandardPaths.StandardLocation.PicturesLocation if picture else QStandardPaths.StandardLocation.MoviesLocation
+        start = (self.settings.get("pictures_folder", "") if picture else "") or QStandardPaths.writableLocation(place)
+        path, _ = QFileDialog.getOpenFileName(self.documentary, "Choose a picture or clip" if picture else "Choose a video or a sound", start, f"{'Pictures and clips' if picture else 'Videos and sounds'} ({_patterns(types)})")
+        if path:
+            self._path_for_documentary(Path(path).absolute(), picture)
+
+    def _path_for_documentary(self, path: Path, picture: bool = False) -> None:
+        window = self.documentary
+        self._with_file(path, lambda item: (window.take_picture if picture else window.take)(item) if window.isVisible() else None)
+
+    def _use_documentary(self, wanted: WantedDocumentary) -> None:
+        self._add_files(list(wanted.files))
+        for item in wanted.files:
+            if item.plays:
+                self.analyzer.look(item)
+        if self.project.plan.video and wanted.place != "end":
+            self.editor.keep_version("Before the documentary", auto=True)
+        self.editor.apply(wanted.plan, "documentary")
+        self.preview.show_mode(True)
+        self.preview.edit.seek(wanted.start)
+
     def open_genres(self) -> None:
         """Another genre for the edit that is there. Without an edit, it is for Auto Edit."""
         plan = self.project.plan
@@ -1638,6 +1754,9 @@ class MainWindow(QMainWindow):
         row = self.library.model.find(media_id)
         if not row:
             return
+        if self._coding_wanted and self.analyzer.result(media_id) is not None:
+            wanted, self._coding_wanted = self._coding_wanted, ""
+            self.another_coding(wanted)
         work = self.analyzer.work(media_id)
         note = "" if not work else f"Analyzing… {work.done:.0%}" if work.step else "Waiting to analyze"
         if note != row.note:
@@ -1794,6 +1913,10 @@ class MainWindow(QMainWindow):
         self.preview.edit.close()
         self.preview.show_item(None)
         self.fusion.small.close()
+        for window in (self.coding, self.documentary):
+            if window:
+                window.reject()
+                window.close_player()
         self.copies.close()
         self.loudness.close()
         self.importer.close()

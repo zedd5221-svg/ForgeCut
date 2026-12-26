@@ -17,6 +17,8 @@ VERSION = 1  # raise it when old results must be made again
 SAMPLE = 1024**2
 MOTION_STEP = 0.25  # seconds
 FACE_STEP = 0.2
+ENERGY_STEP = 0.1
+READ = "read"  # the "model" of a text that ForgeCut's own narrator read aloud: every word is known, so nobody has to listen
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +76,14 @@ class Transcript(_Model):
         return [word for line in self.lines for word in line.words]
 
 
+class Lyrics(_Model):
+    """The words of a song as the user wrote them, and when each of them is sung."""
+
+    text: str  # all of it, as it was given
+    model: str
+    lines: tuple[Line, ...]
+
+
 class Face(_Model):
     """A face in the picture, as shares of its width and height."""
 
@@ -95,6 +105,9 @@ class Analysis(_Model):
     faces: tuple[tuple[Face, ...], ...] | None = None  # for every FACE_STEP, the largest first
     beats: tuple[float, ...] | None = None  # of the music; empty when there is none
     transcript: Transcript | None = None
+    sung: Transcript | None = None  # the same for a song, which needs another way of listening
+    lyrics: Lyrics | None = None  # the last ones that the user gave
+    energy: tuple[float, ...] | None = None  # of a song, from 0 to 1, for every ENERGY_STEP
 
 
 def file_key(path: Path) -> str:

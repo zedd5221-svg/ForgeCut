@@ -55,6 +55,7 @@ class Commands(QObject):
     file_wanted = Signal(object)  # the user has to choose a picture or a clip for these overlays. Without any, for a new one
     box_file_wanted = Signal(bool)  # the user has to choose a file for the selected box of a Fusion effect; True for a sound
     effect_file_wanted = Signal(bool)  # the user has to choose the file of the selected effect; True for a 3D model
+    code_wanted = Signal(str, bool)  # the id of a coding edit: open its window, or make another one right away
     open_fusion = Signal()  # show the boxes of the selected Fusion effect
 
     def __init__(self, editor: Editor, media: Callable[[], dict[str, MediaItem]], position: Callable[[], float],
@@ -271,6 +272,8 @@ class Commands(QObject):
             known, text = EFFECTS.get(s.kind), next((line for line in s.text.split("\n") if line.strip()), "")
             if known is None:
                 return text or "Fusion effect"
+            if s.code:
+                return f"Coding edit: {s.code.title}" if s.code.title else known.name
             return text if known.group in DRAWN and text and "text" in known.knobs else known.name
         if edit.type == "graphic":
             return s.texts[0].text if s.texts else "Paper"

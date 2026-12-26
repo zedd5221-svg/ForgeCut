@@ -394,9 +394,14 @@ def drop_media(plan: EditPlan, media_id: str) -> EditPlan:
     gone = {edit.id for edit in plan.video if edit.media_id == media_id}
     return plan.changed(
         video=tuple(edit for edit in plan.video if edit.id not in gone),
-        layers=tuple(_without_file(l, media_id) for l in plan.layers if l.clip_id not in gone and not (l.type in WITH_FILE and l.settings.media_id == media_id)),
+        layers=tuple(_without_file(l, media_id) for l in plan.layers if l.clip_id not in gone and not (l.type in WITH_FILE and l.settings.media_id == media_id) and not _types(l, media_id)),
         kept=tuple(keep for keep in plan.kept if keep.media_id != media_id),
     )
+
+
+def _types(layer: LayerEdit, media_id: str) -> bool:
+    """Whether it is the coding edit of this song."""
+    return layer.type == "effect" and layer.settings.code is not None and layer.settings.code.media_id == media_id
 
 
 def _without_file(layer: LayerEdit, media_id: str) -> LayerEdit:

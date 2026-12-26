@@ -86,6 +86,14 @@ class Analyzer(QObject):
             self._next()
             self.changed.emit(item.id)
 
+    def hear_song(self, item: MediaItem, model: str, language: str, card: bool, lyrics: str = "") -> None:
+        """What is sung and when, the beat, and how strong the music is."""
+        if not self.work(item.id):
+            self._items[item.id] = item
+            self.queue.append(Work(Job(item=item, model=model, language=language, card=card, song=True, lyrics=lyrics)))
+            self._next()
+            self.changed.emit(item.id)
+
     def cancel(self, media_id: str) -> None:
         """The parts that were done stay."""
         if work := self.work(media_id):

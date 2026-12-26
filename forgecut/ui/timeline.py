@@ -1086,7 +1086,7 @@ def _fill_group(menu: QMenu, commands: Commands, group: str) -> None:
 
 
 def fill_drawn(menu: QMenu, commands: Commands, group: str) -> None:
-    """Titles, motion graphics or 3D: things that are drawn over the video."""
+    """Titles, motion graphics, 3D or parts of a documentary: things that are drawn over the video."""
     menu.addAction("See them all…", lambda: commands.browse_group.emit(group))
     if group == "space":
         menu.addAction("Your own 3D model…", commands.model_wanted.emit)
@@ -1241,7 +1241,7 @@ class Timeline(Panel):
         menu.clear()
         menu.addAction(icon("zoom", theme.MUTED), "Zoom", do.add_zoom)
         fill_effects(menu.addMenu(icon("fx", theme.MUTED), "Effect"), do)
-        for group, picture, name in (("title", "title", "Title"), ("graphic", "motion", "Motion graphic"), ("space", "cube", "3D")):
+        for group, picture, name in (("title", "title", "Title"), ("graphic", "motion", "Motion graphic"), ("space", "cube", "3D"), ("story", "map", "Part of a documentary")):
             fill_drawn(menu.addMenu(icon(picture, theme.MUTED), name), do, group)
         fill_fusion(menu.addMenu(icon("fusion", theme.MUTED), "Fusion effect"), do)
         menu.addAction(icon("ramp", theme.MUTED), "Zoom and turn by hand (X, Y, Z)", lambda: do.add_effect("transform"))

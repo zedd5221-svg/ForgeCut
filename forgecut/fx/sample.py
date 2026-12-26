@@ -17,7 +17,7 @@ from .passing import KINDS as PASSINGS
 
 SCENES = {
     "glitch": "street", "light": "stage", "camera": "cafe", "blur": "street", "lens": "cafe", "art": "cafe", "color": "sea", "weather": "forest", "frame": "cafe", "person": "studio",
-    "title": "sea", "graphic": "street", "space": "stage",
+    "title": "sea", "graphic": "street", "space": "stage", "story": "street",
 }  # fmt: skip
 OTHER = {"butterflies": "hills", "leaves": "hills", "rain": "street", "snow": "hills", "sun_rays": "hills"}
 PAIRS = {"fade": ("cafe", "sea"), "move": ("street", "hills"), "shape": ("sea", "stage"), "camera": ("hills", "street"), "light": ("stage", "cafe")}

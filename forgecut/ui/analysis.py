@@ -23,6 +23,9 @@ STEPS = {
     "model": "Downloading the speech model",
     "speech": "Writing down the words",
     "beats": "Finding the beat of the music",
+    "energy": "Finding the strong parts of the song",
+    "singing": "Listening to the words of the song",
+    "placing": "Finding when each word is sung",
 }
 
 

@@ -36,25 +36,34 @@ def write_down(samples: np.ndarray, model: SpeechModel, language: str, card: boo
 
 
 def _use_best_device(sound: np.ndarray, model: SpeechModel, language: str, card: bool, progress: Callable[[float], None]) -> tuple[str, list[Word]]:
+    return on_best_device(card, lambda device, kind: _listen(sound, model, language, device, kind, progress))
+
+
+def on_best_device(card: bool, listen: Callable[[str, str], object]):
+    """`listen` gets the name of the device and the kind of numbers that suits it."""
     if card and (folders := gpu_folders()):
         for folder in folders:
             os.add_dll_directory(str(folder))
         os.environ["PATH"] = os.pathsep.join([*map(str, folders), os.environ.get("PATH", "")])
         try:
-            return _listen(sound, model, language, "cuda", "int8_float16", progress)
+            return listen("cuda", "int8_float16")
         except (RuntimeError, ValueError) as e:  # too little free memory, an old driver, and so on
             log.warning("The graphics card can't be used, going on with the processor: %s", e)
     try:
-        return _listen(sound, model, language, "cpu", "int8", progress)
+        return listen("cpu", "int8")
     except (RuntimeError, MemoryError) as e:
         log.exception("Speech to text failed")
         raise AnalysisError("The speech could not be read. Try a smaller speech model in Tools > PC check.") from e
 
 
-def _listen(sound: np.ndarray, model: SpeechModel, language: str, device: str, kind: str, progress: Callable[[float], None]) -> tuple[str, list[Word]]:
+def opened(model: SpeechModel, device: str, kind: str):
     from faster_whisper import WhisperModel  # slow to load, and only needed here
 
-    whisper = WhisperModel(str(model.folder), device=device, compute_type=kind, cpu_threads=0 if device == "cuda" else _threads(), local_files_only=True)
+    return WhisperModel(str(model.folder), device=device, compute_type=kind, cpu_threads=0 if device == "cuda" else _threads(), local_files_only=True)
+
+
+def _listen(sound: np.ndarray, model: SpeechModel, language: str, device: str, kind: str, progress: Callable[[float], None]) -> tuple[str, list[Word]]:
+    whisper = opened(model, device, kind)
     if language == AUTO:  # look at up to two minutes of speech, not only the first 30 seconds
         language, sure, _ = whisper.detect_language(sound, vad_filter=True, language_detection_segments=4)
         log.info("The language is %s (%.0f%% sure)", language, sure * 100)

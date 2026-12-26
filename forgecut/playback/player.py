@@ -140,6 +140,10 @@ class EditPlayer(QObject):
             if self.scene and not self.playing:
                 self._show_still()
 
+    @property
+    def volume(self) -> float:
+        return self._volume
+
     def set_volume(self, volume: float) -> None:
         self._volume = volume
         if self._clock:

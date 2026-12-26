@@ -42,6 +42,8 @@ With an NVIDIA graphics card (2 GB or more), also run this. It downloads 1.3 GB,
 | S | Split at the playhead |
 | Z | Add a zoom at the playhead |
 | F | Show all effects and add one |
+| Ctrl+M | Make a documentary of a text, video or sound |
+| Ctrl+L | Make a coding edit of a song |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | Show the timeline, the layers, or Fusion |
 | Ctrl+4 | Show or close the graph |
 | Ctrl+Shift+K | Keep what is selected in the resources |
@@ -159,7 +161,7 @@ A genre sets the cut speed, zooms, transitions, colors, subtitles, music and sou
 
 ## Effects
 
-There are 229 effects, 46 transitions and 12 ready-made Fusion effects. Press **F**, or **Add > Effect > See them all…**
+There are 253 effects, 46 transitions and 12 ready-made Fusion effects. Press **F**, or **Add > Effect > See them all…**
 
 ![All effects, tried on your own video](docs/effects.png)
 
@@ -170,6 +172,41 @@ There are 229 effects, 46 transitions and 12 ready-made Fusion effects. Press **
 - Some effects have a point, such as a spotlight. Drag it on the preview.
 - **Transitions** work the same way: **Add > Transition > See them all…**
 - Quick flashing light can be dangerous for people with epilepsy. ForgeCut warns you when an effect flashes more than 3 times in a second.
+
+## Documentaries
+
+Give ForgeCut a text, a video or a sound, and it makes an explainer video of it: maps, charts, printed pictures, quotes and large words, with a voice, subtitles, music and small sounds. Choose **Tools > Documentary…** (Ctrl+M), or right-click a video or sound in the resources.
+
+![A documentary made of a text](docs/documentary.png)
+
+1. **Paste a text**, or choose **A video or a sound**. A text is read aloud by a voice on this PC. In a video with a speaker, the pictures come over the strongest sentences, and the speaker is seen in between.
+2. Press **Make my documentary**. Every sentence becomes a scene: "from Manila to Acapulco" is a route on a map, "12% of the people" is 12 of 100 dots, and three years with numbers are a chart.
+3. **Click a scene** on the right to show it in another way, change its words, or choose your own picture for it. **Make another one** gives other scenes for the same words.
+4. Press **Use it**. Every map, page, chart, label, sound and subtitle is now a layer of its own on the timeline.
+
+- **Nothing is sent anywhere.** The voice, the map of the world, the drawings, the music and the sounds are all on this drive, and no AI service is needed.
+- **Choices:** 6 looks, your own color, 4 shapes, 10 voices and those of Windows, how fast they speak, 3 moods of music, and how much of a video is covered. ForgeCut makes the music and the sounds itself, so they are free to use.
+- **Single parts** are under **Add > Part of a documentary**: 22 of them, for any video.
+- **Pictures are drawings until you choose your own.** ForgeCut doesn't make photos. A picture in the project that is called like something that is said, such as `rice.jpg`, is used by itself.
+- **Places, years and numbers are found by rules, not by an AI that understands the text.** So look at the scenes before you use them, and check the facts yourself.
+- The voices speak English. For another language, record your own voice and choose **A video or a sound**, or choose **Nobody speaks**.
+
+## Coding edits
+
+A song becomes a video in which its words are typed as code, at the moment they are sung. Choose **Tools > Coding edit of a song…**, or right-click a song in the resources.
+
+![A song typed as code](docs/coding.png)
+
+1. Choose a song. ForgeCut listens to it: the words, the beat, and which part is the strongest.
+2. Correct the words, or paste the right ones, and press **Fit to the song**. Then every word is typed when it is sung. This is the best way to a video that is in sync, because words in a song are often heard wrong.
+3. Press **Make another one** until you like it. Each one has another programming language, colors, camera, background and lines. With the arrows you go back to an earlier one.
+4. Press **Use it**: as a new video, after your video, over it, or instead of it.
+
+- **What you choose stays, the rest is a surprise:** 12 languages such as Python, TypeScript and SQL, colors (also your own), how the camera moves, what is behind the code, the font, and sliders for how close, glow, blur, how much it feels the beat, and errors and menus.
+- **Every line can be changed:** click it on the right to write other code, move it in time, or give it an error, a menu or a mark.
+- It stays with the song when you cut, move or speed up the song. Select it on the timeline to open it again, or to make another one, in the **Inspector**.
+- A song without words is typed on its beat.
+- Use only music that you may use.
 
 ## Titles, motion graphics and 3D
 
@@ -228,6 +265,7 @@ Press **Export** and choose a size. The video is saved as an MP4. Subtitles can 
 ## Good to know
 
 - Your original videos are never changed. A `.forgecut` project only points to them.
+- The maps are made with free data of [Natural Earth](https://www.naturalearthdata.com). The voices are [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) (Apache 2.0) with [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (GPL 3). They are in `data/models/voice`. Without them, a voice of Windows reads the text.
 - Settings, preview copies, speech models, analysis results, your own effects and genres, what is always in your resources, unsaved work and the log are in the `data` folder here. Deleting it only resets the app.
 
 ## Tests

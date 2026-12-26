@@ -191,6 +191,12 @@ class EffectPage(LayerPage):
         self.open = Button("Open its boxes", "fusion", primary=True, tip="The Fusion panel, where you see and change what this effect is made of")
         self.open.clicked.connect(commands.open_fusion)
         self.column.insertWidget(1, self.open)
+        self.code = Button("Open the coding edit…", "code", primary=True, tip="Its words, its lines of code, and how it looks")
+        self.code.clicked.connect(lambda: commands.code_wanted.emit(self.ids[0], False))
+        self.other = Button("Make another one", "dice", tip="Other code, colors and camera, in time with the same song")
+        self.other.clicked.connect(lambda: commands.code_wanted.emit(self.ids[0], True))
+        self.column.insertWidget(1, self.other)
+        self.column.insertWidget(1, self.code)
         self.name = QLineEdit(maxLength=60)
         self.name.setAccessibleName("Name of the Fusion effect")
         self.name.editingFinished.connect(self._named)
@@ -224,6 +230,9 @@ class EffectPage(LayerPage):
         self.show_layers(plan, chosen, title, known.about if known and same else f"Made of {len(now.comp.nodes) - 2} boxes" if fused else "")
         for part in (self.open, self.name):
             part.setVisible(fused)
+        typed = len(chosen) == 1 and now.code is not None
+        for part in (self.code, self.other):
+            part.setVisible(typed)
         if fused and (not self.name.hasFocus() or self._shown_for != self.ids):
             self.name.setText(now.text)
         self._shown_for = self.ids

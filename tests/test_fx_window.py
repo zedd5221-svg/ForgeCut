@@ -234,6 +234,8 @@ def test_the_menus(edit):  # noqa: F811
         fill_drawn(menu, edit.commands, group)
         menu.actions()[0].trigger()
         assert asked.pop() == group and {k.name for k in KINDS.values() if k.group == group} <= {a.text() for a in menu.actions()}
+    menu = QMenu()
+    fill_drawn(menu, edit.commands, "space")
     menu.actions()[1].trigger()
     assert asked.pop() == "model"
     QTest.keyClick(edit.timeline.canvas, Qt.Key.Key_F)

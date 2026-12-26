@@ -95,7 +95,7 @@ def test_there_are_many_and_all_are_described():
 
 MOTION = np.dstack([np.full((90, 160), 6, np.float32), np.zeros((90, 160), np.float32)])  # everything goes to the right
 BY_HAND = {"transform": {"zoom": 1.3}}  # it does nothing before the user moves it
-WITH = {"arrow_drawn": "Look here", "frame_drawn": "Hello", "chart_ring": "Tea 3\nMilk 5\nWater 7", "title_neon": "a b c d\ne f g h\ni j k l\nm n o p"}  # texts with which everything is seen
+WITH = {"doc_map": "Philippines\nManila > Davao", "arrow_drawn": "Look here", "frame_drawn": "Hello", "chart_ring": "Tea 3\nMilk 5\nWater 7", "title_neon": "a b c d\ne f g h\ni j k l\nm n o p"}  # texts with which everything is seen
 PARTS = [(group, part, 3 if group in DRAWN else 1) for group in GROUPS for part in range(3 if group in DRAWN else 1)]
 
 
@@ -121,7 +121,7 @@ def test_every_slider_does_something_and_no_value_breaks_it(group, part, parts):
     for kind in [k for k in KINDS.values() if k.group == group][part::parts]:
         for knob in (k for k in kind.knobs.values() if k.name != "media_id"):
             colors = {"color": ("#000000", "#FF3010"), "color2": ("#FFFFFF", "#1030FF"), "color3": ("#101010", "#20FF50")}
-            ends = colors | {"angle": (-180.0, -50.0, 0.0, 35.0), "text": ("A", "WOW ñ!"), "font": ("Segoe UI", "Impact", "Georgia"), "turn_x": (-50, 0, 40), "turn_y": (-70, 0, 50)}
+            ends = colors | {"angle": (-180.0, -50.0, 0.0, 35.0), "text": ("A", "WOW ñ!"), "font": ("Segoe UI", "Impact", "Georgia"), "turn_x": (-50, 0, 40), "turn_y": (-70, 0, 50), "zoom": (0.5, 1.0, 3.0)}
             ends = tuple(o for o, _ in knob.options) or ends.get(knob.name, (0.0, 0.5, 1.0))
             if knob.many_lines:
                 ends = (knob.normal, "Zed 3\nWOW ñ! 9\n> 21", "", "7")

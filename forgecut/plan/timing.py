@@ -132,7 +132,11 @@ def span(layer: LayerEdit, order: Arrangement) -> tuple[float, float] | None:
         there = passage_of(layer, order)
         return (there.start, there.end) if there else None
     if layer.clip_id is None:
-        return (layer.start, min(layer.end, order.length)) if layer.start < order.length - EDGE else None
+        start, end = layer.start, min(layer.end, order.length)
+        if layer.type == "effect" and layer.settings.code and layer.settings.code.media_id:  # it stays with its song, and is not seen without it
+            played = songs_of(order, layer.settings.code.media_id)
+            start, end = max(start, min((p.start for p in played), default=end)), min(end, max((p.end for p in played), default=start))
+        return (start, end) if start < end - EDGE else None
     clip = order.clip(layer.clip_id)
     if clip is None:
         return None
@@ -145,6 +149,26 @@ def span(layer: LayerEdit, order: Arrangement) -> tuple[float, float] | None:
     first, last = clips[0], clips[-1]
     start, end = max(layer.start, first.edit.start), min(layer.end, last.edit.end)
     return (first.to_out(start), last.to_out(end)) if end > start else None
+
+
+@dataclass(frozen=True)
+class Played:
+    """A part of the finished video in which a song is heard."""
+
+    start: float
+    end: float
+    song: Callable[[float], float]  # from a moment of the finished video to one of the file
+
+
+def songs_of(order: Arrangement, media_id: str) -> list[Played]:
+    """Where a song plays: as a clip, or as music or another sound."""
+    if not media_id:
+        return []
+    found = [Played(c.at, c.until, c.to_source) for c in order.clips if c.edit.media_id == media_id]
+    for layer in order.plan.layers:
+        if layer.type in ("music", "sound") and layer.enabled and layer.settings.media_id == media_id and (there := span(layer, order)):
+            found.append(Played(*there, lambda out, s=layer.settings.source_start - there[0]: out + s))
+    return sorted(found, key=lambda p: p.start)
 
 
 def mark_time(edit: Clip | Cut | LayerEdit, order: Arrangement, out: float) -> float | None:

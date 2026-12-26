@@ -176,7 +176,7 @@ def _written(view: View) -> int:
 
 
 def _has_words(settings: EffectSettings) -> bool:
-    return settings.kind in KINDS and "text" in KINDS[settings.kind].knobs and bool(settings.text.strip())
+    return settings.kind in KINDS and "text" in KINDS[settings.kind].knobs and bool(settings.text.strip()) and not settings.code  # the words of a song stay here
 
 
 def summary(view: View, pictures: int = 0) -> str:

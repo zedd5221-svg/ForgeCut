@@ -29,6 +29,7 @@ class Struck:
     place: tuple = ()  # in the stack
     id: str = ""  # of its layer
     step: float = 1 / 30  # seconds between two pictures
+    song: float | None = None  # where the song of a coding edit is now, in seconds of its file
 
     @property
     def needs_person(self) -> bool:
@@ -76,7 +77,7 @@ def on_picture(p: np.ndarray, one: Struck, person: np.ndarray | None = None, mot
         much = share
     if much <= 0:
         return p
-    out = together(p, kind.draw(p, s, Now(float(one.at), float(one.left), person, motion, one.past, (films or {}).get(one.id))), s.blend, min(1.0, much))
+    out = together(p, kind.draw(p, s, Now(float(one.at), float(one.left), person, motion, one.past, one.song, (films or {}).get(one.id))), s.blend, min(1.0, much))
     if person is not None and kind.sides and s.where != "all":
         out = masked(p, out, person if s.where == "person" else cv2.bitwise_not(person))
     return out
