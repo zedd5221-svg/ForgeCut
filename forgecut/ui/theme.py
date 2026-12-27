@@ -48,6 +48,7 @@ TRACKS = {
     "graphics": ("#E9DD6A", "#45411B"),
     "overlays": ("#D5DCE8", "#39414F"),
     "look": ("#8BD67F", "#28411F"),
+    "room": ("#C3D552", "#383F16"),
     "music": ("#5FC6D6", "#17393F"),
     "sounds": ("#E58CB4", "#472536"),
 }
@@ -104,6 +105,11 @@ QPushButton[segment="true"] {{ background: transparent; border: 1px solid {BORDE
 QPushButton[segment="true"]:hover {{ background: {HOVER}; color: {TEXT}; }}
 QPushButton[segment="true"]:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; }}
 QPushButton[segment="true"]:focus {{ border: 2px solid {ACCENT}; padding: 0 7px; min-height: 26px; }}
+
+QPushButton[page="true"] {{ background: {PANEL}; padding: 0 6px; color: {MUTED}; }}
+QPushButton[page="true"]:hover {{ background: {HOVER}; color: {TEXT}; }}
+QPushButton[page="true"]:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; font-weight: 600; }}
+QPushButton[page="true"]:focus {{ border: 2px solid {ACCENT}; padding: 0 5px; min-height: 30px; }}
 
 QLineEdit {{ background: {WINDOW}; border: 1px solid {BORDER_STRONG}; border-radius: 6px; padding: 0 8px; min-height: 32px;
   selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}

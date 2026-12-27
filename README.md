@@ -2,11 +2,11 @@
 
 An AI video editor for Windows. Every automatic edit is shown on a timeline, so you can fix any mistake by hand.
 
-ForgeCut is built one phase at a time. **Phases 1 to 10 work now:** import or download videos, pick a genre, make a finished video, a vertical reel or a wide film with one button, watch the agents edit it, fix everything by hand, ask an AI for changes, and export an MP4. The full plan is in [docs/SPEC.md](docs/SPEC.md).
+ForgeCut is built one phase at a time. **All 12 phases work now:** import or download videos, pick a genre, make a finished video, a vertical reel or a wide film with one button, watch the agents edit it, fix everything by hand, ask an AI for changes, turn a long video into shorts, put your brand on it, and export an MP4. The full plan is in [docs/SPEC.md](docs/SPEC.md).
 
 ## Start
 
-Double-click `ForgeCut.bat`.
+Double-click `ForgeCut.bat`. Or make the Windows program once (see [below](#make-the-exe)), and open `dist\ForgeCut\ForgeCut.exe`: it needs no Python and no FFmpeg.
 
 ![ForgeCut with the colors of a film](docs/phase10.png)
 
@@ -26,6 +26,24 @@ With an NVIDIA graphics card (2 GB or more), also run this. It downloads 1.3 GB,
 ```powershell
 .venv\Scripts\python -m pip install --no-cache-dir -r requirements-gpu.txt
 ```
+
+### Make the .exe
+
+This makes a folder `dist\ForgeCut` that needs no Python and no FFmpeg, for Windows 10 and 11. It takes about 5 minutes and tries the result by itself.
+
+```powershell
+.venv\Scripts\python -m pip install --no-cache-dir -r requirements-build.txt
+```
+
+```powershell
+.venv\Scripts\python tools\build_exe.py
+```
+
+- Add `--gpu` for the libraries that make speech faster with an NVIDIA card. The folder then has 3.0 GB in place of 1.3 GB.
+- Add `--zip` for one file that you can give to others.
+- Keep the whole folder together, in a place where you may save files, so not in Program Files. What ForgeCut saves for itself is in its folder `data`. A new build leaves that alone.
+- It starts with an empty `data`: to go on with your own genres, effects, settings and speech model, copy the folder `data` of this project into it.
+- Windows may warn that it doesn't know the program, because it is not signed: **More info**, then **Run anyway**.
 
 ## Shortcuts
 
@@ -104,6 +122,17 @@ Select a clip and press **Speed ramp…** in the Inspector, or put marks on **Sp
 - **Normal** is the blend mode: how a layer lies on the picture below it. The bar beside it is how solid it is, or its volume.
 - When an effect is selected, the next one you add lies on it, for the same time.
 
+## Camera and nulls
+
+These work as in Alight Motion and After Effects: layers get a depth, and a camera looks at them.
+
+![A camera that goes around the picture, with its marks in the graph](docs/camera.png)
+
+- **Camera:** choose **Add > Camera**, or the camera button in **Layers**. There are 16 ready-made moves, and one that stands still for your own marks. In the **Inspector** you change its place, angle, lens, focus, shake and motion blur.
+- **Depth:** select an effect or overlay and move it nearer or farther under **In the room**. What is near moves more than what is far, and what is out of focus gets blurry. **Stays on the screen** keeps the camera from moving a layer. Subtitles always stay.
+- **Null:** select a few layers and choose **Add > Null**. It is never seen in the video. Move, turn or resize it, and everything that follows it goes along. One null can follow another.
+- A layer that follows a null shows ↳ and its name in **Layers**. Right-click a layer and choose **Follow** to change that.
+
 ## Fusion
 
 **Fusion** (Ctrl+3) is for effects that you build yourself, from boxes with lines between them. The picture goes from **Video** to **Result**.
@@ -148,7 +177,14 @@ Select a video and press **Auto Edit**. It removes silences, filler words and re
 
 ## Genres
 
-A genre sets the cut speed, zooms, transitions, colors, subtitles, music and sounds together. There are seven now: Vlog, Hype Reel, Cinematic, Comedy, Horror, Tutorial and Paper Collage. Press **Genre…** in Auto Edit, or Ctrl+G for a video that is edited already.
+A genre sets the cut speed, zooms, transitions, colors, subtitles, music and sounds together. Press **Genre…** in Auto Edit, or Ctrl+G for a video that is edited already. There are 24:
+
+- **Social:** Vlog, Hype Reel, Comedy, Motivational, Storytime, Paper Collage
+- **Film:** Cinematic, Action, Horror, Romance, Drama, Documentary, Retro / VHS
+- **Topics:** Travel, Food, Gaming, Sports, Fashion / Beauty, Music Video, Event / Wedding
+- **Work and school:** Tutorial, Podcast / Interview, Product Ad, School Project
+
+![The gallery of genres](docs/genres.png)
 
 - Hold the mouse on a card to see it move. The star makes it a favorite.
 - **Suggest a genre** shows the three that fit your video best, and why.
@@ -159,12 +195,27 @@ A genre sets the cut speed, zooms, transitions, colors, subtitles, music and sou
 - What you change by hand always wins. Another genre leaves locked edits alone, and saves a version first.
 - Music that has a mood in its name or folder, such as `calm` or `dark`, is chosen for genres with that mood.
 
+## Extras
+
+All of this is in the menu **Extras**.
+
+- **Shorts from a long video:** ForgeCut finds the 3 to 10 best moments, each with a title and the reason. Play them, choose, and press **Make reels**: you get finished reels, projects to change later, or both. It works in the background. Right-click a video in the resources to start here too.
+- **Style templates:** save how your edit looks (genre, subtitles, colors, effects, music settings) and use it for other videos. A template is one small file that you can share.
+- **The style of a reel you like:** choose a reel that you like. ForgeCut measures how fast it cuts, how often it zooms, where its subtitles are and what its colors are, and makes a template of that. Nothing of its pictures, words or music is kept.
+- **My brand:** your logo and where it goes, your fonts and colors, an intro and an outro. Put it on an edit with one button, or turn on **My brand** in Auto Edit. After that it is an ordinary part of the edit, that you can move, trim or delete.
+- **Titles, caption and hashtags:** three titles, a caption and hashtags in the language of the video, made on this PC. With an AI service connected, it can write them too.
+- **Thumbnail:** the five clearest pictures of your edit. Choose one, write a few words, drag them where you want, and save a picture.
+- **Many videos at once:** put videos in a queue and use one template for all of them. A broken file doesn't stop the others.
+
+![The brand window](docs/brand.png)
+
 ## Effects
 
-There are 253 effects, 46 transitions and 12 ready-made Fusion effects. Press **F**, or **Add > Effect > See them all…**
+There are 302 effects, 46 transitions and 12 ready-made Fusion effects. Press **F**, or **Add > Effect > See them all…**
 
 ![All effects, tried on your own video](docs/effects.png)
 
+- **Studio** has the kind of effects that After Effects is known for: turbulent bend, shock wave, little planet, page turn, on a ball or a column, flies apart, burns away, green screen. Light rays, star glow, movie light streaks, trails and long shadow are in the other groups.
 - Every card shows the effect as a little film. On the right you see it on **your own video**, and it changes while you move the sliders. Hold the mouse on that picture to see your video without it.
 - **Every effect has its own settings:** strength, speed, size, colors, text, direction, and how it comes and goes. Most can be only on the person, or only behind the person.
 - **Save as my own…** keeps your settings as a new card under **My own**, for every video. The star makes a favorite.
@@ -179,10 +230,10 @@ Give ForgeCut a text, a video or a sound, and it makes an explainer video of it:
 
 ![A documentary made of a text](docs/documentary.png)
 
-1. **Choose a template**, or leave it to chance. Then **paste a text**, or choose **A video or a sound**. A text is read aloud by a voice on this PC. In a video with a speaker, the pictures come over the strongest sentences, and the speaker is seen in between.
-2. Press **Make my documentary**. Every sentence becomes a scene: "from Manila to Acapulco" is a route on a map, "12% of the people" is 12 of 100 dots, and three years with numbers are a chart.
+1. **Choose a template**, or leave it to chance. Then **paste a text**, or choose **A video or a sound**. You can also drop a file on the window. A text is read aloud by a voice on this PC. In a video with a speaker, the pictures come over the strongest sentences, and the speaker is seen in between.
+2. Press **Make my documentary**. The page **Look** has the template, colors, maps and scenes, and **Extras** has the title, subtitles, your pictures, music and sounds. Every sentence becomes a scene: "from Manila to Acapulco" is a route on a map, "12% of the people" is 12 of 100 dots, and three years with numbers are a chart.
 3. **Click a scene** on the right to show it in another way, change its words, or choose your own picture for it. **Make another one** gives other scenes for the same words.
-4. Press **Use it**. Every map, page, chart, label, sound and subtitle is now a layer of its own on the timeline.
+4. Press **Put it on the timeline**. You see the agents build it scene by scene. Every map, page, chart, label, sound and subtitle is then a layer of its own.
 
 ### Templates
 
@@ -214,16 +265,30 @@ A song becomes a video in which its words are typed as code, at the moment they 
 
 ![A song typed as code](docs/coding.png)
 
-1. Choose a song. ForgeCut listens to it: the words, the beat, and which part is the strongest.
+1. Choose a song, or drop one on the window. ForgeCut listens to it: the words, the beat, and which part is the strongest.
 2. Correct the words, or paste the right ones, and press **Fit to the song**. Then every word is typed when it is sung. This is the best way to a video that is in sync, because words in a song are often heard wrong.
 3. Press **Make another one** until you like it. Each one has another programming language, colors, camera, background and lines. With the arrows you go back to an earlier one.
-4. Press **Use it**: as a new video, after your video, over it, or instead of it.
+4. Choose where it goes (as a new video, after your video, over it, or instead of it) and press **Put it on the timeline**. You see the agents type it line by line.
 
 - **What you choose stays, the rest is a surprise:** 12 languages such as Python, TypeScript and SQL, colors (also your own), how the camera moves, what is behind the code, the font, and sliders for how close, glow, blur, how much it feels the beat, and errors and menus.
 - **Every line can be changed:** click it on the right to write other code, move it in time, or give it an error, a menu or a mark.
 - It stays with the song when you cut, move or speed up the song. Select it on the timeline to open it again, or to make another one, in the **Inspector**.
 - A song without words is typed on its beat.
 - Use only music that you may use.
+
+## Shapes
+
+**Add > Shape** puts a rectangle, circle, star, arrow, line, speech bubble or another shape over your video. **Ready to use** has little animations made of them, such as a circle drawn around something, or a circle that becomes a star.
+
+![Shapes](docs/shapes.png)
+
+- **On the preview:** drag it, its corners or its sides. The round handle turns it. Hold **Shift** to keep its form, and **Alt** to change it from its middle. A line has a handle at each end.
+- **Draw your own:** with **Draw with the pen…** you click for points and drag for bends. **Enter**, a double-click, or a click on the first point ends it, **Backspace** takes the last point away, and **Esc** stops. With **Draw freely…** you hold the mouse button and draw.
+- **Change its points** (in the Inspector) works for every shape. Drag a point, click the line to add one, double-click a point to make it round or sharp, and right-click it for more.
+- **In the Inspector:** one color, two colors or no fill, a line that is solid, dashed, dotted or drawn by hand, arrow tips, round corners, shadow, glow, and how it comes and goes.
+- **Movement:** almost every setting can have marks, also width, height and corners. For a line that draws itself, put marks on **Drawn to**. With **Turns into**, one shape becomes another between two marks.
+- **Your own picture or clip inside:** drop it on the shape in the preview, or choose **Your picture or clip** under **Filled with**.
+- Shapes are effects, so they also work with **Layers**, blend modes, nulls, the camera and **Fusion**, and you can save your own.
 
 ## Titles, motion graphics and 3D
 
@@ -246,11 +311,11 @@ Auto Edit puts pictures of what is said over the video, beside the face and not 
 - You can also drop a picture on the timeline or the preview, on a stand-in to replace it.
 - Select an overlay to drag it, make it larger with a corner, or change it in the **Inspector**. There are 11 looks (such as a polaroid, a phone or neon), 15 ways to come and go, and 12 ways to move while it is there, each with sliders.
 - **Edits > Problems** lists the stand-ins that are left. You can keep them: they are exported like any other picture.
-- It knows the names of common things in English and Tagalog. Horror and Cinematic have no overlays.
+- It knows the names of common things in English and Tagalog. Quiet genres such as Horror, Drama and Cinematic have no overlays.
 
 ## The agents
 
-While an edit is made, you see the agents work on the timeline. **Pause**, **Stop**, **Skip** and the speed are on the left. You can work at the same time: they leave alone what you change. **Agents** in the menu turns this off or makes it calmer. **Replay** shows it again and can save it as a video.
+While an edit is made, you see the agents work on the timeline. That goes for Auto Edit, edits of the AI, coding edits and documentaries. **Pause**, **Stop**, **Skip** and the speed are on the left. You can work at the same time: they leave alone what you change. **Agents** in the menu turns this off or makes it calmer. **Replay** shows it again and can save it as a video.
 
 ## AI (optional)
 
@@ -277,7 +342,7 @@ ForgeCut keeps a copy of unsaved work every minute. If it stops unexpectedly, it
 
 ## Export
 
-Press **Export** and choose a size. The video is saved as an MP4. Subtitles can be on the video, in a separate `.srt` file, or both. Your graphics card is used when it works, and otherwise the processor.
+Press **Export** and choose what it is for: **Same as my edit**, **TikTok, Reels and Shorts**, **YouTube 1080p**, **YouTube 4K**, or **Custom** with your own size, frame rate and quality. You can export all of it, or only a part. ForgeCut looks for problems first, checks the free space, and shows how long it takes. The video is saved as an MP4. Subtitles can be on the video, in a separate `.srt` file, or both. Your graphics card is used when it works, and otherwise the processor.
 
 ## Good to know
 

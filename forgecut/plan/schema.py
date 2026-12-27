@@ -194,9 +194,25 @@ class Cut(Edit):
 # The layers
 
 
+class Follow(Model):
+    """The null that a layer follows, and how that null was when the layer began to follow it. The layer moves as
+    much as the null did since then, so nothing jumps at the moment they are tied together."""
+
+    id: str = Field(max_length=64)
+    x: float = 0.5
+    y: float = 0.5
+    size: float = Field(default=1, gt=0)
+    turn: float = 0
+    depth: float = 0
+    tilt_x: float = 0
+    tilt_y: float = 0
+
+
 class Layer(Edit):
     clip_id: str | None = None
     level: float | None = Field(default=None, ge=-1000, le=1000, description="Its place in the stack. Higher is on top. None is the normal place of its type, see `stack.py`")
+    follows: Follow | None = Field(default=None, description="A null. When it is gone or turned off, the layer stays where it is by itself")
+    flat: bool = Field(default=False, description="It stays on the screen: the camera doesn't move it")
 
 
 class ZoomSettings(Moving):
@@ -331,10 +347,28 @@ class Bars(Layer):
     settings: BarsSettings = BarsSettings()
 
 
+DEPTH = "How far behind the usual place it is, in short sides of the video. Below 0 it is nearer to us"
+Depth = Annotated[float, Field(ge=-1.8, le=12)]
+Tilt = Annotated[float, Field(ge=-85, le=85)]
+
+
+class PathPoint(Model):
+    """A point of a shape that the user drew. The box of the shape goes from -1 to 1, and `y` goes down. The handles are
+    counted from the point: without them there is a corner."""
+
+    x: float = Field(ge=-20, le=20)
+    y: float = Field(ge=-20, le=20)
+    in_x: float = Field(default=0, ge=-20, le=20, description="The handle towards the point before")
+    in_y: float = Field(default=0, ge=-20, le=20)
+    out_x: float = Field(default=0, ge=-20, le=20, description="The handle towards the next point")
+    out_y: float = Field(default=0, ge=-20, le=20)
+
+
 class EffectSettings(Moving):
     """A video effect. What each kind does, which of these settings it uses and how they are called is in `fx/`."""
 
-    MOVES = ("strength", "amount", "size", "angle", "x", "y", "move_x", "move_y", "zoom", "tilt_x", "tilt_y", "turn_x", "turn_y", "blur", "opacity")
+    MOVES = ("strength", "amount", "size", "angle", "x", "y", "move_x", "move_y", "zoom", "tilt_x", "tilt_y", "turn_x", "turn_y", "blur", "opacity", "depth",
+             "wide", "high", "corner", "border", "begin", "until", "shift", "morph", "shadow", "glow")  # fmt: skip
 
     kind: str = Field(default="glitch", pattern=r"^[a-z0-9_]{1,40}$")
     where: Literal["all", "person", "behind"] = Field(default="all", description="person: only on the person. behind: on everything but the person")
@@ -342,7 +376,7 @@ class EffectSettings(Moving):
     speed: Fraction = 0.5
     size: Fraction = 0.5
     amount: Fraction = 0.5
-    angle: float = Field(default=0, ge=-180, le=180, description="Degrees")
+    angle: float = Field(default=0, ge=-3600, le=3600, description="Degrees")
     x: Fraction = 0.5
     y: Fraction = 0.5
     color: HexColor = "#FFFFFF"
@@ -368,6 +402,23 @@ class EffectSettings(Moving):
     edge: Literal["black", "mirror", "stretch", "blur"] = Field(default="black", description="What is seen where the picture moved away")
     opacity: Fraction = 1
     blend: Blend = Field(default="normal", description="How it comes together with the picture below it")
+    depth: Depth = Field(default=0, description="For what is drawn over the picture, such as a title. " + DEPTH)
+    wide: float = Field(default=0.5, ge=0, le=6, description="Of a shape, as a share of the short side of the video")
+    high: float = Field(default=0.5, ge=0, le=6)
+    corner: Fraction = Field(default=0, description="How round the corners of a shape are")
+    count: float = Field(default=5, ge=3, le=24, description="How many corners a polygon or a star has")
+    border: float = Field(default=0.02, ge=0, le=0.5, description="How wide the line around a shape is, as a share of the short side")
+    line: str = Field(default="", pattern=r"^[a-z0-9_]{0,30}$", description="How that line looks")
+    tip: str = Field(default="", pattern=r"^[a-z0-9_]{0,30}$", description="What is at the ends of an open line")
+    begin: Fraction = Field(default=0, description="Where the line begins, as a share of its length")
+    until: Fraction = Field(default=1, description="And where it ends")
+    shift: float = Field(default=0, ge=-50, le=50, description="How far both are moved along the line. 1 is once around")
+    becomes: str = Field(default="", pattern=r"^[a-z0-9_]{0,30}$", description="The other shape that it turns into")
+    morph: Fraction = Field(default=1, description="How far it has turned into that shape")
+    shadow: Fraction = 0
+    glow: Fraction = 0
+    path: tuple[PathPoint, ...] = Field(default=(), max_length=300, description="A shape that the user drew with the pen")
+    closed: bool = Field(default=True, description="Whether that one goes back to its first point")
     comp: "Comp | None" = Field(default=None, description="For the kind fusion: what it is made of")
     code: "CodeSong | None" = Field(default=None, description="For the kind coding: what is typed. Without it, the text is typed")
 
@@ -593,7 +644,7 @@ class OverlaySettings(Moving):
     """A picture or a clip that lies over the video. Without a file it is a stand-in: a drawing of the same thing,
     until the user puts a file of their own there."""
 
-    MOVES = ("x", "y", "size", "turn", "opacity", "shadow", "edge", "loop_strength")
+    MOVES = ("x", "y", "size", "turn", "opacity", "shadow", "edge", "loop_strength", "depth", "tilt_x", "tilt_y")
 
     media_id: str = Field(default="", max_length=64, description="The picture or the clip. Empty for a stand-in")
     shows: str = Field(default="", max_length=60, description="What it is a picture of, such as coffee")
@@ -605,6 +656,9 @@ class OverlaySettings(Moving):
     y: float = Field(default=0.3, ge=-1, le=2)
     size: float = Field(default=0.42, ge=0.08, le=2, description="Its longest side, compared with the short side of the video")
     turn: float = Field(default=0, ge=-180, le=180, description="Degrees")
+    depth: Depth = Field(default=0, description=DEPTH)
+    tilt_x: Tilt = Field(default=0, description="Degrees. The top goes away from us")
+    tilt_y: Tilt = Field(default=0, description="Degrees. The right side goes away from us")
     enter: Way = Field(default="pop", description="How it comes. See `graphics/moves.py`")
     leave: Literal["same", Way] = Field(default="same", description="How it goes")
     come: float = Field(default=0.26, ge=0.05, le=3, description="Seconds in which it comes")
@@ -618,6 +672,10 @@ class OverlaySettings(Moving):
     edge: float = Field(default=1, ge=0, le=3, description="How wide the edge around it is. 1 is normal for its look")
     edge_color: HexColor = "#FFFFFF"
     mirror: bool = Field(default=False, description="Left and right are changed")
+    key: bool = Field(default=False, description="Green screen: the parts of the file in `key_color` are taken out")
+    key_color: HexColor = "#00B140"
+    key_amount: Fraction = Field(default=0.4, description="How far from that color it may be")
+    key_soft: Fraction = 0.3
     source_start: Seconds = Field(default=0, description="Where a clip starts. After its end the last picture stays")
     label: bool = Field(default=False, description="Whether its word is written below it. On a stand-in it always is")
     color: HexColor = Field(default="#FFD93B", description="Of the stand-in, and of its word")
@@ -631,6 +689,64 @@ class OverlaySettings(Moving):
 class Overlay(Layer):
     type: Literal["overlay"] = "overlay"
     settings: OverlaySettings = OverlaySettings()
+
+
+# A null, and the camera. `render/room.py` has the rules of the room in which everything stands
+
+
+class NullSettings(Moving):
+    """Something that is never seen. Other layers follow it: they move, grow and turn around it together."""
+
+    MOVES = ("x", "y", "size", "turn", "depth", "tilt_x", "tilt_y", "wiggle")
+
+    name: str = Field(default="Null", max_length=40)
+    x: float = Field(default=0.5, ge=-2, le=3, description="Its place, as a share of the video. What follows it turns around this place")
+    y: float = Field(default=0.5, ge=-2, le=3)
+    size: float = Field(default=1, ge=0.02, le=20)
+    turn: float = Field(default=0, ge=-3600, le=3600, description="Degrees")
+    depth: Depth = Field(default=0, description=DEPTH)
+    tilt_x: Tilt = Field(default=0, description="Degrees. The top goes away from us")
+    tilt_y: Tilt = Field(default=0, description="Degrees. The right side goes away from us")
+    wiggle: Fraction = Field(default=0, description="Moves around its place by chance")
+    wiggle_speed: Fraction = 0.35
+    seed: int = Field(default=0, ge=0, le=9999)
+
+
+class Null(Layer):
+    type: Literal["null"] = "null"
+    settings: NullSettings = NullSettings()
+
+
+class CameraSettings(Moving):
+    """Looks at the video and everything that lies over it, but not at the subtitles. What is farther away moves less."""
+
+    MOVES = ("x", "y", "z", "zoom", "turn", "tilt_x", "tilt_y", "focus", "blur", "shake", "behind")
+
+    move: str = Field(default="", pattern=r"^[a-z0-9_]{0,30}$", description="The ready-made move that it started as")
+    x: float = Field(default=0.5, ge=-3, le=4, description="The place it is in front of, as a share of the video")
+    y: float = Field(default=0.5, ge=-3, le=4)
+    z: float = Field(default=0, ge=-10, le=12, description="How far forward it is, in short sides of the video. It passes what is nearer")
+    zoom: float = Field(default=1, ge=0.1, le=12, description="Closer by the lens only: everything grows the same")
+    turn: float = Field(default=0, ge=-3600, le=3600, description="Degrees")
+    tilt_x: Tilt = Field(default=0, description="Degrees. It looks from higher up")
+    tilt_y: Tilt = Field(default=0, description="Degrees. It looks from the right")
+    way: Literal["orbit", "head"] = Field(default="orbit", description="orbit: it goes around what it looks at. head: it stays where it is and looks around")
+    lens: float = Field(default=50, ge=12, le=300, description="Millimeters. A short one shows more depth")
+    behind: float = Field(default=1.0, ge=0, le=12, description="How far behind everything else the video is. It keeps its size")
+    focus: Depth = Field(default=0, description="The depth that is sharp")
+    blur: Fraction = Field(default=0, description="How soft everything is that is not at that depth")
+    shake: Fraction = 0
+    shake_speed: Fraction = 0.4
+    seed: int = Field(default=0, ge=0, le=9999)
+    trail: Fraction = Field(default=0.35, description="Motion blur of a quick move")
+    edge: Literal["mirror", "stretch", "black"] = Field(default="mirror", description="What is seen beside the video")
+    come: float = Field(default=0, ge=0, le=20, description="Seconds in which it goes to its place")
+    go: float = Field(default=0, ge=0, le=20)
+
+
+class Camera(Layer):
+    type: Literal["camera"] = "camera"
+    settings: CameraSettings = CameraSettings()
 
 
 class SoundSettings(Moving):
@@ -671,9 +787,9 @@ class Cleanup(Layer):
 
 VideoEdit = Annotated[Clip | Cut, Field(discriminator="type")]
 LayerEdit = Annotated[
-    Zoom | Reframe | Transition | Effect | Caption | Graphic | Overlay | Color | Bars | Sound | Music | Cleanup, Field(discriminator="type")
+    Zoom | Reframe | Transition | Effect | Caption | Graphic | Overlay | Color | Bars | Null | Camera | Sound | Music | Cleanup, Field(discriminator="type")
 ]
-OWN_LENGTH = ("sound", "graphic", "overlay", "effect")  # these start in source seconds, and last in seconds of the finished video
+OWN_LENGTH = ("sound", "graphic", "overlay", "effect", "null", "camera")  # these start in source seconds, and last in seconds of the finished video
 WITH_FILE = ("sound", "music", "overlay")  # these can have a file of their own
 
 
@@ -700,12 +816,13 @@ class Tracks(Model):
     graphics: Track = Track()
     overlays: Track = Track()
     look: Track = Track()
+    room: Track = Track()
     music: Track = Track()
     sounds: Track = Track()
 
 
 TRACK_OF = {
-    "clip": "video", "cut": "video", "zoom": "effects", "reframe": "effects", "transition": "transitions", "effect": "fx", "graphic": "graphics", "overlay": "overlays", "color": "look", "bars": "look",
+    "clip": "video", "cut": "video", "zoom": "effects", "reframe": "effects", "transition": "transitions", "effect": "fx", "graphic": "graphics", "overlay": "overlays", "color": "look", "bars": "look", "null": "room", "camera": "room",
     "caption": "subtitles", "cleanup": "voice", "music": "music", "sound": "sounds",
 }  # fmt: skip
 

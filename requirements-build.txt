@@ -1,0 +1,2 @@
+# Only for making the Windows program: see "Make the .exe" in README.md
+pyinstaller>=6.11,<7

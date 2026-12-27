@@ -6,6 +6,7 @@ same edits.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from ..analysis.result import Analysis
 from ..captions.look import look_for, look_of, style_of
@@ -13,7 +14,8 @@ from ..captions.shown import shown_captions
 from ..plan.layers import settle
 from ..genres.genre import CLEAN, Genre
 from ..plan.effects import set_cleanup, set_layers, with_shape
-from ..plan.schema import TRACK_OF, WHOLE, Agent, CaptionSettings, Clip, ClipSettings, Cut, CutSettings, EditPlan, GenreUse, Kept, LayerEdit, MadeBy
+from ..plan.brand import apart, together
+from ..plan.schema import TRACK_OF, WHOLE, Agent, CaptionSettings, CleanupSettings, Clip, ClipSettings, Cut, CutSettings, EditPlan, GenreUse, Kept, LayerEdit, MadeBy
 from ..plan.timing import Arrangement, format_of, pages_of, passage_of, plays
 from ..project.model import MediaItem
 from .beat import beats_in, on_the_beat
@@ -27,6 +29,9 @@ from .graphics import add_graphics, open_close
 from .overlays import Own, add_overlays
 from .reframe import format_for, paths_for, with_bars
 from .subtitles import make_captions
+
+if TYPE_CHECKING:
+    from ..extras.brand import Kit
 
 TARGETS = (15, 30, 60, 90)
 FITTED = "Outside the best"  # how the reason of a cut starts that was made to fit a length
@@ -54,6 +59,9 @@ class Options:
     own: tuple[Own, ...] = ()  # the pictures and clips of the user, for the overlays
     genre: Genre | None = None  # the feeling. None is like Clean, and doesn't change what the edit remembers
     use: GenreUse | None = None  # how the edit remembers it
+    words: Callable[[dict, bool], dict] | None = None  # the exact look of the subtitles, from a style template: gets the look and whether the video is tall
+    cleaning: CleanupSettings | None = None  # how the sound is cleaned. None is as usual
+    brand: "Kit | None" = None  # the brand of the user goes on it. One that is there already stays, also without this
 
     @property
     def feel(self) -> Genre:
@@ -88,7 +96,19 @@ class _Region:
 
 def auto_edit(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, Analysis], options: Options, fits: Fits,
               dictionary: dict[str, str] | None = None) -> EditPlan:  # fmt: skip
-    """`plan` must have at least one clip; `media` and `found` cover every file in it."""
+    """`plan` must have at least one clip; `media` and `found` cover every file in it. The intro and the outro of the brand are never cut."""
+    plan, brand = apart(plan)
+    if not plan.video:
+        return together(plan, brand)
+    plan = _auto_edit(plan, media, found, options, fits, dictionary)
+    if options.brand and playing_clips(plan):
+        from ..extras.brand import branded
+
+        return branded(plan, media, options.brand)
+    return together(plan, brand)
+
+
+def _auto_edit(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, Analysis], options: Options, fits: Fits, dictionary: dict[str, str] | None) -> EditPlan:
     old, before_use, feel, scare = plan.layers, plan.genre, options.feel, None
     if not plan.tracks.video.locked:
         plan = plan.changed(video=unslowed(plan.video))
@@ -132,6 +152,10 @@ def auto_edit(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, Anal
         if options.keep_manual and not (options.genre and options.use != before_use):  # also the font, size and colors the user gave this style
             before = (l.settings for l in old if l.type == "caption" and not l.locked and l.settings.style == options.style)
             look = next((look_of(settings) for settings in before), look)
+        if options.words:
+            look = options.words(look, shape.height > shape.width)
+        if options.brand:
+            look |= options.brand.brand.look
         example = CaptionSettings.model_construct(**look, words=())
         captions = make_captions(plan.video, found, look, lambda texts: fits(texts, example, shape.width, shape.height), style_of(options.style).most_words,
                                  dictionary, tuple(l for l in layers if l.type == "caption"))  # fmt: skip
@@ -213,7 +237,7 @@ def _with_effects(plan: EditPlan, media: dict[str, MediaItem], found: dict[str, 
     if options.music and not tracks.music.locked and not any(l.type == "music" for l in plan.layers):
         plan = add_music(plan, options.music, feel.music.volume, feel.music.duck)
     if options.cleanup and not tracks.voice.locked and not any(l.type == "cleanup" for l in plan.layers) and any(media[e.media_id].has_audio for e in plan.video):
-        plan, _ = set_cleanup(plan, {}, made_by=MadeBy.AUTO, agent=Agent.SOUND, reason="Clearer speech, at a normal loudness", locked=False)
+        plan, _ = set_cleanup(plan, options.cleaning.model_dump() if options.cleaning else {}, made_by=MadeBy.AUTO, agent=Agent.SOUND, reason="Clearer speech, at a normal loudness", locked=False)
     return plan
 
 

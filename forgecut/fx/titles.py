@@ -9,7 +9,7 @@ from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainterPath, QPolygo
 
 from .kinds import effect
 from .letters import rows_in, sheet
-from .moves import back, both, bounce, clamp, coming, out, spring, staying
+from .moves import both, bounce, clamp, coming, out, spring, staying
 from .tools import between, dice, masked, pace, screen, soft, solid, unit, wobble
 from .writing import HEAVY, PLAIN, Pose, Sign, clear, drawn_until, ink_on, lay, pen, text_in
 

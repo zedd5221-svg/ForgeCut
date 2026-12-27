@@ -14,11 +14,11 @@ from PySide6.QtGui import QColor, QPainterPath, QPen, QPolygonF
 
 from .cards import _inside
 from .kinds import effect
-from .letters import EMOJI, Amount, amount_in, drawing, rows_in
+from .letters import Amount, amount_in, drawing, rows_in
 from .maps import CAPS
 from .moves import both, clamp, coming, out, spring, staying
-from .tools import between, bgr, clouds, dice, grey, inked, screen, solid, specks, three, times, two_colors, unit, view
-from .writing import PLAIN, Pose, Text, _rows, clear, drawn_until, ink_on, lay, pen, text_at, wrapped
+from .tools import between, clouds, dice, grey, inked, screen, solid, specks, three, two_colors, unit, view
+from .writing import PLAIN, Pose, Text, _rows, clear, drawn_until, ink_on, lay, pen, wrapped
 
 INK, PAPER, RED, YELLOW = "#15171C", "#F3EFE6", "#E0342B", "#FFD52E"
 SERIF, SLAB = "Georgia", "Rockwell"

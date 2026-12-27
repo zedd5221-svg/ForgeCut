@@ -4,16 +4,21 @@ from dataclasses import dataclass
 
 from ..fx import name_of
 from ..fx.passing import KINDS as PASSINGS
-from .schema import CleanupSettings, Clip, ClipSettings, ColorSettings, Crop, Cut, EditPlan, EffectSettings, Format, GraphicSettings, LayerEdit, MadeBy, OverlaySettings
+from ..fx.shapes import called
+from .brand import INTRO, OUTRO, is_brand
+from .cameras import MOVES as CAMERA_MOVES
+from .schema import CameraSettings, CleanupSettings, Clip, ClipSettings, ColorSettings, Crop, Cut, EditPlan, EffectSettings, Format, GraphicSettings, LayerEdit, MadeBy, OverlaySettings
 from .timing import Arrangement, plays, span
 
 KINDS = {
     "cut": "Cuts", "clip": "Clips", "caption": "Subtitles", "zoom": "Zooms", "reframe": "Framing",
     "music": "Music", "sound": "Sound effects", "cleanup": "Sound cleanup", "transition": "Transitions", "effect": "Effects", "graphic": "Graphics", "overlay": "Overlays", "color": "Colors", "bars": "Letterbox",
+    "camera": "Camera", "null": "Nulls",
 }  # fmt: skip
 KINDS_ONE = {
     "cut": "Cut", "clip": "Clip", "caption": "Subtitle", "zoom": "Zoom", "reframe": "Framing",
     "music": "Music", "sound": "Sound effect", "cleanup": "Sound cleanup", "transition": "Transition", "effect": "Effect", "graphic": "Graphic", "overlay": "Overlay", "color": "Color", "bars": "Letterbox",
+    "camera": "Camera", "null": "Null",
 }  # fmt: skip
 CUT_NAMES = {
     "silence": "Silence", "pause": "Long pause", "filler": "Filler word", "repeat": "Repeated words", "mistake": "Mistake",
@@ -140,7 +145,13 @@ def effect_text(settings: EffectSettings) -> str:
         return settings.text or "Fusion effect"
     if settings.code:
         return f"{name_of(settings.kind)} of “{settings.code.title or 'a song'}”"
-    return ", ".join(part for part in (name_of(settings.kind), WHERE[settings.where]) if part)
+    return ", ".join(part for part in (called(settings) if settings.kind == "shape" else name_of(settings.kind), WHERE[settings.where]) if part)
+
+
+def camera_text(settings: CameraSettings) -> str:
+    if settings.move in CAMERA_MOVES and settings.move != "free":
+        return f"Camera, {CAMERA_MOVES[settings.move].name.lower()}"
+    return "Camera, moves" if settings.curves else "Camera"
 
 
 def shape_text(shape: Format | None) -> str:
@@ -174,6 +185,10 @@ def layer_text(layer: LayerEdit, names: dict[str, str], first: bool = False) -> 
         return transition_text(settings.kind, settings.at, layer.end - layer.start, first)
     if layer.type == "bars":
         return f"Black bars, {settings.ratio:g}:1"
+    if layer.type == "null":
+        return settings.name.strip() or "Null"
+    if layer.type == "camera":
+        return camera_text(settings)
     return color_text(settings)
 
 
@@ -181,7 +196,8 @@ def edit_text(edit: Clip | Cut | LayerEdit, names: dict[str, str]) -> str:
     if edit.type == "cut":
         return cut_text(edit)
     if edit.type == "clip":
-        return clip_text(edit.settings)
+        own = {INTRO: "Your intro", OUTRO: "Your outro"}.get(edit.reason, "")
+        return clip_text(edit.settings) if not own else own if edit.settings == ClipSettings() else f"{own}, {clip_text(edit.settings)}"
     return layer_text(edit, names)
 
 
@@ -192,7 +208,7 @@ def edit_rows(plan: EditPlan, names: dict[str, str]) -> list[EditRow]:
     rows, at = [], 0.0
     for edit in plan.video:
         placed = order.clip(edit.id)
-        if edit.type == "cut" or not edit.enabled or edit.settings != ClipSettings():
+        if edit.type == "cut" or not edit.enabled or edit.settings != ClipSettings() or is_brand(edit):
             rows.append(EditRow(edit.id, edit.type, at, edit_text(edit, names), edit.made_by, edit.reason, edit.enabled, edit.locked, placed.until if placed else at))
         if placed:
             at = placed.until
@@ -245,6 +261,6 @@ def reviewable(plan: EditPlan, again: bool = False) -> list[tuple[str, ...]]:
     if now:
         stops.append((order.length, tuple(now)))
     for layer in plan.layers:
-        if layer.type in ("zoom", "transition", "effect", "graphic", "overlay", "color", "bars", "sound", "music") and new(layer) and (layer.clip_id is None or order.clip(layer.clip_id)):
+        if layer.type in ("zoom", "transition", "effect", "graphic", "overlay", "color", "bars", "null", "camera", "sound", "music") and new(layer) and (layer.clip_id is None or order.clip(layer.clip_id)):
             stops.append((when(plan, layer.id), (layer.id,)))
     return [ids for _, ids in sorted(stops, key=lambda stop: stop[0])]

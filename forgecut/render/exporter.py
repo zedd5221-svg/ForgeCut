@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from ..core.paths import app_dir, temp_dir
-from ..core.process import Run, python_exe
+from ..core.process import Run, program
 from ..plan.schema import new_id
 from .worker import ExportJob
 
@@ -23,7 +23,7 @@ def new_folder() -> Path:
 
 
 def worker_command(job_file: Path) -> list[str]:
-    return [python_exe(), "-X", "utf8", "-u", "-m", "forgecut.render.worker", str(job_file)]
+    return program("forgecut.render.worker", str(job_file))
 
 
 def megabits(width: int, height: int, fps: float) -> float:

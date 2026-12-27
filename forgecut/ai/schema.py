@@ -12,10 +12,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..fx import KINDS as EFFECTS
 from ..fx.kinds import DRAWN
+from ..fx.shapes import SHAPES, WAYS as SHAPE_WAYS
+from ..plan.cameras import MOVES as CAMERA_MOVES
 from ..plan.schema import OverlayLook, TransitionKind
 
 FOR_A_FILE = ("logo_3d", "model_3d")  # only the user can choose the file they show
-EffectKind = Literal[tuple(k for k in EFFECTS if k not in FOR_A_FILE)]
+DRAWN_SHAPE = Literal[tuple(k for k in SHAPES if k != "own")]
+ShapeWay = Literal[tuple(SHAPE_WAYS)]
+CameraMove = Literal[tuple(k for k in CAMERA_MOVES if k != "free")]
+EffectKind = Literal[tuple(k for k in EFFECTS if k not in (*FOR_A_FILE, "shape"))]  # `AddShape` makes the shapes
 CutKind = Literal["silence", "filler", "repeat", "mistake", "boring", "off_topic", "other"]
 
 
@@ -142,6 +147,39 @@ def kinds_with_words() -> str:
     return f"titles of 1 to 3 short lines: {', '.join(titles)}. With a text of their own: {', '.join(own)}"
 
 
+class AddShape(_Op):
+    """Draw a shape over the video, such as a circle around something, an arrow that points at it, or a band behind a title."""
+
+    op: Literal["draw"]
+    shape: DRAWN_SHAPE
+    look: Literal["filled", "line", "both"] = Field(description="line: only its outline, so what is inside can be seen. line, wave, arc and check are always a line")
+    color: str = Field(description="#RRGGBB")
+    x: float = Field(description="its middle, 0 to 1 from the left")
+    y: float = Field(description="its middle, 0 to 1 from the top")
+    width: float = Field(description="share of the short side of the video: 0.2 is small, 0.6 is large")
+    height: float
+    turn: float = Field(description="degrees to the right. An arrow and a line point to the right when it is 0")
+    way: ShapeWay = Field(description="how it comes. draw: its line is drawn, best for a line")
+    line: int = Field(description="number of the line where it starts, or 0 to use start")
+    words: str = Field(description="the exact words of that line where it starts, or empty for the start of the line")
+    start: float = Field(description="seconds of the finished video as shown, only used when line is 0")
+    seconds: float = Field(description="how long it stays: 1.5 to 5 is normal")
+    reason: str
+
+
+class AddCamera(_Op):
+    """A camera that moves through the depth: the titles and pictures are in front, and the video is behind them."""
+
+    op: Literal["camera"]
+    move: CameraMove = Field(description="what it does is in its name. rack_focus: first the video is sharp, then what lies in front. whip, hit and quake are quick")
+    line: int = Field(description="number of the line where it starts, or 0 to use start")
+    words: str = Field(description="the exact words of that line where it starts, or empty for the start of the line")
+    start: float = Field(description="seconds of the finished video as shown, only used when line is 0")
+    seconds: float = Field(description="how long it moves: 0.6 to 1.5 for whip, hit, quake and roll_in, 3 to 8 for the others, or 0 for the whole video")
+    strength: float = Field(description="0 to 1. 0.5 is normal")
+    reason: str
+
+
 class AddGraphic(_Op):
     """Torn paper that moves into the picture, with big words on it."""
 
@@ -207,7 +245,7 @@ class ChangeEffects(_Op):
     """Change or delete effects that are there: the ones in the EFFECTS list."""
 
     op: Literal["effects"]
-    kind: Literal["zoom", "transition", "effect", "graphic", "overlay", "color", "bars", "sound", "music", "cleanup"]
+    kind: Literal["zoom", "transition", "effect", "graphic", "overlay", "color", "bars", "null", "camera", "sound", "music", "cleanup"]
     numbers: list[int] = Field(description="numbers from the EFFECTS list, or empty for all of this kind")
     setting: Literal["delete", "off", "on", "strength", "seconds", "volume", "duck"]
     value: float = Field(description="strength of zooms: 1 to 4, and of video effects: 0 to 1. seconds: how long transitions and video effects take, 0.1 to 5. volume of music and sounds: 0 to 4. duck: 0 to 1, how much quieter music gets under speech. Otherwise 0")
@@ -221,7 +259,7 @@ class SetShape(_Op):
 
 
 Op = Annotated[
-    CutLines | CutTime | BringBack | MoveLines | SetClips | FixText | Subtitles | SubtitleLook | AddZoom | AddTransition | AddEffect | AddGraphic | AddOverlay | SetColors | AddSoundEffect | AddMusic | CleanSound | ChangeEffects | SetShape,
+    CutLines | CutTime | BringBack | MoveLines | SetClips | FixText | Subtitles | SubtitleLook | AddZoom | AddTransition | AddEffect | AddShape | AddCamera | AddGraphic | AddOverlay | SetColors | AddSoundEffect | AddMusic | CleanSound | ChangeEffects | SetShape,
     Field(discriminator="op"),
 ]
 
@@ -234,10 +272,14 @@ class AIEdit(_Op):
 KEEP = {"type", "properties", "items", "enum", "anyOf", "description", "required", "additionalProperties"}
 
 
-@cache
 def answer_schema() -> dict:
+    return schema_of(AIEdit)
+
+
+@cache
+def schema_of(kind: type[BaseModel]) -> dict:
     """As plain JSON schema that every service accepts: no references, no limits, every field needed."""
-    whole = AIEdit.model_json_schema()
+    whole = kind.model_json_schema()
     parts = whole.pop("$defs", {})
 
     def plain(part, inside: bool = False):

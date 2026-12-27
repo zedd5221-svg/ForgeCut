@@ -26,7 +26,7 @@ class Role:
 
 TEAM = (
     Role(Agent.CUTTER, "Cutter", frozenset({"cut", "cut_time", "bring_back", "move", "clip"}), "what is said and shown, in which order, and the speed, place and volume of clips"),
-    Role(Agent.EFFECTS, "Effects agent", frozenset({"zoom", "transition", "effect", "graphic", "overlay", "shape", "effects"}), "the zooms, the transitions, the video effects, the paper graphics, the pictures over the video, and the shape of the video"),
+    Role(Agent.EFFECTS, "Effects agent", frozenset({"zoom", "transition", "effect", "draw", "camera", "graphic", "overlay", "shape", "effects"}), "the zooms, the transitions, the video effects, the shapes that are drawn, the camera, the paper graphics, the pictures over the video, and the shape of the video"),
     Role(Agent.COLOR, "Color agent", frozenset({"colors", "effects"}), "the colors of the picture, and the black bars"),
     Role(Agent.SOUND, "Sound agent", frozenset({"music", "sound_effect", "clean_sound", "effects"}), "the music, the sound effects and the sound cleanup"),
     Role(Agent.SUBTITLE, "Subtitle agent", frozenset({"subtitles", "look", "fix_text"}), "the subtitles: whether they are there, their text and how they look"),

@@ -231,3 +231,15 @@ def test_only_automatic_versions_are_thrown_away():
             versions = added(versions, Version(f"mine {n}", plan()))
     assert sum(v.auto for v in versions) == MOST_AUTO and sum(not v.auto for v in versions) == 3
     assert len(added(versions, Version("again", versions[0].plan, auto=True))) == len(versions)
+
+
+def test_too_little_memory_is_not_a_damaged_file(monkeypatch):
+    from forgecut.core import pc
+    from forgecut.core.ffmpeg import FFmpegError
+
+    assert pc._memory_left() > 0
+    monkeypatch.setattr(pc, "_memory_left", lambda: 5 * pc.GB)
+    assert pc.short_of_memory(MemoryError()) and pc.short_of_memory(FFmpegError("Error: Cannot allocate memory")) and pc.short_of_memory(OSError(22, "The paging file is too small"))
+    assert not pc.short_of_memory(FFmpegError("moov atom not found")) and not pc.short_of_memory()
+    monkeypatch.setattr(pc, "_memory_left", lambda: pc.GB // 4)
+    assert pc.short_of_memory(FFmpegError("Conversion failed!"))

@@ -13,12 +13,13 @@ from pydantic import ValidationError
 from ..core.paths import effects_dir
 from ..fusion.ready import ready, settings_of
 from ..plan.schema import EffectSettings, TransitionSettings
-from . import passing
+from . import passing, shapes
 from .kinds import GROUPS, KINDS, defaults
 
 What = Literal["effect", "transition"]
 OWN = "my_"  # how the ids of the user's own start
 FUSION = "fusion_"  # and those of the Fusion effects to start from
+SHAPE = "shape_"  # and of the shapes: all of them are one effect
 LARGEST = 400_000  # bytes. A Fusion effect has many boxes
 MODELS = {"effect": EffectSettings, "transition": TransitionSettings}
 
@@ -68,8 +69,16 @@ def normal(what: What, kind: str) -> dict:
 def built_in(what: What) -> list[Preset]:
     order = list(groups(what))
     found = sorted(kinds(what).values(), key=lambda k: order.index(k.group))
-    plain = [Preset(k.id, what, k.name, k.about, k.group, k.words, normal(what, k.id)) for k in found]
+    plain = [Preset(k.id, what, k.name, k.about, k.group, k.words, normal(what, k.id)) for k in found if k.id != "shape"]
+    if what == "effect":
+        at = next(n for n, k in enumerate(found) if k.id == "shape")
+        plain[at:at] = [Preset(f"{SHAPE}{r.id}", what, r.name, r.about, "shape", "shape form figure motion graphic", shapes.settings_of(r)) for r in shapes.READY]
     return plain + [Preset(f"{FUSION}{r.id}", what, r.name, r.about, "fusion", f"fusion {r.words}", settings_of(r)) for r in ready()] if what == "effect" else plain
+
+
+def id_of(settings: dict) -> str:
+    """The card of the browser that belongs to an effect or a transition."""
+    return f"{SHAPE}{shapes.closest(settings['shape'])}" if settings["kind"] == "shape" else settings["kind"]
 
 
 def read(file: Path) -> Preset | None:
@@ -84,7 +93,8 @@ def read(file: Path) -> Preset | None:
         if settings.get("comp"):
             return Preset(file.stem, what, name, "My own Fusion effect", "fusion", "fusion", settings | {"text": name})
         kind = kinds(what)[settings["kind"]]
-        return Preset(file.stem, what, name, f"My own, made from {kind.name}", kind.group, kind.name, settings)
+        source = shapes.called(MODELS[what].model_validate(settings)) if kind.id == "shape" else kind.name
+        return Preset(file.stem, what, name, f"My own, made from {source}", kind.group, kind.name, settings)
     except (OSError, ValueError, KeyError, TypeError, ValidationError) as e:
         log.warning("Can't use the effect %s: %s", file.name, e)
         return None

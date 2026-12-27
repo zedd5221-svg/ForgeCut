@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "id": "product_ad",
+  "name": "Product Ad",
+  "about": "Short, clean and shiny, with the word that sells up close",
+  "group": "work",
+  "sample": [
+    "desk",
+    "product"
+  ],
+  "cutting": {
+    "strength": "aggressive",
+    "shots": 1.8,
+    "ending": 0.8
+  },
+  "zooms": {
+    "words": true,
+    "slow": "always",
+    "strength": 1.22,
+    "slow_strength": 1.12,
+    "every": 3
+  },
+  "transitions": {
+    "kinds": {
+      "reveal": 0.35,
+      "zoom_in": 0.35,
+      "wipe": 0.3
+    },
+    "share": 0.7,
+    "every": 2.6,
+    "length": 0.35
+  },
+  "effects": {
+    "kinds": {
+      "shine": 0.45,
+      "sparkle": 0.3,
+      "zoom_burst": 0.25
+    },
+    "every": 7
+  },
+  "overlays": {
+    "style": "card",
+    "every": 4.5,
+    "long": 2.2,
+    "size": 0.46,
+    "enter": "grow",
+    "loop": "float"
+  },
+  "colors": {
+    "look": "none",
+    "brightness": 0.05,
+    "contrast": 0.12,
+    "saturation": 0.15
+  },
+  "captions": {
+    "style": "bold_reel",
+    "size": 0.95
+  },
+  "music": {
+    "moods": [
+      "advert",
+      "commercial",
+      "corporate",
+      "promo",
+      "modern",
+      "tech",
+      "clean",
+      "upbeat"
+    ],
+    "volume": 0.3,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.4,
+    "every": 3
+  },
+  "suits": {
+    "speech": 0.3,
+    "motion": -0.1,
+    "faces": -0.4,
+    "scenes": 0.4,
+    "words": [
+      "buy",
+      "price",
+      "sale",
+      "new",
+      "order",
+      "discount",
+      "shop",
+      "product",
+      "quality",
+      "bili",
+      "presyo",
+      "mura",
+      "bagong",
+      "benta"
+    ],
+    "why": "short shots and shine keep the eye on the product"
+  }
+}

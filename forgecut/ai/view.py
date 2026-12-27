@@ -8,6 +8,7 @@ from ..analysis.result import MOTION_STEP, Analysis
 from ..captions.shown import shown_captions
 from ..captions.transcript import Spoken, spoken_words
 from ..fx.kinds import KINDS
+from ..fx.shapes import called
 from ..plan.describe import clip_text
 from ..plan.schema import ClipSettings, ColorSettings, EditPlan, EffectSettings, Format
 from ..plan.timing import Arrangement, Placed, format_of, span
@@ -17,7 +18,7 @@ MOST_WORDS = 24
 PAUSE = 0.8  # seconds; after a longer one a new line starts
 MOST_SCENES = 80
 MOST_EFFECTS = 150
-EFFECTS = ("zoom", "transition", "effect", "graphic", "overlay", "color", "bars", "sound", "music", "cleanup")
+EFFECTS = ("zoom", "transition", "effect", "graphic", "overlay", "color", "bars", "null", "camera", "sound", "music", "cleanup")
 
 
 @dataclass(frozen=True)
@@ -88,10 +89,10 @@ def _effects(plan: EditPlan, order: Arrangement, chosen: frozenset[str]) -> tupl
         more = {
             "zoom": lambda: f", {s.style}, strength {s.strength:.2f}", "cleanup": lambda: f", noise {s.noise:.1f}, even {s.even:.1f}",
             "transition": lambda: f", {s.kind}, " + ("at the end of the video" if s.at == "end" else f"into clip {numbers[layer.clip_id]}"),
-            "effect": lambda: f", {'the own effect of the user' if s.kind == 'fusion' else f'{s.kind}, strength {s.strength:.2f}'}" + (f", “{' / '.join(s.text.splitlines())}”" if _has_words(s) else "") + ("" if layer.clip_id else ", over the whole video"),
+            "effect": lambda: f", {_kind(s)}" + (f", “{' / '.join(s.text.splitlines())}”" if _has_words(s) else "") + ("" if layer.clip_id else ", over the whole video"),
             "graphic": lambda: f", {s.kind}" + "".join(f", “{t.text}”" for t in s.texts),
             "overlay": lambda: f", {s.look}, “{s.shows or 'a picture'}”, {'a stand-in' if s.stand_in else 'a file of the user'}",
-            "color": lambda: f", {_colors(s)}" + (f", only clip {numbers[layer.clip_id]}" if layer.clip_id else ""), "bars": lambda: f", {s.ratio:g}:1",
+            "color": lambda: f", {_colors(s)}" + (f", only clip {numbers[layer.clip_id]}" if layer.clip_id else ""), "bars": lambda: f", {s.ratio:g}:1", "null": lambda: ", never seen, other layers move with it", "camera": lambda: f", {s.move or 'free'}" + ("" if layer.clip_id else ", over the whole video"),
         }.get(layer.type, lambda: f", volume {s.volume:.2f}")()  # fmt: skip
         marks = (" [selected]" if layer.id in chosen else "") + (" [locked]" if layer.locked else "") + ("" if layer.enabled else " [off]")
         out.append(f"{n}: {layer.type}, {start:.1f}-{end:.1f}{more}{marks}")
@@ -173,6 +174,12 @@ def _written(view: View) -> int:
     ids = set(view.effects)
     count = {"graphic": lambda s: len(s.texts), "overlay": lambda s: bool(s.shows), "effect": _has_words}
     return sum(count[l.type](l.settings) for l in view.plan.layers if l.type in count and l.id in ids)
+
+
+def _kind(s: EffectSettings) -> str:
+    if s.kind == "shape":
+        return f"a drawn shape: {called(s).lower()}, {s.color3 if s.skin == 'none' else s.color}, at {s.move_x + 0.5:.2f}, {s.move_y + 0.5:.2f}"
+    return "the own effect of the user" if s.kind == "fusion" else f"{s.kind}, strength {s.strength:.2f}"
 
 
 def _has_words(settings: EffectSettings) -> bool:

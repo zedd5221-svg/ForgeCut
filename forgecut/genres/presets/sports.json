@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "id": "sports",
+  "name": "Sports",
+  "about": "It follows the action: hard zooms, whips and a loud finish",
+  "group": "topic",
+  "sample": [
+    "summit",
+    "field"
+  ],
+  "cutting": {
+    "strength": "aggressive",
+    "shots": 2,
+    "ending": 0.7
+  },
+  "zooms": {
+    "words": true,
+    "action": true,
+    "slow": "never",
+    "strength": 1.3,
+    "every": 3
+  },
+  "transitions": {
+    "kinds": {
+      "whip": 0.5,
+      "slide": 0.2,
+      "zoom_in": 0.2,
+      "flash": 0.1
+    },
+    "share": 0.7,
+    "every": 2.6,
+    "length": 0.3
+  },
+  "effects": {
+    "kinds": {
+      "impact": 0.4,
+      "speed_lines": 0.35,
+      "shake": 0.25
+    },
+    "every": 5
+  },
+  "overlays": {
+    "style": "sticker",
+    "every": 6,
+    "long": 1.8,
+    "enter": "slam",
+    "color": "#F04438",
+    "accent": "#FFFFFF"
+  },
+  "colors": {
+    "look": "none",
+    "contrast": 0.2,
+    "saturation": 0.22
+  },
+  "captions": {
+    "style": "bold_reel"
+  },
+  "music": {
+    "moods": [
+      "sport",
+      "sports",
+      "stadium",
+      "drums",
+      "rock",
+      "energy",
+      "champion",
+      "workout"
+    ],
+    "volume": 0.4,
+    "duck": 0.55
+  },
+  "sounds": {
+    "volume": 0.45,
+    "every": 3
+  },
+  "suits": {
+    "speech": -0.2,
+    "motion": 0.8,
+    "faces": -0.2,
+    "scenes": 0.3,
+    "words": [
+      "ball",
+      "goal",
+      "score",
+      "team",
+      "match",
+      "coach",
+      "shoot",
+      "basketball",
+      "football",
+      "bola",
+      "laro",
+      "puntos",
+      "liga",
+      "koponan"
+    ],
+    "why": "fast cuts and zooms follow the ball"
+  }
+}

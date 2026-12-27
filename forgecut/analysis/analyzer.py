@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QObject, Signal
 
 from ..core.paths import app_dir
-from ..core.process import Run, python_exe
+from ..core.process import Run, program
 from ..project.model import MediaItem
 from . import result
 from .result import Analysis
@@ -37,7 +37,7 @@ class Work:
 
 
 def worker_command(job: Job) -> list[str]:
-    return [python_exe(), "-X", "utf8", "-u", "-m", "forgecut.analysis.worker", job.model_dump_json()]
+    return program("forgecut.analysis.worker", job.model_dump_json())
 
 
 class Analyzer(QObject):
@@ -83,6 +83,14 @@ class Analyzer(QObject):
         if not self.work(item.id):
             self._items[item.id] = item
             self.queue.append(Work(Job(item=item, model="", language="", card=False, music=True)))
+            self._next()
+            self.changed.emit(item.id)
+
+    def look_at_style(self, item: MediaItem) -> None:
+        """How a finished video is made. The speech model isn't used."""
+        if not self.work(item.id):
+            self._items[item.id] = item
+            self.queue.append(Work(Job(item=item, model="", language="", card=False, style=True)))
             self._next()
             self.changed.emit(item.id)
 

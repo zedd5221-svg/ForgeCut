@@ -113,6 +113,34 @@ def added(comp: Comp, node: Node, after: str = "", place: tuple[float, float] | 
     return _with(comp, [*comp.nodes, *new], kept), node.id
 
 
+def woven(comp: Comp, inner: Comp, after: str = "", place: tuple[float, float] | None = None, line: Link | None = None) -> tuple[Comp, str]:
+    """The boxes of another Fusion effect in this one, in the same way as one box would be, and the id of the last of them."""
+    names = {n.id: new_id() for n in inner.nodes if n.kind not in ("video", "result")}
+    parts = [n.model_copy(update={"id": names[n.id]}) for n in inner.nodes if n.id in names]
+    start, end, result = one(inner, "video"), one(inner, "result"), one(comp, "result")
+    last = comes_from(inner, end)
+    if not parts or last not in names:  # nothing in it changes the picture
+        return comp, ""
+    if line is None or line.port == "sound":
+        line = None if place is not None else _line_behind(comp, comp.node(after) if after else None)
+    source = comp.node(line.source if line else comes_from(comp, result) or one(comp, "video"))
+    free = place is not None and line is None
+    left, top = place or (source.left + WIDE + APART, source.top)
+    first, high = min(n.left for n in parts), next(n.top for n in parts if n.id == names[last])
+    parts = [n.model_copy(update={"left": n.left - first + left, "top": n.top - high + top}) for n in parts]
+    if not free:  # what comes later makes room
+        edge, more = source.left + 1, max(n.left for n in parts) - source.left
+        comp = _with(comp, nodes=[n.model_copy(update={"left": n.left + more}) if n.left >= edge and n.id != source.id else n for n in comp.nodes])
+    links = [l.model_copy(update={"source": names[l.source], "target": names[l.target]}) for l in inner.links if l.source in names and l.target in names]
+    if not free:
+        links += [Link(source=source.id, target=names[l.target], port=l.port) for l in inner.links if l.source == start and l.target in names]
+    links += [Link(source=names[l.source], target=result, port="sound") for l in inner.links if l.port == "sound" and l.source in names]
+    kept = [l for l in comp.links if l != line]
+    if not free:
+        links.append(line.model_copy(update={"source": names[last]}) if line else Link(source=names[last], target=result))
+    return _with(comp, [*comp.nodes, *parts], [*kept, *links]), names[last]
+
+
 def _line_behind(comp: Comp, chosen: Node | None) -> Link | None:
     """Of the chosen box, or else the one that goes to the result."""
     result = one(comp, "result")

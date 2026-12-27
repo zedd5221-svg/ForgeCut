@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "id": "storytime",
+  "name": "Storytime",
+  "about": "One person tells it, with pictures of what happened and room for the surprise",
+  "group": "social",
+  "sample": [
+    "room",
+    "campfire"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "shots": 4,
+    "ending": 1,
+    "punchline": 0.5
+  },
+  "zooms": {
+    "words": true,
+    "slow": "without_speech",
+    "strength": 1.2,
+    "every": 4.5
+  },
+  "transitions": {
+    "kinds": {
+      "cover": 0.5,
+      "slide": 0.5
+    },
+    "share": 0.4,
+    "every": 6,
+    "length": 0.4
+  },
+  "effects": {
+    "kinds": {
+      "spotlight": 0.35,
+      "heartbeat": 0.35,
+      "shake": 0.3
+    },
+    "every": 10,
+    "words": true
+  },
+  "overlays": {
+    "style": "polaroid",
+    "every": 4,
+    "long": 2.6,
+    "size": 0.46,
+    "enter": "swing",
+    "loop": "wiggle"
+  },
+  "colors": {
+    "look": "warm_film",
+    "intensity": 0.35,
+    "vignette": 0.12
+  },
+  "captions": {
+    "style": "highlight",
+    "size": 1.08
+  },
+  "music": {
+    "moods": [
+      "story",
+      "curious",
+      "mystery",
+      "quirky",
+      "lofi",
+      "suspense",
+      "background",
+      "mellow"
+    ],
+    "volume": 0.16,
+    "duck": 0.7
+  },
+  "sounds": {
+    "volume": 0.4,
+    "every": 4.5
+  },
+  "suits": {
+    "speech": 0.8,
+    "motion": -0.2,
+    "faces": 0.6,
+    "scenes": -0.1,
+    "words": [
+      "story",
+      "happened",
+      "told",
+      "said",
+      "suddenly",
+      "friend",
+      "remember",
+      "believe",
+      "kwento",
+      "sabi",
+      "bigla",
+      "naalala",
+      "nangyari",
+      "kaibigan"
+    ],
+    "why": "pictures of what happened keep people listening"
+  }
+}

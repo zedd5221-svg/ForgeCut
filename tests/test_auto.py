@@ -312,7 +312,7 @@ def test_a_silent_file_and_a_file_without_results_do_not_break_it():
 
 def test_srt_has_the_finished_times():
     plan, _ = edit(analysis("Hello there. 3 Bye."))
-    first, second = srt(plan).split("\n\n")
+    first, second = srt(shown_captions(Arrangement(plan))).split("\n\n")
     assert first.startswith("1\n00:00:00,000 --> 00:00:00,770") and first.endswith("Hello there.")
     assert second.startswith("2\n00:00:0") and "Bye." in second
 

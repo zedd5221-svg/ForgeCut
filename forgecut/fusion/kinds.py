@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from ..fx.kinds import KINDS, name_of
+from ..fx.shapes import called
 from ..plan import naming
 from ..plan.schema import EffectNode, Node, NodeSettings
 
@@ -34,7 +35,7 @@ COLOR_WAYS = {"plain": "One color", "down": "From the top to the bottom", "right
 
 def title(node: Node) -> str:
     if isinstance(node, EffectNode):
-        return node.settings.text or "Fusion effect" if node.settings.comp else name_of(node.settings.kind)
+        return node.settings.text or "Fusion effect" if node.settings.comp else called(node.settings) if node.settings.kind == "shape" else name_of(node.settings.kind)
     if node.kind == "text":
         return " ".join(node.settings.text.split()) or "Text"
     return BOXES[node.kind].name

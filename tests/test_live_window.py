@@ -17,6 +17,8 @@ from forgecut.ui.replay import ReplayWindow
 
 from .test_ai_window import ask, chat, connect, cut, service, with_server  # noqa: F401
 from .test_auto_window import auto, fake, ready  # noqa: F401
+from .test_coding_window import listens  # noqa: F401
+from .test_documentary_window import made, no_windows_voices, opened  # noqa: F401
 from .test_editor_window import spoken  # noqa: F401
 from .test_timeline import edit, spot  # noqa: F401
 from .test_window import pause, wait, window  # noqa: F401
@@ -361,3 +363,69 @@ def test_all_rows_are_there_while_the_agents_work(live):
     live.live.skip()
     wait(lambda: live.told_of)
     assert {l.type for l in live.project.plan.layers} >= {"zoom", "music"}
+
+
+# The coding edit and the documentary
+
+
+def follow_it(window):  # noqa: F811
+    """What the cursors said and where the preview went, until it is done."""
+    said, places = set(), []
+    go_to = window.live._go_to
+    window.live._go_to = lambda at: (places.append(at), go_to(at))
+    try:
+        while window.live.moving:
+            said |= {(p.agent, p.text.partition(" ")[0]) for p in window.overlay.pointers}
+            pause(0.02)
+    finally:
+        window.live._go_to = go_to
+    return said, places
+
+
+def test_the_cursors_type_the_coding_edit(window, clips, listens):  # noqa: F811
+    window.import_media([clips / "song.mp3"])
+    wait(lambda: window.project.media)
+    window.open_coding()
+    wait(lambda: window.coding.now is not None)
+    wanted = window.coding.now
+    window.settings.set("live", True)
+    window.settings.set("live_calm", False)
+    window.live.set_speed(5.0)
+    window.coding.use.click()
+    assert window.live.moving and not window.coding.isVisible() and window._left.currentWidget() is window.activity and not window.project.plan.video
+    wait(lambda: any(l.type == "effect" for l in window.project.plan.layers))
+    assert next(l for l in window.project.plan.layers if l.type == "effect").settings.code.lines != wanted.code.lines  # not all at once
+    said, places = follow_it(window)
+    code = next(l for l in window.project.plan.layers if l.type == "effect")
+    assert code.settings == wanted and (Agent.SUBTITLE, "Typing") in said and len({agent for agent, _ in said}) >= 3 and places == sorted(places)
+    assert window.editor.undo_label == "coding edit" and window.editor.selected == {code.id} and "coding edit is on the timeline" in window.activity._status()
+    assert window._ran.title == "coding edit" and window._ran.steps
+    window.commands.code_wanted.emit(code.id, True)  # another one, from the Inspector
+    assert window.live.moving
+    window.live.skip()
+    assert window.editor.undo_label == "another coding edit" and len(window.project.plan.layers) == 1
+    window.editor.undo()
+    window.editor.undo()
+    assert not window.project.plan.video and not window.project.plan.layers
+
+
+def test_the_cursors_make_the_documentary(window, made):  # noqa: F811
+    scenes = len(made.now.scenes)
+    window.settings.set("live", True)
+    window.settings.set("live_calm", False)
+    window.live.set_speed(5.0)
+    made.use.click()
+    assert window.live.moving and not made.isVisible() and window.live.follow == Agent.EFFECTS and not window.project.plan.layers
+    said, places = follow_it(window)
+    entries = [e for e in window.live.run.log if e.agent == Agent.EFFECTS]
+    assert len(entries) == scenes and any(e.text.startswith("Chapter title: “The sea") for e in entries) and places == sorted(places) and len(places) > 2
+    assert {Agent.EFFECTS, Agent.SUBTITLE, Agent.SOUND} <= {agent for agent, _ in said}
+    assert window.editor.undo_label == "documentary" and "documentary is on the timeline" in window.activity._status()
+    window.replay()
+    replay = window.findChildren(ReplayWindow)[-1]
+    replay.speeds.button(2).click()
+    wait(lambda: replay.stage.finished, 30)
+    assert replay.stage.plan == window.project.plan
+    replay.close()
+    window.editor.undo()
+    assert not window.project.plan.video and not window.project.plan.layers

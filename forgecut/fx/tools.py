@@ -5,6 +5,7 @@ export show the same thing.
 """
 
 import math
+from collections.abc import Callable
 from functools import lru_cache
 
 import cv2
@@ -92,7 +93,8 @@ def inked(p: np.ndarray, mask: np.ndarray, color: str, share: float = 1.0) -> np
 
 def solid(p: np.ndarray, color: str) -> np.ndarray:
     new = np.empty_like(p)
-    new[:] = bgr(color)
+    new[0] = bgr(color)
+    new[1:] = new[0]  # row by row is ten times quicker
     return new
 
 
@@ -203,6 +205,28 @@ def grid(high: int, wide: int) -> tuple[np.ndarray, np.ndarray]:
     """The place of every pixel."""
     x, y = np.meshgrid(np.arange(wide, dtype=np.float32), np.arange(high, dtype=np.float32))
     return x, y
+
+
+def byte(share: np.ndarray, times: float = 1.0, plus: float = 0.0) -> np.ndarray:
+    """A pattern from 0 to 1 as a mask: every place times this, and more. Much quicker than with numpy."""
+    return cv2.addWeighted(np.ascontiguousarray(share, np.float32), 255 * times, _nothing(*share.shape), 0, 255 * plus, dtype=cv2.CV_8U)
+
+
+@lru_cache(maxsize=4)
+def _nothing(high: int, wide: int) -> np.ndarray:
+    return np.zeros((high, wide), np.float32)
+
+
+def looked_up(mask: np.ndarray, what: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
+    """What this makes of every value from 0 to 1, for a whole mask at once."""
+    return cv2.LUT(mask, np.clip(what(np.arange(256, dtype=np.float32) / 255) * 255, 0, 255).astype(np.uint8))
+
+
+def slope(high: int, wide: int, angle: float, by: float = 1.0) -> np.ndarray:
+    """How far every pixel is in this direction (in degrees) from the middle, in units, times `by`."""
+    x, y = grid(high, wide)
+    a, b = (f(math.radians(angle)) * by / min(high, wide) for f in (math.cos, math.sin))
+    return cv2.addWeighted(x, a, y, b, -a * (wide / 2 - 0.5) - b * (high / 2 - 0.5))
 
 
 COARSE = 96  # places on the long side; enough for a soft wave

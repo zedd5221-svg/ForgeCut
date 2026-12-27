@@ -3,6 +3,9 @@
 import sys
 
 import pytest
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDropEvent
+from PySide6.QtWidgets import QFileDialog
 
 from forgecut.analysis import analyzer as analyzer_module
 from forgecut.analysis.models import SpeechModel
@@ -70,6 +73,14 @@ def test_a_song_becomes_a_video(window, coding, listens):  # noqa: F811
     assert window.editor.undo_label == "coding edit" and page is not None
     window.editor.undo()
     assert not window.project.plan.video and not window.project.plan.layers
+
+
+def test_another_song_can_be_chosen(window, coding, clips, monkeypatch):  # noqa: F811
+    asked = []
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: asked.append(a) or (str(clips / "normal's [1].mp4"), ""))
+    coding.file_wanted.emit()
+    wait(lambda: coding.item is not None and coding.item.path.name == "normal's [1].mp4")
+    assert "*.mp3" in asked[0][3] and "*.mp4" in asked[0][3]
 
 
 def test_another_one_is_different_and_the_old_one_is_kept(coding):
@@ -287,3 +298,23 @@ def test_the_export_is_what_the_preview_shows(window, coding, tmp_path):  # noqa
     assert len(seen) == round(item.duration * 30) and preview.max() > 150
     light = 16 + (preview[..., 2] * 0.2126 + preview[..., 1] * 0.7152 + preview[..., 0] * 0.0722) * 219 / 255
     assert abs(seen.astype(float) - light).mean(axis=(1, 2)).max() < 3
+
+
+def test_files_are_dropped_on_the_window(window, coding, clips, tmp_path):  # noqa: F811
+    note = tmp_path / "my words.txt"
+    note.write_text("one line\nand another", encoding="utf-8")
+
+    def drop(path):
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(path))])
+        coding.dropEvent(QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+
+    drop(note)
+    assert coding.words.toPlainText() == "one line\nand another" and coding.pages.page == "words"
+    first = coding.item
+    drop(clips / "normal's [1].mp4")
+    wait(lambda: coding.item is not first and coding.now is not None)
+    assert coding.item.path.name == "normal's [1].mp4" and len(window.project.media) == 2
+    note.with_suffix(".xyz").write_text("no")
+    drop(note.with_suffix(".xyz"))
+    assert not coding.notice.isHidden() and "Drop a song" in coding.notice.text() and coding.now is not None

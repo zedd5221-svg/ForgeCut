@@ -135,7 +135,7 @@ class Run:
         else:
             spot = step.spot(plan)
             self._put(done)
-            self.log.append(Entry(step.agent, step.text, step, spot.start))
+            self.log.append(Entry(step.agent, step.text, step, spot.shown))
             self.performed.append((step, step.ids(done)))
         self.queue.finish(number)
         self._did.append(number)

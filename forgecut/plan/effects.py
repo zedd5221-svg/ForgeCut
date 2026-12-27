@@ -13,7 +13,7 @@ from ..fx.passing import KINDS as PASSINGS
 from ..fx.passing import defaults as passing_defaults
 from .curves import in_source, replaced, shifted
 from .layers import path_at, path_between
-from .schema import OWN_LENGTH, TINY, WHOLE, Bars, Cleanup, Color, EditPlan, Effect, EffectSettings, Format, FramePoint, Graphic, LayerEdit, MadeBy, Moving, Music, Overlay, Reframe, Sound, Transition, Zoom
+from .schema import OWN_LENGTH, TINY, WHOLE, Bars, Camera, Cleanup, Color, EditPlan, Effect, EffectSettings, Follow, Format, FramePoint, Graphic, LayerEdit, MadeBy, Moving, Music, Null, Overlay, Reframe, Sound, Transition, Zoom
 from .stack import level_of, order_of
 from .timing import Arrangement, Placed, passage_of, span
 
@@ -22,6 +22,7 @@ ZOOM = 1.6  # seconds; a new zoom
 PASSING = 0.6  # seconds; most transitions
 PAGE = 4.0  # seconds; a new graphic
 SEEN = 2.4  # seconds; a new overlay
+ROOM_LONG = 5.0  # seconds; a new null or camera
 AROUND = 0.8  # seconds; a frame that is placed by hand changes the way before and after it
 
 
@@ -67,13 +68,13 @@ def place(plan: EditPlan, layer_id: str, start: float, end: float, media_length:
                 end = min(end, start + media_length - begin)
             end = max(end, start + SHORTEST)
         changes["settings"] = layer.settings.model_copy(update={"source_start": round(begin, 4)})
-    if layer.type in ("graphic", "overlay", "effect") and layer.clip_id:
+    if layer.type in ("graphic", "overlay", "effect", "null", "camera") and layer.clip_id:
         if moved or abs(end - now[1]) < 0.002:  # what is after the end of the video stays
             end = (start if moved else now[0]) + layer.end - layer.start
         if layer.type == "graphic" and not moved and abs(start - now[0]) > 0.002:  # its texts still come when they are said
             texts = tuple(t.model_copy(update={"at": round(max(0.0, t.at + now[0] - start), 3)}) for t in layer.settings.texts)
             changes["settings"] = layer.settings.model_copy(update={"texts": texts})
-    if layer.type in ("color", "bars", "effect") and layer.clip_id is None:
+    if layer.type in ("color", "bars", "effect", "overlay", "null", "camera") and layer.clip_id is None:
         if moved:
             start = min(start, max(0.0, order.length - (now[1] - now[0])))
             end = start + now[1] - now[0]
@@ -199,16 +200,22 @@ def spread(plan: EditPlan, ids: Iterable[str], whole: bool, at: float, **maker) 
     clip = order.clip_at(at)
 
     def changed(layer: LayerEdit) -> LayerEdit:
-        if layer.id not in ids or layer.type != "effect" or clip is None or whole == (layer.clip_id is None):
+        if layer.id not in ids or layer.type not in ("effect", "null", "camera") or clip is None or whole == (layer.clip_id is None):
             return layer
         there = span(layer, order)
         was = there[0] if there else 0.0
         if whole:
             return layer.model_copy(update={"clip_id": None, "start": 0.0, "end": WHOLE, "settings": shifted(layer.settings, was), **maker})
         start = min(max(clip.to_source(at), clip.edit.start), clip.edit.end - 0.01)
-        return layer.model_copy(update={"clip_id": clip.id, "settings": shifted(layer.settings, was - clip.to_out(start)), "start": start, "end": start + EFFECTS[layer.settings.kind].long if layer.settings.kind in EFFECTS else start + 2, **maker})
+        return layer.model_copy(update={"clip_id": clip.id, "settings": shifted(layer.settings, was - clip.to_out(start)), "start": start, "end": start + _long(layer), **maker})
 
     return plan.changed(layers=tuple(map(changed, plan.layers)))
+
+
+def _long(layer: LayerEdit) -> float:
+    if layer.type == "effect":
+        return EFFECTS[layer.settings.kind].long if layer.settings.kind in EFFECTS else 2.0
+    return ROOM_LONG
 
 
 def as_kind(plan: EditPlan, ids: Iterable[str], kind: str, settings: dict | None = None, **maker) -> EditPlan:
@@ -245,6 +252,61 @@ def combine(plan: EditPlan, ids: Iterable[str], **maker) -> tuple[EditPlan, str]
     return plan.changed(layers=tuple(exact(l) if l.id == new else l for l in plan.layers)), new
 
 
+# Nulls and the camera
+
+
+def null_at(plan: EditPlan, at: float, long: float = ROOM_LONG, settings: dict | None = None, whole: bool = False, **maker) -> tuple[EditPlan, str] | None:
+    return _in_room(plan, Null, at, long, settings, whole, maker)
+
+
+def camera_at(plan: EditPlan, at: float, long: float = ROOM_LONG, settings: dict | None = None, whole: bool = False, **maker) -> tuple[EditPlan, str] | None:
+    return _in_room(plan, Camera, at, long, settings, whole, maker)
+
+
+def _in_room(plan: EditPlan, kind: type[Null | Camera], at: float, long: float, settings: dict | None, whole: bool, maker: dict) -> tuple[EditPlan, str] | None:
+    """Either moves with the clip that plays then, like a graphic, or is there for the `whole` video."""
+    if not whole:
+        return _with_clip(plan, kind, at, long, settings, maker)
+    if not Arrangement(plan).clips:
+        return None
+    layer = kind(start=0, end=WHOLE, settings=settings or {}, **({"locked": True} | maker))
+    return add(plan, layer), layer.id
+
+
+def can_follow(layer: LayerEdit) -> bool:
+    return layer.type in ("overlay", "effect", "null", "camera")
+
+
+def followers(plan: EditPlan, null_id: str) -> list[LayerEdit]:
+    return [l for l in plan.layers if l.follows and l.follows.id == null_id]
+
+
+def would_circle(plan: EditPlan, layer_id: str, null_id: str) -> bool:
+    """The null follows this layer already, so the layer can't follow it."""
+    layers, now = {l.id: l for l in plan.layers}, null_id
+    for _ in range(len(layers) + 1):
+        if now == layer_id:
+            return True
+        above = layers[now].follows if now in layers else None
+        if above is None:
+            return False
+        now = above.id
+    return True
+
+
+def follow(plan: EditPlan, ids: Iterable[str], tie: Follow | None, **maker) -> EditPlan:
+    """These layers follow a null from now on, or nobody. See `Room.tie`."""
+    maker = {"made_by": MadeBy.MANUAL, "agent": None, "locked": True} | maker
+    ids = {l.id for l in plan.layers if l.id in set(ids) and can_follow(l) and (tie is None or not would_circle(plan, l.id, tie.id))}
+    return plan.changed(layers=tuple(l.model_copy(update={"follows": tie, **maker}) if l.id in ids and l.follows != tie else l for l in plan.layers))
+
+
+def set_flat(plan: EditPlan, ids: Iterable[str], flat: bool, **maker) -> EditPlan:
+    """They stay on the screen, or the camera moves them like everything else."""
+    ids, maker = set(ids), {"made_by": MadeBy.MANUAL, "agent": None, "locked": True} | maker
+    return plan.changed(layers=tuple(l.model_copy(update={"flat": flat, **maker}) if l.id in ids and l.flat != flat else l for l in plan.layers))
+
+
 def as_passing(plan: EditPlan, ids: Iterable[str], kind: str, settings: dict | None = None, **maker) -> EditPlan:
     """Another transition at the same cuts, as long as they were."""
     ids = [l.id for l in plan.layers if l.id in set(ids) and l.type == "transition"]
@@ -253,7 +315,7 @@ def as_passing(plan: EditPlan, ids: Iterable[str], kind: str, settings: dict | N
     return set_layers(plan, ids, changes, **maker)
 
 
-def _with_clip(plan: EditPlan, kind: type[Graphic | Overlay | Effect], at: float, long: float, settings: dict | None, maker: dict) -> tuple[EditPlan, str] | None:
+def _with_clip(plan: EditPlan, kind: type[Graphic | Overlay | Effect | Null | Camera], at: float, long: float, settings: dict | None, maker: dict) -> tuple[EditPlan, str] | None:
     clip = Arrangement(plan).clip_at(at)
     if clip is None:
         return None

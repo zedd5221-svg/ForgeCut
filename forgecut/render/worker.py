@@ -16,6 +16,7 @@ import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel
@@ -23,6 +24,7 @@ from PySide6.QtGui import QGuiApplication
 
 from ..analysis.result import file_key, load
 from ..core.ffmpeg import FFmpegError, tool_command
+from ..core.pc import NO_MEMORY, short_of_memory
 from ..graphics.overlays import Overlays
 from ..graphics.stage import Stage
 from ..plan.effects import cleanup_of
@@ -36,7 +38,7 @@ from .encoder import PROCESSOR, Encoder, encode_args, pick_encoder
 from .geometry import place
 from .look import Flows, Look, in_one_row, yuv_planes
 from .person import Scissors
-from .picture import Part, beside, canvas, group_args, groups, parts_of
+from .picture import Part, beside, canvas, cut_down, group_args, groups, parts_of
 from .warp import WarpReader
 from .sound import RATE, Extra, Level, Mixer, open_sound, speech_of, to_bytes, unpack, used_media
 
@@ -56,6 +58,9 @@ class ExportJob(BaseModel):
     ass: str | None = None  # burned into the picture
     srt: str | None = None  # a file beside the video
     card: bool = True
+    quality: Literal["small", "normal", "high"] = "normal"
+    first: int = 0  # only from this picture of the finished video
+    last: int | None = None  # up to this one, without it
 
 
 class ExportError(Exception):
@@ -76,7 +81,8 @@ class Say:
 def export(job: ExportJob, say) -> None:
     order, media = Arrangement(job.plan), {m.id: m for m in job.media}
     total = frames_of(order, job.shape.fps)[-1]
-    if not total:
+    first, last = job.first, total if job.last is None else min(total, job.last)
+    if last <= first:
         raise ExportError("There is nothing to export. Add a clip first.")
     fused = {m for e in effects_of(order) for m in e.layer.settings.files()}
     for media_id in (*used_media(job.plan), *(o.layer.settings.media_id for o in overlays_of(order)), *fused):
@@ -86,7 +92,7 @@ def export(job: ExportJob, say) -> None:
     if job.ass:
         (job.folder / CAPTIONS).write_text(job.ass, encoding="utf-8")
     draft = job.out.with_name(job.out.name + ".part")
-    parts = parts_of(order, media, job.shape)
+    parts = [part for whole in parts_of(order, media, job.shape) if (part := cut_down(whole, first, last))]
     look = Look(order, job.shape, media.get, lambda media_id: _scene_cuts(media[media_id]))
     say("video", 0)
     letters = QGuiApplication.instance() or QGuiApplication([]) if look.pages or look.overs or look.effects else None  # noqa: F841  Qt has no fonts without it
@@ -132,8 +138,9 @@ def _make_sound(job: ExportJob, order: Arrangement, media: dict[str, MediaItem],
     say("sound", 0.95)
     level.db = mixer.wanted_level()
     with file.open("wb") as out:
-        for at in range(0, mixer.length, RATE * 10):
-            out.write(to_bytes(mixer.read(at, min(RATE * 10, mixer.length - at))))
+        end = mixer.length if job.last is None else min(mixer.length, round(job.last / job.shape.fps * RATE))
+        for at in range(round(job.first / job.shape.fps * RATE), end, RATE * 10):
+            out.write(to_bytes(mixer.read(at, min(RATE * 10, end - at))))
     return file
 
 
@@ -143,15 +150,15 @@ class EncoderFailed(FFmpegError):
 
 def _make_video(job: ExportJob, parts: list[Part], look: Look, encoder: Encoder, sound: Path | None, draft: Path, say) -> None:
     say("video", 0, encoder=encoder.name)
-    total = look.firsts[-1]
+    first, total = parts[0].at, sum(part.frames for part in parts)
     log.info("Exporting %s frames with %s", total, encoder.id)
     size = job.shape.width * job.shape.height * 3 // 2
     frames = _clip_frames(parts, job.shape, job.folder)
-    if not look.quiet(0, total):
-        frames = _finished(frames, look, {m.id: m for m in job.media}, job.shape, job.folder)
+    if not look.quiet(first, first + total):
+        frames = _finished(frames, look, {m.id: m for m in job.media}, job.shape, job.folder, first)
     with tempfile.TemporaryFile(dir=job.folder) as errors:
         writer = subprocess.Popen(
-            tool_command("ffmpeg", encode_args(encoder, job.shape, sound, CAPTIONS if job.ass else None, draft)),
+            tool_command("ffmpeg", encode_args(encoder, job.shape, sound, CAPTIONS if job.ass else None, draft, job.quality)),
             cwd=job.folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors, creationflags=_NO_WINDOW, bufsize=0,
         )  # fmt: skip
         try:
@@ -189,9 +196,9 @@ THREADS = 4
 IN_WORK = 8  # frames at the same time
 
 
-def _finished(frames, look: Look, media: dict[str, MediaItem], shape: Format, folder: Path):
+def _finished(frames, look: Look, media: dict[str, MediaItem], shape: Format, folder: Path, first: int = 0):
     """With the colors, the transitions, the effects, the graphics, the overlays and the letterbox. Several frames at once, but they come out in their order."""
-    size, own, sides = (shape.width, shape.height), threading.local(), _Sides(look, media, shape, folder)
+    size, own, sides = (shape.width, shape.height), threading.local(), _Sides(look, media, shape, folder, first)
     stage, scissors, clips = Stage(), (Scissors(), Scissors()), look.order.clips
     overlays = Overlays(media.get, _normal_colors(look, media))
 
@@ -218,7 +225,7 @@ def _finished(frames, look: Look, media: dict[str, MediaItem], shape: Format, fo
 
     pool, busy = ThreadPoolExecutor(THREADS, "look"), deque()
     try:
-        for number, picture in enumerate(frames):
+        for number, picture in enumerate(frames, first):
             second = sides.at(number, picture)
             motions = moved(number, picture, second)
             if look.plain(number):
@@ -258,9 +265,10 @@ class _Sides:
     SOON = 90  # frames; the next ones get ready this early
     MOST = 3
 
-    def __init__(self, look: Look, media: dict[str, MediaItem], shape: Format, folder: Path):
+    def __init__(self, look: Look, media: dict[str, MediaItem], shape: Format, folder: Path, begin: int = 0):
         self._shape, self._folder, self._look = shape, folder, look
-        self._waiting = deque(one for passing in look.passings for one in beside(look, passing, media, shape))
+        parts = (one for passing in look.passings for _, one in beside(look, passing, media, shape))
+        self._waiting = deque((part.at, part) for one in parts if (part := cut_down(one, begin, look.firsts[-1])))
         self._open: list[tuple[int, int, _Reader, object]] = []  # first frame, end, reader, its pictures
         self._last = None  # the picture before the cut
 
@@ -278,7 +286,7 @@ class _Sides:
             except FFmpegError as e:  # nothing can be read there, for example after the last picture of a file
                 log.info("No second picture for a transition: %s", e)
         if now and now.needs_both and number >= now.cut and picture is None:
-            picture = self._last
+            picture = main if self._last is None else self._last
         if now is None or number < now.cut:
             self._last = main
         return picture
@@ -372,11 +380,14 @@ def main() -> int:
         say("error", 0, error=str(e))
     except FFmpegError as e:
         log.error("FFmpeg: %s", e)
-        say("error", 0, error="The video could not be made. One of the files may be damaged. The log has details.")
+        say("error", 0, error=NO_MEMORY if short_of_memory(e) else "The video could not be made. One of the files may be damaged. The log has details.")
     except OSError as e:
         log.exception("Export stopped")
         full = shutil.disk_usage(Path(sys.argv[1]).parent).free < 200 * 1024**2
-        say("error", 0, error="The drive is full." if full else f"Could not write to the folder. Check that it still exists and is not read-only. ({e.strerror})")
+        say("error", 0, error="The drive is full." if full else NO_MEMORY if short_of_memory(e) else f"Could not write to the folder. Check that it still exists and is not read-only. ({e.strerror})")
+    except Exception as e:  # what is wrong is in the log. The user only hears it when they can do something about it
+        log.exception("Export stopped")
+        say("error", 0, error=NO_MEMORY if short_of_memory(e) else "Something went wrong. The log has details (Help > Open log folder).")
     return 2
 
 

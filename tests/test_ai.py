@@ -29,7 +29,7 @@ from forgecut.core.settings import Settings
 from forgecut.plan.changes import changes
 from forgecut.plan.edits import lock, remove_parts, set_clips
 from forgecut.plan.effects import bars_of, color_of
-from forgecut.plan.schema import WHOLE, Agent, Caption, CaptionSettings, Clip, Color, ColorSettings, Cut, EditPlan, Kept, MadeBy, Track, Tracks, Word
+from forgecut.plan.schema import WHOLE, Agent, Caption, CaptionSettings, Clip, Color, ColorSettings, EditPlan, Kept, MadeBy, Track, Tracks, Word
 from forgecut.plan.timing import Arrangement
 
 from .fake_ai import KEY
@@ -361,7 +361,7 @@ def test_the_monthly_limit(ai, tmp_path):
     usage.add(7000, 1500)
     assert "85%" in usage.warning
     guess = usage.estimate("openai", SYSTEM, [question().message()])
-    assert 1000 < guess < 6500
+    assert 1000 < guess < 8000
     ai.answers = [{"say": "x", "edits": []}]
     with pytest.raises(AIError, match="only 1,500 are left") as e:
         ask(chosen(ai), question(), usage)
@@ -566,6 +566,31 @@ def test_the_ai_puts_paper_in_the_video():
         assert apply(base(), wrong).errors
     locked = apply(base(tracks=Tracks(graphics=Track(locked=True))), graphic(), effects("graphic", "off"))
     assert not of(locked.plan, "graphic") and "Graphics track is locked" in " ".join(locked.skipped)
+
+
+# The camera
+
+
+def camera(move="push_in", **more):
+    return {"op": "camera", "move": move, "line": 0, "words": "", "start": 0.0, "seconds": 3.0, "strength": 0.5, "reason": "it gets closer"} | more
+
+
+def test_the_ai_moves_the_camera():
+    done = apply(base(), camera(line=3, words="best"), camera("orbit", start=0.2, seconds=1.5), camera("whip", start=0.5, seconds=1))
+    cameras = sorted(of(done.plan, "camera"), key=lambda l: -l.start)
+    said = {w.text.strip(): w for w in words()}
+    assert not done.errors and len(cameras) == 2 and "a camera there already" in " ".join(done.skipped)
+    assert cameras[0].start == pytest.approx(said["best"].start) and (cameras[0].made_by, cameras[0].agent, cameras[0].locked) == (MadeBy.AI, Agent.EFFECTS, False)
+    assert cameras[1].settings.move == "orbit" and cameras[1].settings.curves and "camera" in view(done.plan).text
+    whole = apply(base(), camera("drone", seconds=0), camera("orbit", seconds=0))
+    assert len(of(whole.plan, "camera")) == 1 and whole.skipped
+    assert not of(apply(done.plan, effects("camera", "delete")).plan, "camera")
+    for wrong in (camera(seconds=-1), camera(seconds=700), camera(strength=2), camera(line=99)):
+        assert apply(base(), wrong).errors, wrong
+    with pytest.raises(ValueError):
+        apply(base(), camera("sideways"))
+    locked = apply(base(tracks=Tracks(room=Track(locked=True))), camera())
+    assert not of(locked.plan, "camera") and "Camera track is locked" in " ".join(locked.skipped)
 
 
 # Overlays

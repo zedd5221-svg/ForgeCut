@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath
 from PySide6.QtWidgets import QAbstractButton, QButtonGroup, QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLineEdit, QProgressBar, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
+from shiboken6 import isValid
 
 from ..analysis.analyzer import Analyzer
 from ..captions.layout import fits
@@ -31,6 +32,7 @@ from .widgets import Button, Empty, Notice, OneLine, label
 
 log = logging.getLogger(__name__)
 LEVEL_NAMES = (("light", "Light"), ("normal", "Normal"), ("strong", "Strong"))
+GROUPS = (("social", "Social"), ("film", "Film"), ("topic", "Topics"), ("work", "Work and school"))
 RECENT = 6
 COLUMNS = 3
 
@@ -121,6 +123,34 @@ class Still(QWidget):
         painter.drawImage(QRectF(self.rect()), self._image)
 
 
+class _Stills:
+    """Makes the pictures of the cards that are seen, one after the other, so the window never waits for them."""
+
+    def __init__(self):
+        self._cards: list[GenreCard] = []
+
+    def want(self, card: "GenreCard") -> None:
+        if card not in self._cards:
+            self._cards.append(card)
+            if len(self._cards) == 1:
+                QTimer.singleShot(0, self._next)
+
+    def _next(self) -> None:
+        card = self._cards[0]
+        try:
+            if isValid(card) and card.isVisible():
+                card.make_still()
+        except Exception:  # such as no memory. The card stays without its picture, the others go on
+            log.exception("The picture of a genre could not be made")
+            card.make_plain()
+        del self._cards[0]
+        if self._cards:
+            QTimer.singleShot(5, self._next)
+
+
+_stills = _Stills()
+
+
 class GenreCard(QAbstractButton):
     """It plays while the mouse is on it, or the keyboard."""
 
@@ -131,7 +161,7 @@ class GenreCard(QAbstractButton):
         super().__init__()
         self.genre, self._grader, self._t = genre, grader, 0.0
         self.reason, self.favorite = "", False
-        self._still = self._image = as_image(still(genre, grader))
+        self._still = self._image = QImage()  # comes when the card is seen for the first time
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
@@ -141,6 +171,18 @@ class GenreCard(QAbstractButton):
         self._timer = QTimer(self, interval=42)
         self._timer.timeout.connect(self._next)
         self._star_hot = False
+
+    def make_still(self) -> None:
+        if self._still.isNull():
+            self._still = as_image(still(self.genre, self._grader))
+            if not self.playing:
+                self._image = self._still
+                self.update()
+
+    def make_plain(self) -> None:
+        self._still = QImage(1, 1, QImage.Format.Format_RGB32)
+        self._still.fill(QColor(theme.HOVER))
+        self._image = self._still
 
     def set_reason(self, reason: str) -> None:
         self.reason = reason
@@ -232,6 +274,9 @@ class GenreCard(QAbstractButton):
         shape.addRoundedRect(film, 5, 5)
         painter.save()
         painter.setClipPath(shape)
+        if self._still.isNull():
+            painter.fillRect(film, QColor(theme.HOVER))
+            _stills.want(self)
         painter.drawImage(film, self._image)
         painter.restore()
         if self.genre.id != CLEAN.id and (self.favorite or self.underMouse()):
@@ -365,18 +410,19 @@ class GenreGallery(QDialog):
         self.search.setPlaceholderText("Search genres")
         self.search.setClearButtonEnabled(True)
         self.search.setAccessibleName("Search genres")
-        self.search.setMaximumWidth(280)
+        self.search.setMaximumWidth(240)
         self.search.textChanged.connect(self._filter)
         row.addWidget(self.search, 1)
         self.views = QButtonGroup(self)
-        for number, name in enumerate(("All", "Favorites", "Recently used")):
-            button = Button(name)
+        for number, name in ((0, "All"), *((3 + n, name) for n, (_, name) in enumerate(GROUPS)), (1, "Favorites"), (2, "Recent")):
+            button = Button(name, tip="The genres you used last" if number == 2 else "")
             button.setCheckable(True)
             button.setProperty("segment", True)
             self.views.addButton(button, number)
             row.addWidget(button)
         self.views.button(0).setChecked(True)
         self.views.idClicked.connect(self._filter)
+        self.views.idClicked.connect(lambda _: self._scroll.verticalScrollBar().setValue(0))
         row.addStretch()
         self.ideas = Button("Suggest a genre", "magic", tip="The three genres that fit this video best, and why")
         self.ideas.clicked.connect(self.suggest)
@@ -556,6 +602,8 @@ class GenreGallery(QDialog):
             order = [i for i in order if i in favorites]
         elif view == 2:
             order = [i for i in recent if i in self.cards]
+        elif view > 2:
+            order = [g.id for g in self.genres if g.group == GROUPS[view - 3][0]]
         elif reasons and not text:
             order = [*reasons, *(i for i in order if i not in reasons)]
 

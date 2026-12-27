@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "id": "food",
+  "name": "Food",
+  "about": "Warm and close, with little pops for every ingredient",
+  "group": "topic",
+  "sample": [
+    "cafe",
+    "kitchen"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "shots": 2.5,
+    "ending": 1
+  },
+  "zooms": {
+    "words": true,
+    "action": true,
+    "slow": "without_speech",
+    "strength": 1.26,
+    "every": 4
+  },
+  "transitions": {
+    "kinds": {
+      "whip": 0.4,
+      "circle": 0.3,
+      "wipe": 0.3
+    },
+    "share": 0.5,
+    "every": 4,
+    "length": 0.35
+  },
+  "effects": {
+    "kinds": {
+      "sparkle": 0.5,
+      "glow": 0.5
+    },
+    "every": 10,
+    "strength": 0.8,
+    "words": true
+  },
+  "overlays": {
+    "style": "sticker",
+    "every": 4.5,
+    "long": 2,
+    "enter": "bounce",
+    "loop": "jelly",
+    "color": "#FFB347",
+    "accent": "#7FC36B"
+  },
+  "colors": {
+    "look": "none",
+    "brightness": 0.06,
+    "contrast": 0.06,
+    "saturation": 0.3,
+    "temperature": 0.16
+  },
+  "captions": {
+    "style": "highlight"
+  },
+  "music": {
+    "moods": [
+      "food",
+      "cooking",
+      "kitchen",
+      "jazzy",
+      "bossa",
+      "groove",
+      "happy",
+      "acoustic"
+    ],
+    "volume": 0.28,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.4,
+    "every": 4
+  },
+  "suits": {
+    "speech": 0.2,
+    "motion": 0.1,
+    "faces": -0.2,
+    "scenes": 0.2,
+    "words": [
+      "eat",
+      "food",
+      "cook",
+      "cooking",
+      "delicious",
+      "taste",
+      "recipe",
+      "add",
+      "salt",
+      "sugar",
+      "chicken",
+      "rice",
+      "kain",
+      "luto",
+      "sarap",
+      "ulam",
+      "manok",
+      "sangkap"
+    ],
+    "why": "close shots and warm colors make people hungry"
+  }
+}

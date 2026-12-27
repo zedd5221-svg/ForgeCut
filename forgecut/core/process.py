@@ -12,7 +12,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from .paths import temp_dir
+from .paths import app_dir, temp_dir
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
@@ -21,6 +21,14 @@ _LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 def python_exe() -> str:
     """The app itself runs with pythonw.exe, which has no output to read."""
     return str(Path(sys.executable).with_name("python.exe"))
+
+
+def program(module: str, *args: str, alone: bool = False) -> list[str]:
+    """The command for one of our programs that work beside the window. In the packaged app, `ForgeCutWorker.exe` starts them: see `forgecut/programs.py`.
+    `alone` keeps Python from loading files that happen to be in the folder where it works. The packaged one never does."""
+    if getattr(sys, "frozen", False):
+        return [str(app_dir() / "ForgeCutWorker.exe"), module, *args]
+    return [python_exe(), *(["-I"] if alone else []), "-X", "utf8", "-u", "-m", module, *args]
 
 
 class Run(threading.Thread):

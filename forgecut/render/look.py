@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 from ..fusion.draw import Film, wanted
+from ..fx import KINDS as EFFECTS
 from ..fx import passing
 from ..fx.draw import Struck, strike
 from ..fx.pixels import as_before, as_picture
@@ -26,12 +27,13 @@ from ..graphics.overlays import Laid, Shown, lay
 from ..graphics.stage import Moment, Stage
 from ..plan.curves import most_of, settled, still_at, value_of
 from ..plan.schema import Color, ColorSettings, Format, TransitionSettings
-from ..plan.stack import GRAIN, order_of
+from ..plan.stack import GRAIN, GRAPHIC, level_of, order_of
 from ..plan.timing import Arrangement, Passage, Placed, continues, effects_of, frames_of, overlays_of, pages_of, passage_of, songs_of, source_time
 from ..project.model import MediaItem
 from .colors import Grader, changes_nothing, looked_up
 from .geometry import smooth
 from .motion import small, smeared, since
+from .room import Room, Seen, draws, through
 
 Planes = list[np.ndarray]
 Cuts = Callable[[str], Sequence[float]]  # where the scene changes in a file
@@ -103,6 +105,8 @@ class Look:
         self.pages, self.overs, self.effects = pages_of(order), overlays_of(order), effects_of(order)
         self._songs = {e.layer.id: songs_of(order, e.layer.settings.code.media_id) for e in self.effects if e.layer.settings.code}
         self._with_files = any(e.layer.settings.files() for e in self.effects)
+        self.world = Room(order, shape)
+        self._drawn = {e.layer.id for e in self.effects if draws(e.layer.settings)}
         self._blurred = {n for n, clip in enumerate(order.clips) if most_of(clip.settings, "motion_blur") > 0}
 
     def _find(self, numbers: dict[str, int]) -> list[Passing]:
@@ -184,8 +188,12 @@ class Look:
 
     def overlays(self, frame: int) -> list[Shown]:
         """The lowest one first."""
-        now = frame / self.shape.fps + 1e-6
-        return [Shown(o.layer.id, o.layer.settings, now - o.start, o.end - now, o.comes, o.leaves, order_of(o.layer, o.start, o.end)) for o in self.overs if o.start <= now < o.end]
+        now, room = frame / self.shape.fps + 1e-6, self.world
+        return [
+            Shown(o.layer.id, o.layer.settings, now - o.start, o.end - now, o.comes, o.leaves, order_of(o.layer, o.start, o.end), None if room.empty else room.layer(o.layer, now))
+            for o in self.overs
+            if o.start <= now < o.end
+        ]
 
     def struck(self, frame: int) -> list[Struck]:
         """The effects, the lowest one first."""
@@ -198,8 +206,29 @@ class Look:
                     song = next((float(p.song(now)) for p in played if p.start - 1e-6 <= now < p.end), None)
                     if song is None and e.layer.clip_id is None:  # another clip plays between two parts of the song
                         continue
-                found.append(Struck(settled(s, at), at, e.end - now, past, order_of(e.layer, e.start, e.end), e.layer.id, step, song))
+                s, seen = settled(s, at), None
+                if not self.world.empty:
+                    s, past, seen = self._in_room(e.layer, s, past, now)
+                found.append(Struck(s, at, e.end - now, past, order_of(e.layer, e.start, e.end), e.layer.id, step, song, seen))
         return found
+
+    def _in_room(self, layer, s, past, now: float):
+        """What an effect draws is seen by the camera. One that changes a place of the picture goes along with that place."""
+        if layer.id in self._drawn:
+            return s, past, self.world.layer(layer, now, s)
+        knobs = EFFECTS[s.kind].knobs if s.kind in EFFECTS and s.comp is None else {}
+        if "x" not in knobs or "y" not in knobs:
+            return s, past, None
+        x, y = (min(1.0, max(0.0, v)) for v in self.world.point(layer, now, s.x, s.y, level_of(layer) <= GRAPHIC))
+        there = {"x": x, "y": y}
+        return s.model_copy(update=there), past and past.model_copy(update=there), None
+
+    def _sees(self, frame: int) -> tuple[Seen, str] | None:
+        """How the camera sees the video now, and what is beside it."""
+        now = frame / self.shape.fps + 1e-6
+        looks = self.world.camera(now)
+        seen = self.world.video(now) if looks else None
+        return (seen, looks[1].edge) if seen else None
 
     def films(self, frame: int) -> list[Film]:
         """The pictures, clips and 3D models that effects need now."""
@@ -241,7 +270,7 @@ class Look:
     def quiet(self, first: int, end: int) -> bool:
         """Nothing lies over any of these frames."""
         fps = self.shape.fps
-        layers = (*self._bars, *self._over, *self._stacked, *self.pages, *self.overs, *self.effects)
+        layers = (*self._bars, *self._over, *self._stacked, *self.pages, *self.overs, *self.effects, *self.world.cameras)
         if any(p.first < end and first < p.end for p in self.passings) or any(l.start * fps < end and first <= l.end * fps for l in layers):
             return False
         return not any(self.firsts[n] < end and first < self.firsts[n + 1] for n in (*self._own, *self._blurred))
@@ -276,12 +305,23 @@ class Look:
             before, after = (first, second) if now.after is None or (now.before is not None and frame < now.cut) else (second, first)
             out = _grade(_passing(now.passage.layer.settings, share, before, after, now.before is None, now.after is None), over, grader, quick)
         vignette, grain = edges
-        if vignette > 0.003:
+        sees = self._sees(frame)
+        if vignette > 0.003 and not sees:
             out = _vignette(out, vignette)
         person = persons[0]
         if now and person is not None and persons[1] is not None:
             person = _person(now.passage.layer.settings, now.share(frame), *(persons if frame < now.cut else persons[::-1]))
-        for kind, sheets in groupby(self._sheets(frame, laid, grain), key=itemgetter(1)):
+        sheets = self._sheets(frame, laid, grain)
+        if sees:  # the effects of the person and the paper belong to the picture, so they come first
+            mine = next((n for n, (place, kind, thing) in enumerate(sheets) if place[0] > GRAPHIC or kind != "graphic" and (kind != "effect" or thing.id in self._drawn)), len(sheets))
+            out = self._stacked_on(out, sheets[:mine], frame, grader, stage, person, motions, films)
+            out, person = through(out, *sees), person if person is None else through([person], *sees)[0]
+            out = _vignette(out, vignette) if vignette > 0.003 else out
+            sheets = sheets[mine:]
+        return self._stacked_on(out, sheets, frame, grader, stage, person, motions, films)
+
+    def _stacked_on(self, out: Planes, sheets: list, frame: int, grader: Grader, stage: Stage | None, person: np.ndarray | None, motions: Sequence[np.ndarray | None], films: dict[str, np.ndarray] | None) -> Planes:
+        for kind, sheets in groupby(sheets, key=itemgetter(1)):
             things = [thing for _, _, thing in sheets]
             if kind == "effect":
                 out = strike(out, things, person, motions[0], films)

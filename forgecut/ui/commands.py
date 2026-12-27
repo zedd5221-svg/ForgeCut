@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPointF, Qt, Signal
-from PySide6.QtGui import QPolygonF
+from PySide6.QtGui import QImage, QPolygonF
 
 from ..analysis.result import FACE_STEP, Analysis
 from ..auto.effects import focus
@@ -21,18 +21,23 @@ from ..fusion import editing as boxes
 from ..fx import KINDS as EFFECTS
 from ..fx.kinds import DRAWN, LONG
 from ..fx.passing import KINDS as PASSINGS
-from ..plan import curves, edits, effects, marks, pieces, stack
+from ..fx.keying import ground_of
+from ..fx.shapes import READY as SHAPES, another_color, as_path, called, corners_of, drawn_new, settings_of
+from ..media.thumbs import thumb_file
+from ..plan import cameras, curves, edits, effects, marks, pieces, stack
 from ..plan.describe import ZOOMS, when
 from ..plan.marks import Target
-from ..plan.schema import TRACK_OF, Comp, Crop, EditPlan, Effect, EffectSettings, Format, FramePoint, Link, Mark, Moving
+from ..plan.schema import TRACK_OF, Comp, Crop, EditPlan, Effect, EffectSettings, Follow, Format, FramePoint, Link, Mark, Moving
 from ..graphics.overlays import corners, ratio_of
+from ..graphics.paper import pixels
 from ..plan.timing import Arrangement, format_of, overlays_of, passage_of, plays, span
 from ..project.editor import Editor
 from ..project.model import MediaItem
 from ..render.colors import LookError, import_cube
+from ..render.room import Room, Seen, draws
 
 TRACK_NAMES = {
-    "video": "Video", "effects": "Zooms", "fx": "Effects", "transitions": "Transitions", "graphics": "Graphics", "overlays": "Overlays", "look": "Look", "subtitles": "Subtitles", "voice": "Voice", "music": "Music", "sounds": "Sounds",
+    "video": "Video", "effects": "Zooms", "fx": "Effects", "transitions": "Transitions", "graphics": "Graphics", "overlays": "Overlays", "look": "Look", "room": "Camera", "subtitles": "Subtitles", "voice": "Voice", "music": "Music", "sounds": "Sounds",
 }  # fmt: skip
 SHAPE_DONE = {"original": "original shape", "reel": "make it a reel", "cinema": "make it 16:9", "wide": "make it 2.39:1"}
 MODEL = "model_3d"  # the effect that shows a 3D file
@@ -40,7 +45,13 @@ HEARD = ("voice", "music", "sounds")
 LONG_SOUND = 10  # seconds; a longer sound file is music
 
 NO_FACES = "Faces are not known yet, so the middle is used. Select the file and press Analyze (Ctrl+T), then try again."
-EFFECT_NAMES = {"zoom": "zoom", "reframe": "framing", "music": "music", "sound": "sound effect", "cleanup": "sound cleanup", "transition": "transition", "effect": "effect", "graphic": "graphic", "overlay": "overlay", "color": "colors", "bars": "letterbox"}
+EFFECT_NAMES = {"zoom": "zoom", "reframe": "framing", "music": "music", "sound": "sound effect", "cleanup": "sound cleanup", "transition": "transition", "effect": "effect", "graphic": "graphic", "overlay": "overlay", "color": "colors", "bars": "letterbox", "null": "null", "camera": "camera"}
+
+
+def _ground(item: MediaItem) -> str:
+    """The color behind everything in this file, from its small picture."""
+    picture = QImage(str(thumb_file(item)))
+    return "#00B140" if picture.isNull() else ground_of(pixels(picture.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)))
 
 
 class Commands(QObject):
@@ -57,6 +68,7 @@ class Commands(QObject):
     effect_file_wanted = Signal(bool)  # the user has to choose the file of the selected effect; True for a 3D model
     code_wanted = Signal(str, bool)  # the id of a coding edit: open its window, or make another one right away
     open_fusion = Signal()  # show the boxes of the selected Fusion effect
+    drawing_changed = Signal()  # a shape is drawn on the preview now, or its points are changed
 
     def __init__(self, editor: Editor, media: Callable[[], dict[str, MediaItem]], position: Callable[[], float],
                  found: Callable[[str], Analysis | None] = lambda _: None, parent: QObject | None = None):  # fmt: skip
@@ -64,10 +76,13 @@ class Commands(QObject):
         self.editor, self._media, self._position, self.found = editor, media, position, found
         self._clipboard: list[edits.Copied] = []
         self._order: Arrangement | None = None
+        self._room: Room | None = None
         self.node = ""  # the box of a Fusion effect that is selected
         self.setting = ""  # the one the graph shows
+        self.drawing = ""  # "pen" or "free" for a new shape on the preview, "points" for those of the selected one
         self.fetch: Callable[[Iterable[str]], list] = lambda ids: [media()[i] for i in ids if i in media()]  # files and kept things by their ids. The window knows more of them
         editor.selection_changed.connect(lambda: self.pick_node(""))
+        editor.selection_changed.connect(lambda: self.draw("") if self.drawing else None)
 
     @property
     def order(self) -> Arrangement:
@@ -75,6 +90,13 @@ class Commands(QObject):
         if self._order is None or self._order.plan is not self.plan:
             self._order = Arrangement(self.plan)
         return self._order
+
+    @property
+    def room(self) -> Room:
+        """Where the nulls and the camera are, for the plan now."""
+        if self._room is None or self._room.order is not self.order or self._room.shape != self.shape:
+            self._room = Room(self.order, self.shape)
+        return self._room
 
     @property
     def plan(self) -> EditPlan:
@@ -161,13 +183,13 @@ class Commands(QObject):
             kinds = {e.type for e in self.edits(layers)}
             layer = f"delete {EFFECT_NAMES[next(iter(kinds))]}" if len(kinds) == 1 else "delete effects"
             what = f"delete {len(clips)} clips" if len(clips) > 1 else "delete clip" if clips else "delete subtitle" if chosen else layer
-            self.editor.apply(edits.delete(self.plan, ids), what)
+            self.editor.apply(edits.delete(self._without_nulls(ids), ids), what)
 
     def remove(self, ids: Iterable[str]) -> None:
         """As if these edits were never made. A removed part comes back."""
         ids = list(ids)
         if self.open_all(ids):
-            self.editor.apply(edits.take_away(self.plan, ids), "remove edit" if len(ids) == 1 else f"remove {len(ids)} edits")
+            self.editor.apply(edits.take_away(self._without_nulls(ids), ids), "remove edit" if len(ids) == 1 else f"remove {len(ids)} edits")
 
     def turn(self, ids: Iterable[str], on: bool) -> None:
         ids = list(ids)
@@ -274,6 +296,8 @@ class Commands(QObject):
                 return text or "Fusion effect"
             if s.code:
                 return f"Coding edit: {s.code.title}" if s.code.title else known.name
+            if s.kind == "shape":
+                return called(s)
             return text if known.group in DRAWN and text and "text" in known.knobs else known.name
         if edit.type == "graphic":
             return s.texts[0].text if s.texts else "Paper"
@@ -546,8 +570,9 @@ class Commands(QObject):
 
     # Effects, transitions, colors and black bars
 
-    def add_effect(self, kind: str, settings: dict | None = None, whole: bool = False, at: float | None = None) -> bool:
-        """At the playhead or another moment, or over the whole video. When an effect is selected there, the new one lies on it, for the same time."""
+    def add_effect(self, kind: str, settings: dict | None = None, whole: bool = False, at: float | None = None, seen_after: float | None = None) -> bool:
+        """At the playhead or another moment, or over the whole video. When an effect is selected there, the new one lies on it, for the same time.
+        `seen_after`: the playhead goes to this moment of it, and not to its middle."""
         length = Arrangement(self.plan).length
         if not length or not self.open("fx"):
             return False
@@ -564,8 +589,73 @@ class Commands(QObject):
         at = min(at, max(0.0, length - min(long, length)))
         done = self._add_layer(effects.effect_at(self.plan, at, kind, None, settings, whole), "add effect")
         if done and not whole:
-            self.go_to.emit(max(0.0, min(at + long / 2, length - 1 / self.shape.fps)))
+            self.go_to.emit(max(0.0, min(at + (long / 2 if seen_after is None else seen_after), length - 1 / self.shape.fps)))
         return done
+
+    # Shapes
+
+    def add_shape(self, ready_id: str) -> bool:
+        """A ready-made one, at the playhead."""
+        ready = next(r for r in SHAPES if r.id == ready_id)
+        settings = another_color(settings_of(ready), self._many_shapes())
+        return self.add_effect("shape", settings, seen_after=None if ready.moves else settings["fade_in"] + 0.1)
+
+    def _many_shapes(self) -> int:
+        return sum(l.type == "effect" and l.settings.kind == "shape" for l in self.plan.layers)
+
+    def draw(self, how: str) -> None:
+        """Begin to draw on the preview with "pen" or "free", or change the "points" of the selected shape. Empty: stop."""
+        if how in ("pen", "free"):
+            if not self.plan.video:
+                self.said.emit("Put a video on the timeline first. A shape is drawn over it.")
+                return
+            if not self.open("fx"):
+                return
+            self.go_to.emit(self._position())  # so the edit is on the screen
+        if how != self.drawing:
+            self.drawing = how
+            self.drawing_changed.emit()
+
+    def add_drawing(self, changes: dict) -> bool:
+        """What the user drew, see `with_points`."""
+        self.draw("")
+        settings = another_color(drawn_new(changes), self._many_shapes())
+        return self.add_effect("shape", settings, seen_after=settings["fade_in"] + 0.1)
+
+    def shape_points(self, shape_id: str) -> None:
+        """Its points can be dragged on the preview, or not any more. Any shape becomes a drawing first, that looks the same."""
+        layer = next(iter(self.edits([shape_id])), None)
+        if self.drawing == "points" or layer is None:
+            return self.draw("")
+        if not self.open("fx"):
+            return
+        now = marks.edit_now(self.plan, layer, self._position(), self.order).settings
+        if layer.settings.shape != "own" or not layer.settings.path:
+            self.set_layers([shape_id], as_path(now), "points of the shape")
+        self.go_to.emit(self._position())
+        self.draw("points")
+
+    def turn_into(self, ids: Iterable[str], shape: str) -> None:
+        """These shapes become another one in the middle of their time, between two marks."""
+        ids = list(ids)
+        if not ids or not self.open_all(ids):
+            return
+        plan, moves = self.plan, False
+        for layer in self.edits(ids):
+            s, there = layer.settings, span(layer, self.order)
+            if shape and there and not curves.curve_of(s, "morph"):
+                long = min(there[1] - there[0], 20.0)
+                s, moves = curves.with_marks(s, "morph", (Mark(at=round(0.35 * long, 3), value=0), Mark(at=round(0.35 * long + min(0.8, 0.3 * long), 3), value=1))), True
+            elif not shape:
+                s = curves.with_marks(s, "morph", ())
+            plan = effects.set_layers(plan, [layer.id], s.model_dump() | {"becomes": shape})
+        self.editor.apply(plan, "what the shape turns into")
+        if moves:
+            self.said.emit("It changes between two marks. You can move them in the graph, or play it now.")
+
+    def fill_shape(self, shape_id: str, item: MediaItem) -> None:
+        """This picture or clip is seen inside the shape."""
+        self.set_layers([shape_id], {"skin": "file", "media_id": item.id}, "picture in the shape")
 
     # Fusion: effects made of boxes. The boxes that are changed are in `node` and `nodes`
 
@@ -637,7 +727,17 @@ class Commands(QObject):
         if len(now.settings.comp.nodes) >= 78:  # one can need another one beside it
             self.said.emit("This effect has as many boxes as it can have.")
             return ""
-        comp, new = boxes.added(now.settings.comp, boxes.made(kind, settings), self.node, place, line)
+        inner = EffectSettings.model_validate(settings).comp if kind == "effect:fusion" and settings else None
+        if inner and len(now.settings.comp.nodes) + len(inner.nodes) > 78:
+            self.said.emit("Together these two effects have more boxes than one can have.")
+            return ""
+        if kind == "effect:fusion":  # its boxes come into this one
+            comp, new = boxes.woven(now.settings.comp, inner, self.node, place, line) if inner else (now.settings.comp, "")
+            if not new:
+                self.said.emit("There is nothing in this effect.")
+                return ""
+        else:
+            comp, new = boxes.added(now.settings.comp, boxes.made(kind, settings), self.node, place, line)
         self.set_comp(comp, "add a box")
         self.pick_node(new)
         return new
@@ -689,8 +789,10 @@ class Commands(QObject):
 
     def spread_effect(self, ids: Iterable[str], whole: bool) -> None:
         """Over the whole video, or only at the playhead."""
-        if self.open("fx"):
-            self.editor.apply(effects.spread(self.plan, ids, whole, self._position()), "effect over the whole video" if whole else "effect for a moment")
+        ids = list(ids)
+        if ids and self.open_all(ids):
+            name = EFFECT_NAMES[self.edits(ids)[0].type]
+            self.editor.apply(effects.spread(self.plan, ids, whole, self._position()), f"{name} over the whole video" if whole else f"{name} for a moment")
 
     def change_transition(self, ids: Iterable[str], kind: str, settings: dict | None = None, long: float | None = None) -> None:
         if self.open("transitions"):
@@ -727,6 +829,136 @@ class Commands(QObject):
         if self._add_layer(one_more(self.plan, self._media(), self._all_found(), self.shape, at, effects.PAGE, kind), "add graphic"):
             self.go_to.emit(max(0.0, min(at + effects.PAGE * 0.7, length - 1 / self.shape.fps)))  # where all of it is there
 
+    # Nulls and the camera
+
+    def can_follow(self, ids: Iterable[str]) -> list[str]:
+        return [l.id for l in self.edits(ids) if l.type not in ("clip", "cut") and effects.can_follow(l)]
+
+    def nulls(self, but: Iterable[str] = ()) -> list[tuple[str, str]]:
+        """The ids and names of all nulls that these layers can follow."""
+        but = list(but)
+        return [(l.id, l.settings.name.strip() or "Null") for l in self.plan.layers if l.type == "null" and l.id not in but and not any(effects.would_circle(self.plan, i, l.id) for i in but)]
+
+    def _new_name(self, name: str) -> str:
+        there = {l.settings.name for l in self.plan.layers if l.type == "null"}
+        return next(text for n in range(1, len(there) + 2) if (text := name if n == 1 else f"{name} {n}") not in there)
+
+    def add_null(self, kind: str = "still") -> bool:
+        """At the playhead. When layers are selected it stands in their middle, lasts as long as they do, and they follow it."""
+        length = self.order.length
+        if not length or not self.open("room"):
+            return False
+        ids, now = self.can_follow(self.editor.selected), self._position()
+        if ids and not self.open_all(ids):
+            return False
+        times = [there for l in self.edits(ids) if (there := span(l, self.order))]
+        ready, at, x, y = cameras.NULLS[kind], min(now, max(0.0, length - 0.5)), 0.5, 0.5
+        long = min(ready.long, length - at)
+        if times:
+            at = max(0.0, min(a for a, _ in times))
+            long = min(length, max(b for _, b in times)) - at
+            x, y = self._middle_of(ids, now)
+        settings = cameras.null(kind, long, name=self._new_name(ready.name)).model_dump()
+        if kind != "swings":  # that one hangs from above the picture
+            settings |= {"y": y}
+        settings |= {"x": x}
+        made = effects.null_at(self.plan, at, max(0.3, long), settings)
+        if made and ids:
+            tie = Follow(id=made[1], x=settings["x"], y=settings["y"])
+            made = effects.follow(made[0], ids, tie), made[1]
+        return self._add_layer(made, "add null")
+
+    def _middle_of(self, ids: list[str], now: float) -> tuple[float, float]:
+        """Of these layers, as shares of the video."""
+        spots = []
+        for layer in self.edits(ids):
+            s = marks.edit_now(self.plan, layer, now, self.order).settings
+            knobs = EFFECTS[s.kind].knobs if layer.type == "effect" and s.kind in EFFECTS else None
+            if s.__class__ is EffectSettings and s.kind == "shape":
+                spots.append((min(2.0, max(-1.0, 0.5 + s.move_x)), min(2.0, max(-1.0, 0.5 + s.move_y))))
+            elif layer.type != "camera" and (knobs is None or "x" in knobs and "y" in knobs) and getattr(s, "look", "") != "full":
+                spots.append((s.x, s.y))
+        return tuple(round(sum(v) / len(v), 4) for v in zip(*spots)) if spots else (0.5, 0.5)
+
+    def add_camera(self, move: str = "free", whole: bool = False) -> bool:
+        """A ready-made move at the playhead, or over the whole video."""
+        length = self.order.length
+        if not length or not self.open("room"):
+            return False
+        ready = cameras.MOVES[move]
+        at = 0.0 if whole else min(self._position(), max(0.0, length - min(ready.long, length)))
+        long = length if whole else min(ready.long, length - at)
+        return self._add_layer(effects.camera_at(self.plan, at, long, cameras.camera(move, long).model_dump(), whole), "add camera")
+
+    def change_move(self, ids: Iterable[str], move: str) -> None:
+        """Another ready-made move, or another way for a null to move, for the same time. The lens, the names and who follows stay."""
+        if not self.open("room"):
+            return
+        plan = self.plan
+        for layer in self.edits(ids):
+            there = span(layer, self.order)
+            long = there[1] - there[0] if there else 5.0
+            if layer.type == "camera" and move in cameras.MOVES:
+                plan = effects.set_layers(plan, [layer.id], cameras.camera(move, long).model_dump() | layer.settings.model_dump(include={"way", "lens", "edge", "seed"}))
+            elif layer.type == "null" and move in cameras.NULLS:
+                keep = layer.settings.model_dump(include={"name", "x", "y", "depth", "seed"})
+                plan = effects.set_layers(plan, [layer.id], cameras.null(move, long).model_dump() | keep)
+        self.editor.apply(plan, "move of the camera" if any(l.type == "camera" for l in self.edits(ids)) else "move of the null")
+
+    def stronger(self, ids: Iterable[str], much: float) -> None:
+        """The whole move of the camera or the null, softer below 1."""
+        if self.open("room"):
+            plan = self.plan
+            for layer in self.edits(ids):
+                plan = effects.set_layers(plan, [layer.id], cameras.times(layer.settings, much).model_dump())
+            self.editor.apply(plan, "stronger move" if much > 1 else "softer move")
+
+    def follow(self, ids: Iterable[str], null_id: str | None) -> None:
+        """These layers follow this null from now on. None: nobody, and they stay where they are now."""
+        ids = self.can_follow(ids)
+        if not ids or not self.open_all(ids):
+            return
+        if null_id is None:
+            self.editor.apply(effects.follow(self._let_go(self.plan, ids), ids, None), "follow nobody")
+            return
+        there = self.room.nulls.get(null_id)
+        if there is None:
+            self.said.emit("This null is turned off. Turn it on first.")
+            return
+        now = min(max(self._position(), there.start), there.end)
+        tie = self.room.tie(null_id, now)
+        if tie and tie.size < 0.25:  # it only just comes: what follows it would be huge later
+            tie = self.room.tie(null_id, there.end)
+        plan = self._let_go(self.plan, ids)
+        self.editor.apply(effects.follow(plan, ids, tie), "follow a null")
+
+    def _let_go(self, plan: EditPlan, ids: Iterable[str]) -> EditPlan:
+        """What follows a null gets the place where it is seen now, so nothing jumps when they are parted."""
+        for layer in self.edits(ids):
+            if layer.follows and (new := self.room.let_go(layer, self._position())):
+                plan = effects.set_layers(plan, [layer.id], new)
+        return plan
+
+    def _without_nulls(self, ids: Iterable[str]) -> EditPlan:
+        """What followed these nulls, and is not one of them, stays where it is."""
+        gone, plan = {e.id for e in self.edits(ids) if e.type == "null"}, self.plan
+        alone = [l.id for l in plan.layers if l.follows and l.follows.id in gone and l.id not in set(ids)]
+        return effects.follow(self._let_go(plan, alone), alone, None) if alone else plan
+
+    def set_flat(self, ids: Iterable[str], flat: bool) -> None:
+        ids = list(ids)
+        if ids and self.open_all(ids):
+            self.editor.apply(effects.set_flat(self.plan, ids, flat), "keep it on the screen" if flat else "let the camera move it")
+
+    def seen(self, layer) -> Seen | None:
+        """How this layer is seen at the playhead, through its null and the camera. `layer` has the settings of that moment."""
+        at, room = self._position(), self.room
+        if layer.type == "null":
+            return room.null_plane(layer, at, layer.settings.depth)
+        if layer.type == "overlay" or layer.type == "effect" and draws(layer.settings):
+            return room.layer(layer, at, layer.settings)
+        return room.place(layer, at, stack.level_of(layer) <= stack.GRAPHIC) if layer.type == "effect" else None
+
     # Overlays: the user's own pictures and clips, and stand-ins for them
 
     def add_overlay(self, item: MediaItem | None = None, at: float | None = None, spot: tuple[float, float] | None = None) -> bool:
@@ -762,6 +994,22 @@ class Commands(QObject):
             self.said.emit(f"Also in the place of {'another stand-in' if len(more) == 1 else f'{len(more)} other stand-ins'} for the same thing.")
         return True
 
+    def take_out_ground(self, ids: Iterable[str], on: bool) -> None:
+        """The green screen of an overlay. Its color is found at the edges of the file."""
+        ids = [e.id for e in self.edits(ids) if e.type == "overlay" and e.settings.media_id]
+        if not ids or not self.open_all(ids):
+            return
+        plan = self.plan
+        for layer in self.edits(ids):
+            changes = {"key": on}
+            if on:
+                item = self._media().get(layer.settings.media_id)
+                changes |= {"key_color": _ground(item) if item else "#00B140"}
+                if item and item.kind == "video" and layer.settings.look not in ("plain", "full"):
+                    changes["look"] = "plain"  # a frame around it would be all that is left of the wall
+            plan = effects.set_layers(plan, [layer.id], changes)
+        self.editor.apply(plan, "take out the background" if on else "keep the background")
+
     def stand_in(self, ids: Iterable[str]) -> None:
         """Back to the drawing."""
         self.set_layers(ids, {"media_id": ""}, "stand-in")
@@ -772,15 +1020,36 @@ class Commands(QObject):
         if text := " ".join(text.split())[:60]:
             self.set_layers(ids, {"shows": text, "icon": drawing_of(text)}, "word of the overlay")
 
+    def under(self, x: float, y: float) -> str | None:
+        """The overlay or the shape that is seen at this place of the picture now, as shares of the video. The one in front."""
+        at, shape, found = self._position(), self.shape, []
+        if over := self.overlay_under(x, y):
+            layer = next(l for l in self.plan.layers if l.id == over)
+            found.append((stack.order_of(layer, *span(layer, self.order)), over))
+        if not self.plan.tracks.fx.hidden:
+            for layer in self.plan.layers:
+                there = span(layer, self.order) if layer.type == "effect" and layer.enabled and layer.settings.kind == "shape" else None
+                if there and there[0] <= at < there[1]:
+                    s = marks.edit_now(self.plan, layer, at, self.order).settings
+                    s = s.model_copy(update={"high": max(s.high, 0.05 / s.zoom), "wide": max(s.wide, 0.05 / s.zoom)})  # a thin line can be hit too
+                    if self._holds(layer, s, corners_of(s, shape), x, y):
+                        found.append((stack.order_of(layer, *there), layer.id))
+        return max(found)[1] if found else None
+
+    def _holds(self, layer, settings, edges: list[tuple[float, float]], x: float, y: float) -> bool:
+        """Whether this place is inside these corners, as the camera sees them."""
+        at, shape = self._position(), self.shape
+        if seen := self.room.layer(layer, at, settings):
+            edges = [p for a, b in edges if (p := seen.spot(a, b, shape))]
+        return QPolygonF([QPointF(a * shape.width, b * shape.height) for a, b in edges]).containsPoint(QPointF(x * shape.width, y * shape.height), Qt.FillRule.WindingFill)
+
     def overlay_under(self, x: float, y: float) -> str | None:
         """The one that is seen at this place of the picture now, as shares of the video."""
         at, shape, media = self._position(), self.shape, self._media()
-        spot = QPointF(x * shape.width, y * shape.height)
         for over in sorted(overlays_of(self.order), key=lambda o: stack.order_of(o.layer, o.start, o.end), reverse=True):  # the one in front first
             if over.start <= at < over.end:
                 s = marks.edit_now(self.plan, over.layer, at, self.order).settings
-                edges = corners(s, ratio_of(s, media.get(s.media_id)), shape)
-                if QPolygonF([QPointF(a * shape.width, b * shape.height) for a, b in edges]).containsPoint(spot, Qt.FillRule.WindingFill):
+                if self._holds(over.layer, s, corners(s, ratio_of(s, media.get(s.media_id)), shape), x, y):
                     return over.layer.id
         return None
 

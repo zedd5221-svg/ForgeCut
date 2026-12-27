@@ -4,14 +4,12 @@ import hashlib
 import io
 import json
 import threading
-import time
 import zipfile
 from dataclasses import fields, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QMimeData, QUrl
 from PySide6.QtWidgets import QFileDialog
 
 from forgecut.core.paths import documentaries_dir
@@ -295,6 +293,7 @@ def test_the_users_text_is_never_lost(opened):
 
 def test_everything_can_be_changed_and_put_back(opened):
     used = use(opened, "place")
+    opened.pages.show_page("look")
     opened.more_look.click()
     assert opened.kinds.isVisibleTo(opened)
     opened.kinds.buttons["map"].click()  # it was wanted often, so now never
@@ -329,6 +328,7 @@ def test_an_own_template_is_saved_shared_and_deleted_in_the_window(window, opene
     use(opened, "life")
     opened._wish(accent="#22CC88")
     opened.text.setPlainText("My hero\n\nJose Rizal was born in Calamba in 1861.")
+    opened.pages.show_page("look")
     opened.save_template.click()
     assert opened._naming.isVisibleTo(opened)
     opened.own_name.setText("Bayani")

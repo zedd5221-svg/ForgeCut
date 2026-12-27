@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "id": "event",
+  "name": "Event / Wedding",
+  "about": "The best moments of the day, softly joined and warmly lit",
+  "group": "topic",
+  "sample": [
+    "couple",
+    "wedding"
+  ],
+  "cutting": {
+    "strength": "light",
+    "shots": 4,
+    "ending": 1,
+    "slow": 0.8
+  },
+  "zooms": {
+    "words": false,
+    "slow": "always",
+    "slow_strength": 1.08,
+    "every": 6
+  },
+  "transitions": {
+    "kinds": {
+      "crossfade": 0.6,
+      "fade_white": 0.2,
+      "light_leak": 0.2
+    },
+    "share": 0.9,
+    "every": 4,
+    "length": 0.9,
+    "opening": "fade_white",
+    "closing": "fade_black",
+    "edge_length": 1.2
+  },
+  "effects": {
+    "kinds": {
+      "bokeh": 0.4,
+      "sparkle": 0.3,
+      "confetti": 0.3
+    },
+    "every": 14,
+    "strength": 0.8,
+    "words": true
+  },
+  "colors": {
+    "look": "warm_film",
+    "intensity": 0.4,
+    "brightness": 0.06,
+    "contrast": 0.03
+  },
+  "captions": {
+    "style": "cinematic"
+  },
+  "music": {
+    "moods": [
+      "wedding",
+      "celebration",
+      "joyful",
+      "romantic",
+      "piano",
+      "strings",
+      "party",
+      "anniversary"
+    ],
+    "volume": 0.38,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.2,
+    "every": 12
+  },
+  "suits": {
+    "speech": -0.3,
+    "motion": 0.1,
+    "faces": 0.4,
+    "scenes": 0.4,
+    "words": [
+      "wedding",
+      "bride",
+      "groom",
+      "birthday",
+      "party",
+      "congratulations",
+      "guests",
+      "cake",
+      "kasal",
+      "kaarawan",
+      "handaan",
+      "bisita",
+      "maligayang"
+    ],
+    "why": "soft fades join the moments of a long day"
+  }
+}

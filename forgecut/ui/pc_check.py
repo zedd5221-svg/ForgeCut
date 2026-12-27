@@ -93,7 +93,7 @@ class PCCheck(QDialog):
         column.addWidget(self._about)
         column.addSpacing(12)
         column.addWidget(label("Preview quality", "emptyTitle"))
-        column.addWidget(label("For smooth playback while editing. Exports always use full quality. It takes effect with the timeline in Phase 5.", "hint", wrap=True))
+        column.addWidget(label("For smooth playback while editing. Exports always use full quality.", "hint", wrap=True))
         column.addWidget(self.previews)
         column.addSpacing(8)
         column.addLayout(bottom)

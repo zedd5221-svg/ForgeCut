@@ -9,11 +9,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from ..captions.shown import shown_captions
+from ..documentary import REASON
 from ..fx import name_of
+from ..fx.shapes import called
+from ..plan.cameras import MOVES as CAMERA_MOVES
+from ..plan.brand import INTRO, OUTRO, is_brand
 from ..plan.describe import LOOKS, TRANSITIONS, shape_text
 from ..plan.edits import _use as with_video
 from ..plan.layers import anchor
-from ..plan.schema import TINY, TRACK_OF, Agent, Clip, ClipSettings, ColorSettings, Cut, EditPlan, Format, GenreUse, LayerEdit, new_id
+from ..plan.schema import TINY, TRACK_OF, Agent, Clip, ClipSettings, CodeLine, ColorSettings, Cut, EditPlan, EffectSettings, Format, GenreUse, LayerEdit, new_id
 from ..plan.timing import Arrangement, plays
 
 ALL = "*"
@@ -25,9 +29,9 @@ CUTTING = {
     "silence": "Removing {n:.1f} s of silence", "pause": "Removing a {n:.1f} s pause", "filler": "Removing a filler word", "repeat": "Removing repeated words",
     "mistake": "Removing a mistake", "boring": "Removing a slow part, {n:.1f} s", "off_topic": "Removing an off-topic part, {n:.1f} s", "other": "Removing {n:.1f} s",
 }  # fmt: skip
-LAYER_AGENT = {"caption": Agent.SUBTITLE, "zoom": Agent.EFFECTS, "reframe": Agent.EFFECTS, "transition": Agent.EFFECTS, "effect": Agent.EFFECTS, "graphic": Agent.EFFECTS, "overlay": Agent.EFFECTS, "color": Agent.COLOR, "bars": Agent.COLOR, "music": Agent.SOUND, "sound": Agent.SOUND, "cleanup": Agent.SOUND}  # fmt: skip
+LAYER_AGENT = {"caption": Agent.SUBTITLE, "zoom": Agent.EFFECTS, "reframe": Agent.EFFECTS, "transition": Agent.EFFECTS, "effect": Agent.EFFECTS, "graphic": Agent.EFFECTS, "overlay": Agent.EFFECTS, "color": Agent.COLOR, "bars": Agent.COLOR, "null": Agent.EFFECTS, "camera": Agent.EFFECTS, "music": Agent.SOUND, "sound": Agent.SOUND, "cleanup": Agent.SOUND}  # fmt: skip
 COLOR_AMOUNTS = ("look", "brightness", "contrast", "saturation", "temperature", "vignette", "grain")
-LAYER_NAME = {"zoom": "a zoom", "reframe": "the framing", "transition": "a transition", "effect": "an effect", "graphic": "the paper", "overlay": "an overlay", "color": "the colors", "bars": "the letterbox", "music": "the music", "sound": "a sound effect", "cleanup": "the sound cleanup"}
+LAYER_NAME = {"zoom": "a zoom", "reframe": "the framing", "transition": "a transition", "effect": "an effect", "graphic": "the paper", "overlay": "an overlay", "color": "the colors", "bars": "the letterbox", "music": "the music", "sound": "a sound effect", "cleanup": "the sound cleanup", "null": "a null", "camera": "the camera"}
 NEW_LAYER = {"zoom": "Placing a zoom", "color": "Setting the colors", "bars": "Adding the black bars", "music": "Adding music under the video", "sound": "Adding a sound effect", "cleanup": "Cleaning up the sound"}
 
 
@@ -38,6 +42,11 @@ class Spot:
     track: str
     start: float
     end: float
+    seen: float | None = None  # when the result is seen best, if that isn't at the start
+
+    @property
+    def shown(self) -> float:
+        return self.start if self.seen is None else self.seen
 
 
 @dataclass(frozen=True)
@@ -325,9 +334,10 @@ class Layers(Step):
             near = _spot(plan, media_id, anchor(layer) - 0.001, anchor(layer) + 0.001)
             half = (layer.end - layer.start) / 2
             return Spot(track, max(0.0, near.start - half), near.end + half)
-        if layer.type in ("graphic", "overlay", "effect"):  # it can go on over the next clips
+        if layer.type in ("graphic", "overlay", "effect", "null", "camera"):  # it can go on over the next clips
             start = _spot(plan, media_id, layer.start, layer.start + 0.01).start
-            return Spot(track, start, max(start, min(start + layer.end - layer.start, Arrangement(plan).length)))
+            end = max(start, min(start + layer.end - layer.start, Arrangement(plan).length))
+            return Spot(track, start, end, start + 0.7 * (end - start) if _of_a_scene(layer) else None)  # its scene is complete then
         there = _spot(plan, media_id, layer.start, layer.end)
         return replace(there, track=track)
 
@@ -365,7 +375,142 @@ def _owner(plan: EditPlan, layer: LayerEdit, media_id: str) -> str | None:
 def content(layer: LayerEdit, media_id: str | None) -> tuple:
     """What a layer is, without its id and without who made it."""
     settings = layer.settings.model_copy(update={"after": ""}) if layer.type == "caption" else layer.settings
-    return layer.type, media_id, round(layer.start, 3), round(layer.end, 3), layer.enabled, settings.model_dump_json()
+    return layer.type, media_id, round(layer.start, 3), round(layer.end, 3), layer.enabled, settings.model_dump_json(), layer.follows, layer.flat, layer.level
+
+
+# A coding edit, which is one effect that is made bit by bit
+
+SONG = "code."  # what is in `settings.code`
+CODE_LOOK = {  # who sets what
+    Agent.COLOR: ("skin", "color", "color2", "color3", "strength", "blur"), Agent.EFFECTS: ("way", "amount", "angle", "size", "speed"), Agent.DIRECTOR: ("shape",), Agent.SOUND: (SONG + "beats", SONG + "power"),
+}  # fmt: skip
+BARE = {"skin": "white", "way": "follow", "shape": "black", SONG + "beats": (), SONG + "power": (), SONG + "lines": ()}  # an editor with nothing in it
+MOST_TYPING = 26  # steps
+
+
+@dataclass(frozen=True)
+class Tune(Step):
+    """Some settings of a coding edit. Everything else stays as it is now, so the agents can work on it together."""
+
+    layer: LayerEdit = None
+    changes: tuple[tuple[str, object, object], ...] = ()  # the setting, what it was, and what it becomes
+    typed: tuple[CodeLine, ...] = ()  # lines that are added
+
+    @property
+    def writes(self):
+        return tuple((f"code {self.layer.id} {name}", 0, 1) for name in ([SONG + "lines"] if self.typed else [c[0] for c in self.changes]))
+
+    @property
+    def reads(self):
+        return ((f"effect {self._media or ''}", self.layer.start, self.layer.end), (CUTS, 0, 0))
+
+    _media: str | None = None
+
+    def _there(self, plan: EditPlan) -> LayerEdit | None:
+        song = self.layer.settings.code
+        coded = [l for l in plan.layers if l.type == "effect" and l.settings.code and (l.settings.code.media_id, l.settings.code.begin) == (song.media_id, song.begin)]
+        return next((l for l in coded if l.id == self.layer.id), coded[-1] if coded else None)
+
+    def do(self, plan):
+        layer = self._there(plan)
+        if layer is None:
+            return None
+        now, new = layer.settings, {}
+        for name, was, becomes in self.changes:
+            if _setting(now, name) != was:
+                return None  # the user chose something else meanwhile
+            new[name] = becomes
+        if self.typed:
+            new[SONG + "lines"] = (*now.code.lines, *self.typed)
+        done = layer.model_copy(update={"settings": _with_settings(now, new)})
+        return plan.changed(layers=tuple(done if l is layer else l for l in plan.layers))
+
+    def spot(self, plan):
+        layer, order = self._there(plan), Arrangement(plan)
+        if layer is None or not self.typed:
+            start = layer.start if layer else 0.0
+            return Spot("fx", start, min(layer.end, order.length) if layer else order.length, start + 0.35 * (order.length - start))
+        words = [w for line in self.typed for w in line.words]
+        if not words:
+            return Spot("fx", layer.start, layer.start)
+        start, end = (_heard(order, layer.settings.code.media_id, at) for at in (words[0].start, words[-1].end))
+        return Spot("fx", start, max(start, end), max(start, end))
+
+    def ids(self, plan):
+        layer = self._there(plan)
+        return [layer.id] if layer else []
+
+
+def _heard(order: Arrangement, song: str, at: float) -> float:
+    """When this moment of the song is in the finished video."""
+    if (found := order.nearest(song, at)) is not None:
+        return found
+    under = next((l for l in order.plan.layers if l.type == "music" and l.settings.media_id == song), None)
+    return min(order.length, max(0.0, under.start + at - under.settings.source_start)) if under else 0.0
+
+
+def _setting(settings: EffectSettings, name: str) -> object:
+    return getattr(settings.code, name.removeprefix(SONG)) if name.startswith(SONG) else getattr(settings, name)
+
+
+def _with_settings(settings: EffectSettings, new: dict[str, object]) -> EffectSettings:
+    inside = {name.removeprefix(SONG): value for name, value in new.items() if name.startswith(SONG)}
+    outside = {name: value for name, value in new.items() if not name.startswith(SONG)}
+    return settings.model_copy(update=outside | ({"code": settings.code.model_copy(update=inside)} if inside else {}))
+
+
+def _code_steps(layer: LayerEdit, media_id: str | None, was: tuple[LayerEdit, str | None] | None) -> list[Step]:
+    """The lines are typed one after the other, while the others choose the colors, the camera and what is behind them."""
+    from ..coding.languages import LANGUAGES
+
+    now = layer.settings
+    old = was[0] if was and was[1] == media_id and was[0].settings.code and content(was[0].model_copy(update={"settings": now}), media_id) == content(layer, media_id) else None
+    song = ("media_id", "begin", "end", "language")
+    if old and all(getattr(old.settings.code, name) == getattr(now.code, name) for name in song):
+        first, steps, lines = old.settings, [], ()  # the same code: only what is different changes
+        other = [n for n in EffectSettings.model_fields if n != "code"] + [SONG + n for n in ("title", "maker", "lines")]
+    else:
+        first, lines, other = _with_settings(now, BARE), now.code.lines, []
+        language = LANGUAGES[now.code.language].name if now.code.language in LANGUAGES else "code"
+        text = f"Starting again, in {language}" if was else f"Opening the editor: {language}"
+        steps = [Layers(Agent.EFFECTS, text, (was,) if was else (), ((layer.model_copy(update={"settings": first}), media_id),))]
+    tune = lambda agent, text, names: [Tune(agent, text, layer, made, _media=media_id)] if (made := _different(first, now, names)) else []  # noqa: E731
+    known = {name for names in CODE_LOOK.values() for name in names}
+    more = [n for n in other if n not in known]
+    looks = [tune(agent, _code_text(agent, now), names) for agent, names in CODE_LOOK.items()]
+    if changed := _different(first, now, [n for n in more if n == SONG + "lines"]):
+        many = sum(a != b for a, b in zip(changed[0][1], changed[0][2])) + abs(len(changed[0][1]) - len(changed[0][2]))
+        looks.append([Tune(Agent.SUBTITLE, f"Changing {_count(many, 'line')} of code", layer, changed, _media=media_id)])
+    looks.append(tune(Agent.DIRECTOR, "Changing the coding edit", [n for n in more if n != SONG + "lines"]))
+    typing = [Tune(Agent.SUBTITLE, f"Typing “{_short(next((l.code for l in part if l.code), ''))}”", layer, (), part, media_id) for part in _in_parts(lines)]
+    return steps + [step for look in looks for step in look] + typing
+
+
+def _different(a: EffectSettings, b: EffectSettings, names: Iterable[str]) -> tuple[tuple[str, object, object], ...]:
+    return tuple((n, _setting(a, n), _setting(b, n)) for n in names if _setting(a, n) != _setting(b, n))
+
+
+def _code_text(agent: Agent, now: EffectSettings) -> str:
+    from ..coding.camera import STYLES
+    from ..coding.themes import names
+    from ..fx.coding import BACKS
+
+    return {
+        Agent.COLOR: f"Coloring the code: {names().get(now.skin, 'your colors').lower()}", Agent.EFFECTS: f"Moving the camera: {STYLES.get(now.way, 'follows the cursor').lower()}",
+        Agent.DIRECTOR: f"Behind the code: {BACKS.get(now.shape, 'nothing').lower()}", Agent.SOUND: "Putting the typing on the beat",
+    }[agent]  # fmt: skip
+
+
+def _in_parts(lines: tuple[CodeLine, ...]) -> list[tuple[CodeLine, ...]]:
+    """A line that is sung, with the ones after it that have no words. When there are very many, several together."""
+    parts: list[list[CodeLine]] = []
+    for line in lines:
+        if line.words or not parts:
+            parts.append([line])
+        else:
+            parts[-1].append(line)
+    size = -(-len(parts) // MOST_TYPING) or 1
+    return [tuple(line for part in parts[n : n + size] for line in part) for n in range(0, len(parts), size)]
 
 
 # Finding the steps
@@ -425,8 +570,10 @@ def _no_start(before: EditPlan, _after: EditPlan) -> tuple[list[Step], EditPlan]
 
 def _start(_before: EditPlan, after: EditPlan) -> tuple[list[Step], EditPlan]:
     video = tuple(Clip(media_id=m, start=a, end=b) for m, a, b in _runs(after))
-    files = len({clip.media_id for clip in video})
-    step = Start(Agent.DIRECTOR, f"Putting {'the video' if files == 1 else f'{files} files'} on the timeline", video)
+    files = {clip.media_id for clip in video}
+    songs = {l.settings.code.media_id for l in after.layers if l.type == "effect" and l.settings.code}
+    what = f"{len(files)} files" if len(files) > 1 else "the song" if files <= songs else "what is said" if any(map(_of_a_scene, after.layers)) else "the video"
+    step = Start(Agent.DIRECTOR, f"Putting {what} on the timeline", video)
     return [step], EditPlan(format=_before.format, tracks=_before.tracks, video=video)
 
 
@@ -462,12 +609,14 @@ def _video_steps(plan: EditPlan, after: EditPlan) -> tuple[list[Step], EditPlan]
     there, wanted = _parts(plan), _parts(after)
     for media_id, start, end in _runs(after):
         if media_id not in there:  # a file that was not in the edit yet
-            clip = Clip(media_id=media_id, start=start, end=end)
-            follows = [e for e in after.video if e.media_id in there]
-            last = follows and after.video.index(follows[-1]) < next(n for n, e in enumerate(after.video) if e.media_id == media_id)
-            if not last:
+            place = next(n for n, e in enumerate(after.video) if e.media_id == media_id)
+            known = [n for n, e in enumerate(after.video) if e.media_id in there]
+            first = bool(known) and place < known[0]
+            if not known or not first and place < known[-1]:
                 raise _Hard
-            step = _Add(Agent.DIRECTOR, "Adding a file at the end", clip)
+            reason = after.video[place].reason if is_brand(after.video[place]) else ""
+            text = {INTRO: "Putting your intro before the video", OUTRO: "Putting your outro after the video"}.get(reason, f"Adding a file at the {'start' if first else 'end'}")
+            step = _Add(Agent.DIRECTOR, text, Clip(media_id=media_id, start=start, end=end, reason=reason), first)
             steps.append(step)
             plan = step.do(plan)
     there = _parts(plan)
@@ -495,9 +644,10 @@ def _video_steps(plan: EditPlan, after: EditPlan) -> tuple[list[Step], EditPlan]
 @dataclass(frozen=True)
 class _Add(Step):
     clip: Clip = None
+    first: bool = False  # before everything that is there
 
     def do(self, plan):
-        return with_video(plan, (*plan.video, self.clip))
+        return with_video(plan, (self.clip, *plan.video) if self.first else (*plan.video, self.clip))
 
     def ids(self, plan):
         return [self.clip.id] if any(e.id == self.clip.id for e in plan.video) else []
@@ -649,12 +799,24 @@ def _other_steps(old: list, new: list) -> list[Step]:
     frame, color = (lambda p: p[0].type == "reframe"), (lambda p: p[0].type == "color" and p[1] is not None)
     steps = _frame_steps(*(list(filter(frame, part)) for part in (old, new))) + _color_steps(*(list(filter(color, part)) for part in (old, new)))
     old, new = ([p for p in part if not frame(p) and not color(p)] for part in (old, new))
-    left = list(old)
-    for layer, media_id in new:
+    before, after = ({l.id for l, _ in part} for part in (old, new))
+    scenes = _scenes([p for p in new if _of_a_scene(p[0]) and p[0].id not in before])  # one that is only changed is an ordinary layer
+    again = [o for o in old if scenes and _of_a_scene(o[0]) and o[0].id not in after]
+    if again:
+        steps.append(Layers(Agent.EFFECTS, f"Removing {_count(len(_scenes(again)), 'old scene')}", tuple(again)))
+    left = [o for o in old if not any(o is a for a in again)]
+    songs = {l.settings.code.media_id for l, _ in new if l.type == "effect" and l.settings.code}
+    for scene in scenes:
+        steps.append(Layers(Agent.EFFECTS, _scene_text(scene), (), tuple(scene)))
+    shown = {id(part) for scene in scenes for part in scene}
+    for layer, media_id in (p for p in new if id(p) not in shown):
         was = next((o for o in left if o[0].id == layer.id), None) or next(
             (o for o in left if o[0].type == layer.type and o[1] == media_id and o[0].start < layer.end and o[0].end > layer.start), None)  # fmt: skip
         if was:
             left.remove(was)
+        if layer.type == "effect" and layer.settings.code and layer.settings.code.lines:
+            steps += _code_steps(layer, media_id, was)
+            continue
         text = f"Changing {LAYER_NAME[layer.type]}" if was else NEW_LAYER.get(layer.type, f"Adding {LAYER_NAME[layer.type]}")
         if layer.type == "zoom" and not was and layer.reason.startswith("“"):
             text = f"Zooming in on {layer.reason[: layer.reason.find('”') + 1]}"
@@ -665,11 +827,43 @@ def _other_steps(old: list, new: list) -> list[Step]:
             text = f"Writing “{_short(title)}” on paper" if title else PAPER[layer.settings.kind]
         if layer.type in ("effect", "transition"):
             text = f"{'Changing to' if was else 'Adding'} {(name_of if layer.type == 'effect' else TRANSITIONS.get)(layer.settings.kind)}"
+        if layer.type == "effect" and layer.settings.kind == "shape":
+            text = f"{'Changing' if was else 'Drawing'} a shape: {called(layer.settings).lower()}"
         if layer.type == "overlay" and not was and layer.settings.shows:
             text = f"{'Drawing' if layer.settings.stand_in else 'Showing'} “{_short(layer.settings.shows)}”"
+        if layer.type == "camera" and layer.settings.move in CAMERA_MOVES and layer.settings.move != "free":
+            text = f"{'Changing the camera to' if was else 'Moving the camera:'} {CAMERA_MOVES[layer.settings.move].name.lower()}"
+        if layer.type == "music" and not was and layer.settings.media_id in songs:
+            text = "Putting the song under your video"
+        if layer.type == "null":
+            text = f"{'Changing' if was else 'Placing'} the null “{_short(layer.settings.name)}”"
         steps.append(Layers(LAYER_AGENT[layer.type], text, (was,) if was else (), ((layer, media_id),)))
     gone = [Layers(LAYER_AGENT[l.type], f"Removing {LAYER_NAME[l.type]}", ((l, m),)) for l, m in left]
     return gone + steps
+
+
+def _of_a_scene(layer: LayerEdit) -> bool:
+    """Of a documentary."""
+    return layer.type == "effect" and layer.reason.startswith(REASON)
+
+
+def _scenes(parts: list) -> list[list]:
+    """The parts of each scene. They come one after the other, with the same words."""
+    scenes: list[list] = []
+    for part in parts:
+        if scenes and scenes[-1][-1][0].reason == part[0].reason and part[0].start < max(l.end for l, _ in scenes[-1]):
+            scenes[-1].append(part)
+        else:
+            scenes.append([part])
+    return scenes
+
+
+def _scene_text(scene: list) -> str:
+    """Such as: Map: “From 1565 on, large ships sailed…”"""
+    kinds = [l.settings.kind for l, _ in scene]
+    main = next((k for k in kinds if k != "doc_page"), kinds[0])
+    said = scene[0][0].reason.partition("“")[2].removesuffix("”")
+    return f"{name_of(main)}: “{_short(said)}”" if said else f"Making a scene: {name_of(main).lower()}"
 
 
 def same_edit(a: EditPlan, b: EditPlan) -> bool:

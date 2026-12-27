@@ -25,11 +25,13 @@ from ..media.probe import picture_reader
 from ..media.reader import MATRIX, Reader
 from ..fusion.draw import Film
 from ..fx.blend import together
+from ..fx.keying import taken_out
 from ..fx.pixels import as_before, as_colors, as_picture
 from ..plan.curves import most_of, settled
 from ..plan.schema import Format, OverlaySettings
 from ..plan.timing import TIE
 from ..project.model import MediaItem
+from ..render.room import Seen, carried
 from ..space.models import load
 from . import frames, paper
 from .frames import Measure, light
@@ -57,6 +59,7 @@ class Shown:
     comes: bool = True  # False: it is there from the first picture of the video
     leaves: bool = True
     place: tuple = ()  # in the stack
+    seen: Seen | None = None  # by the camera
 
 
 @dataclass(frozen=True)
@@ -428,10 +431,15 @@ def _middle(picture: np.ndarray, wide: int, high: int, s: OverlaySettings) -> np
     return np.ascontiguousarray(picture[top : top + high, left : left + wide])
 
 
+def _keyed(s: OverlaySettings, picture: np.ndarray) -> np.ndarray:
+    """Without its green wall."""
+    return taken_out(picture, s.key_color, s.key_amount, s.key_soft) if s.key else picture
+
+
 def _paint_full(s: OverlaySettings, picture: np.ndarray | None, wide: int, high: int) -> np.ndarray:
-    """A stand-in, or a picture that is only partly there, lies on a color."""
+    """A stand-in, or a picture that is only partly there, lies on a color. Not one whose ground the user took out."""
     image = QImage(wide, high, QImage.Format.Format_ARGB32_Premultiplied)
-    image.fill(QColor(light(s.color, 0.55)))
+    image.fill(Qt.GlobalColor.transparent if s.key and picture is not None else QColor(light(s.color, 0.55)))
     painter, unit = QPainter(image), min(wide, high)
     painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
     if s.stand_in:
@@ -492,6 +500,10 @@ class Overlays:
         middle_x, middle_y = ((0.5, 0.5) if s.look == "full" else (s.x, s.y))
         x, y = (middle_x + now_at.x) * wide, (middle_y + now_at.y) * high
         image = lambda: self._with(s, item, key, self._picture(now, item, *self._inside(s, item, key, wide, high, unit), shape.fps), wide, high, unit) if moves else self._still(s, item, key, wide, high, unit)  # noqa: E731
+        if now.seen is not None:
+            made, to = _posed(image(), now_at, x, y, unit)
+            there = carried(made, to, now.seen, wide, high, s.look == "full" and not now_at.bent and now_at.size == 1)
+            return Laid(*_layer(there[0], planes, 1, now_at.there), *there[1:]) if there else None
         if now_at.bent:
             bent, left, top = _bent(image(), now_at, x, y, unit)
             return Laid(*_layer(bent, planes, 1, now_at.there), left, top)
@@ -549,7 +561,7 @@ class Overlays:
                     s = s.model_copy(update={"media_id": ""})
                 if picture is not None and s.mirror:
                     picture = np.ascontiguousarray(picture[:, ::-1])
-                picture = _middle(picture, wide, high, s) if picture is not None else None
+                picture = _middle(_keyed(s, picture), wide, high, s) if picture is not None else None
                 art = Art(_paint_full(s, picture, wide, high))
             else:
                 m = measure(s, ratio)
@@ -559,8 +571,8 @@ class Overlays:
                     box = measure(s, ratio).picture
                     side = max(2, round(min(box.width(), box.height()) * unit))
                     picture = cv2.resize(emoji(s.icon, s.look == "sticker"), (side, side), interpolation=cv2.INTER_AREA)
-                elif s.mirror:
-                    picture = np.ascontiguousarray(picture[:, ::-1])
+                else:
+                    picture = _keyed(s, np.ascontiguousarray(picture[:, ::-1]) if s.mirror else picture)
                 art = paint_art(s, picture, ratio, unit)
             _keep(self._art, key, art, MOST_ART)
         return art.image
@@ -581,6 +593,7 @@ class Overlays:
             return self._still(alone, None, (alone, *key[1:], "alone"), wide, high, unit)
         if s.mirror:
             picture = np.ascontiguousarray(picture[:, ::-1])
+        picture = _keyed(s, picture)
         if s.look == "full":
             picture = _middle(picture, wide, high, s)
             return _paint_full(s, picture, wide, high) if word_of(s) else picture
@@ -669,8 +682,16 @@ def _keep(kept: OrderedDict, key: tuple, new, most: int):
     return new
 
 
-def _bent(image: np.ndarray, now: Pose, x: float, y: float, unit: int) -> tuple[np.ndarray, int, int]:
-    """Turned, squeezed, wiped or blurred, with its middle at this place: a new picture and its left top corner."""
+def _posed(image: np.ndarray, now: Pose, x: float, y: float, unit: int) -> tuple[np.ndarray, np.ndarray]:
+    """Wiped and blurred, and the matrix that turns, squeezes and moves it, with its middle at this place."""
+    image = _wiped(image, now, unit)
+    high, wide = image.shape[:2]
+    across, down, turn = now.size * now.wide, now.size * now.high, math.radians(now.turn)
+    to = np.array([[math.cos(turn) * across, -math.sin(turn) * down, x], [math.sin(turn) * across, math.cos(turn) * down, y], [0, 0, 1.0]])
+    return image, to @ np.array([[1, 0, -wide / 2], [0, 1, -high / 2], [0, 0, 1.0]])
+
+
+def _wiped(image: np.ndarray, now: Pose, unit: int) -> np.ndarray:
     high, wide = image.shape[:2]
     if now.shown < 1:
         image, edge = image.copy(), round(wide * now.shown)
@@ -680,6 +701,13 @@ def _bent(image: np.ndarray, now: Pose, x: float, y: float, unit: int) -> tuple[
         by = min(1.0, 3 / max(1.0, soft))
         small = cv2.resize(image, (max(2, round(wide * by)), max(2, round(high * by))), interpolation=cv2.INTER_AREA)
         image = cv2.resize(cv2.GaussianBlur(small, (0, 0), max(0.3, soft * by)), (wide, high), interpolation=cv2.INTER_LINEAR)
+    return image
+
+
+def _bent(image: np.ndarray, now: Pose, x: float, y: float, unit: int) -> tuple[np.ndarray, int, int]:
+    """Turned, squeezed, wiped or blurred, with its middle at this place: a new picture and its left top corner."""
+    image = _wiped(image, now, unit)
+    high, wide = image.shape[:2]
     across, down, turn = now.size * now.wide, now.size * now.high, math.radians(now.turn)
     if min(across, down) < 0.5:  # first smaller, or it gets rough
         image = cv2.resize(image, (max(2, round(wide * min(1.0, across * 1.5))), max(2, round(high * min(1.0, down * 1.5)))), interpolation=cv2.INTER_AREA)

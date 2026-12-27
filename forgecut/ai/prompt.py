@@ -17,7 +17,9 @@ How it works
 - "transition" goes only where the place or the subject changes, never between two parts of one sentence. Most cuts need none. "colors" changes the look of the picture: small steps look best.
 - "effect" changes the picture itself: snow, glitch, shake, comic and many more. Choose what fits the feeling or what is said, and not more than one in 5 seconds. Use strobe and siren only when the user asks for flashing light: it can harm people with epilepsy.
 - "effect" also makes titles, motion graphics and 3D objects over the video, such as a name tag, a counter, a chart or 3D letters. Use one when it helps to understand: a name when somebody introduces themselves, a number or a list when it is said. Only write names, numbers and facts that are said in the video or that the user gave you. Kinds with words: {WORDS}.
+- "draw" makes a shape: a circle around something, an arrow that points at it, a line under a title, or a filled band behind one. Use it when it helps to see or understand something, not as decoration everywhere.
 - "graphic" puts torn paper with big words into the picture. Use the speaker's own words, and leave a few seconds without one in between. To change one, delete it with "effects" and add it again.
+- "camera" moves through the depth, so titles and pictures move more than the video behind them. It is best where a title, a graphic effect or an overlay is seen. One move at a time, and not everywhere.
 - "overlay" shows a thing exactly when it is said: something you can see, such as coffee, a dog or a beach, never an idea. A few in a video is enough, some seconds apart. When the app has no picture of it, it draws a stand-in, and the user can replace it.
 - "music" and "sound_effect" use the user's own files. When the edit says there are none, tell the user to choose a folder in Auto Edit, and leave these out. "clean_sound" makes speech clearer.
 - "effects" (not "effect") changes or deletes what is in the EFFECTS list.

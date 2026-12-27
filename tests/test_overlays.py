@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter
 
 from forgecut.analysis.result import Analysis, Face
 from forgecut.auto.edit import Options, auto_edit, report, with_genre
@@ -181,7 +181,8 @@ def test_own_pictures_first_and_stand_ins_for_the_rest(pictures):
 
 
 def test_every_genre_decides_whether_it_has_them():
-    assert {g.id: g.overlays.style for g in all_genres()} == {"vlog": "sticker", "comedy": "sticker", "hype_reel": "sticker", "tutorial": "window", "paper_collage": "paper", "cinematic": "none", "horror": "none"}
+    first = {"vlog": "sticker", "comedy": "sticker", "hype_reel": "sticker", "tutorial": "window", "paper_collage": "paper", "cinematic": "none", "horror": "none"}
+    assert {g.id: g.overlays.style for g in all_genres() if g.id in first} == first
     assert not layers(film("horror"), "overlay") and not layers(film("cinematic"), "overlay")
     looks = {name: {l.settings.look for l in layers(film(name), "overlay")} for name in ("vlog", "tutorial", "paper_collage")}
     assert looks == {"vlog": {"sticker"}, "tutorial": {"window"}, "paper_collage": {"paper"}}
@@ -388,6 +389,16 @@ def test_the_settings_of_a_look(pictures, tmp_path):
     assert now(shadow=0.0).min() > now(shadow=1.0).min() - 1 and np.abs(now(shadow=0.0) - now(shadow=1.0)).mean() > 0.3
     wide, thin = (np.abs(now(look="polaroid", edge=e, edge_color="#00FF00") - (0, 255, 0)).max(axis=2) < 60 for e in (2.0, 0.5))
     assert wide.sum() > thin.sum() * 1.5 > 0
+    wall = QImage(200, 200, QImage.Format.Format_RGB32)
+    wall.fill(QColor("#10C040"))
+    painter = QPainter(wall)
+    painter.fillRect(60, 60, 80, 80, Qt.GlobalColor.red)
+    painter.end()
+    wall.save(str(tmp_path / "wall.png"))
+    green = probe(tmp_path / "wall.png")
+    for look, place in (("plain", (320, 100)), ("full", (40, 180))):
+        shown_, cut = (seen(base.model_copy(update={"media_id": green.id, "look": look, "shadow": 0.0, "key": key, "key_color": "#10C040"}), {green.id: green}) for key in (False, True))
+        assert shown_[place][1] > 170 and np.abs(cut[place] - 110).max() < 6 and cut[320, 180][2] > 220, look
     half = QImage(200, 100, QImage.Format.Format_RGB32)
     half.fill(Qt.GlobalColor.blue)
     painter = QPainter(half)

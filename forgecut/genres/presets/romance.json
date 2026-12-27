@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "id": "romance",
+  "name": "Romance",
+  "about": "Soft light, slow motion and long fades from one look to the next",
+  "group": "film",
+  "sample": [
+    "sea",
+    "couple"
+  ],
+  "cutting": {
+    "strength": "light",
+    "shots": 5,
+    "ending": 1.2,
+    "slow": 0.5
+  },
+  "zooms": {
+    "words": false,
+    "slow": "always",
+    "slow_strength": 1.08,
+    "every": 7
+  },
+  "transitions": {
+    "kinds": {
+      "crossfade": 0.65,
+      "light_leak": 0.25,
+      "heart": 0.1
+    },
+    "share": 0.9,
+    "every": 4,
+    "length": 1.1,
+    "opening": "fade_white",
+    "closing": "fade_white",
+    "edge_length": 1.2
+  },
+  "effects": {
+    "kinds": {
+      "petals": 0.4,
+      "bokeh": 0.4,
+      "hearts": 0.2
+    },
+    "every": 12,
+    "strength": 0.8,
+    "whole": {
+      "dream": 0.25
+    }
+  },
+  "colors": {
+    "look": "warm_film",
+    "intensity": 0.6,
+    "brightness": 0.05,
+    "saturation": -0.05,
+    "temperature": 0.2,
+    "vignette": 0.15
+  },
+  "captions": {
+    "style": "cinematic"
+  },
+  "music": {
+    "moods": [
+      "romantic",
+      "love",
+      "piano",
+      "acoustic",
+      "tender",
+      "ballad",
+      "sweet",
+      "soft"
+    ],
+    "volume": 0.36,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.2,
+    "every": 12
+  },
+  "suits": {
+    "speech": -0.3,
+    "motion": -0.2,
+    "faces": 0.6,
+    "scenes": 0,
+    "words": [
+      "love",
+      "heart",
+      "together",
+      "forever",
+      "kiss",
+      "miss",
+      "us",
+      "mahal",
+      "puso",
+      "tayo",
+      "ikaw",
+      "halik",
+      "pagibig"
+    ],
+    "why": "slow motion and warm light suit two people"
+  }
+}

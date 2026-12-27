@@ -16,7 +16,7 @@ from ..fusion.draw import wanted
 from ..fx.kinds import KINDS, SAFE_FLASHES, flashes
 from ..fx.passing import KINDS as PASSINGS
 from ..fx.sample import length, picture, still
-from ..fx.store import MODELS, Preset, What, delete_own, groups, kinds, presets, save_own
+from ..fx.store import MODELS, Preset, What, delete_own, groups, id_of, kinds, presets, save_own
 from ..fx.draw import needs_motion
 from ..fx.tryout import FPS, HOLD, LONG, Place, Take, for_effect, for_transition, moved, people, shown
 from ..graphics.overlays import Overlays
@@ -479,7 +479,7 @@ class EffectBrowser(QDialog):
         self.own.back()
         self._load()
         self.trial.open_at(place, self.what)
-        start = next((i for i, c in self.cards.items() if c.preset.settings.get("text") == now.get("text") and c.preset.kind == now["kind"]), now["kind"]) if now and now.get("comp") else now["kind"] if now else next((i for i in self._recent if i in self.cards), "glitch" if self.what == "effect" else "crossfade")
+        start = next((i for i, c in self.cards.items() if c.preset.settings.get("text") == now.get("text") and c.preset.kind == now["kind"]), now["kind"]) if now and now.get("comp") else id_of(now) if now else next((i for i in self._recent if i in self.cards), "glitch" if self.what == "effect" else "crossfade")
         if group and not now:
             start = next((i for i, c in self.cards.items() if c.preset.group == group and not c.preset.own), start)
         self.choose(start, now)
@@ -628,6 +628,8 @@ class EffectBrowser(QDialog):
         old, new = (KINDS.get(k) for k in ((self._before or {}).get("kind"), preset.kind))
         if self.what != "effect" or preset.own or old is None or new is None or old.group != new.group:
             return {}
+        if preset.kind == "shape":
+            return {name: self._before[name] for name in ("move_x", "move_y", "media_id")}
         return {name: self._before[name] for name in ("text", "media_id") if name in old.knobs and name in new.knobs and self._before[name] not in ("", old.knobs[name].normal)}
 
     _before: dict | None = None

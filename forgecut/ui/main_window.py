@@ -17,6 +17,7 @@ from ..analysis.analyzer import Analyzer
 from ..analysis.result import Analysis
 from ..auto.edit import with_genre
 from ..auto.overlays import Own, over_items, own_of
+from ..auto.reframe import shaped
 from ..auto.subtitles import tidy_words
 from ..captions.layout import fits
 from ..coding import make
@@ -29,14 +30,15 @@ from ..fx.tryout import Place
 from ..genres.genre import CLEAN
 from ..genres.tryout import Video
 from ..live.run import INSTANT, Entry, Run
-from ..live.steps import Genre, Shape, Spot, Step
+from ..live.steps import Spot, Step
 from ..media.importer import Importer, media_in
 from ..media.probe import AUDIO_TYPES, IMAGE_TYPES, MEDIA_TYPES, MODEL_TYPES, VIDEO_TYPES
+from ..plan.brand import apart, is_brand
 from ..plan.changes import changes
 from ..plan.effects import cleanup_of
 from ..plan.edits import Gap, drop_media, used_by_clips
 from ..plan.pieces import Piece
-from ..plan.schema import Clip, EditPlan, GenreUse, MadeBy, new_id
+from ..plan.schema import Agent, Clip, EditPlan, GenreUse, MadeBy, new_id
 from ..plan.timing import Arrangement, format_of, plays, span
 from ..playback.loudness import Loudness
 from ..playback.pictures import Scene
@@ -60,6 +62,7 @@ from .commands import Commands
 from .dictionary import DictionaryWindow
 from .downloads import DownloadsWindow
 from .export import ExportWindow
+from .extras import Extras
 from .effects import EffectBrowser, Picked, as_image, as_jpeg
 from .fusion import FusionPanel
 from .genres import Chosen, GenreGallery
@@ -68,7 +71,7 @@ from .handles import Handles
 from .icons import logo
 from .layers import LayersPanel
 from .library import Library, Row
-from .live import LiveView, is_look
+from .live import LiveView, in_picture, is_look
 from .overlay import Overlay
 from .pc_check import Choices, PCCheck
 from .preview import SHAPES, Preview
@@ -87,7 +90,7 @@ log = logging.getLogger(__name__)
 
 def original(plan: EditPlan, media: dict[str, MediaItem]) -> EditPlan:
     """The files of an edit as they were, one after another."""
-    ids = [m for m in dict.fromkeys(e.media_id for e in plan.video) if m in media]
+    ids = [m for m in dict.fromkeys(e.media_id for e in plan.video if not is_brand(e)) if m in media]
     return EditPlan(format=format_of(plan, media.get), video=tuple(Clip(media_id=m, start=0, end=media[m].duration) for m in ids))
 
 
@@ -203,6 +206,7 @@ class MainWindow(QMainWindow):
         self.library.locate_clicked.connect(self.locate_media)
         self.library.show_clicked.connect(lambda item: show_in_folder(item.path))
         self.library.coding_clicked.connect(lambda item: self.open_coding(mine) if (mine := self._ours(item)) else None)
+        self.library.shorts_clicked.connect(lambda item: self.extras.open_shorts(item))
         self.library.documentary_clicked.connect(lambda item: self.open_documentary(mine) if (mine := self._ours(item)) else None)
         self.library.analyze_clicked.connect(self.analyze)
         self.library.remove_clicked.connect(self.remove_media)
@@ -248,6 +252,7 @@ class MainWindow(QMainWindow):
         self.auto.try_again_clicked.connect(self._auto_edit_again)
         self.exports = ExportWindow(settings, self)
         self.exports.look_clicked.connect(self._show_problems)
+        self.extras = Extras(self)
 
         self.overlay = Overlay(self)
         self.live = LiveView(settings, self.editor, self.overlay, self._place_of, self._agents_home, canvas.light, self._go_to, lambda: self.preview.playing, self)
@@ -373,6 +378,8 @@ class MainWindow(QMainWindow):
         self._action(tools, "Ask the A&I", "Ctrl+J", self.open_chat)
         self._action(tools, "AI &settings…", None, self.open_ai_settings)
         self._action(tools, "&PC check…", None, self.open_pc_check)
+
+        self.extras.fill(self._menus.addMenu("E&xtras"))
 
         help_menu = self._menus.addMenu("&Help")
         self._action(help_menu, "Open &log folder", None, lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_dir()))))
@@ -1024,7 +1031,7 @@ class MainWindow(QMainWindow):
         elif item.kind == "model":
             self._show_model(item, None, where)
         else:
-            onto = self.commands.overlay_under(*where) if where else None
+            onto = self.commands.under(*where) if where else None
             self._show_over(item, (onto,) if onto else (), None, None if onto else where)
 
     def _show_over(self, item: MediaItem | None, onto: tuple[str, ...] = (), at: float | None = None, spot: tuple[float, float] | None = None) -> None:
@@ -1038,6 +1045,8 @@ class MainWindow(QMainWindow):
                 self._use_over(Path(path).absolute(), onto, at, spot)
         elif gone := self._missing_files([item.id]):
             self._say(f"{gone[0]} was not found. Select it and choose Locate file.")
+        elif onto and self.commands.edits(onto[:1])[0].type == "effect":
+            self.commands.fill_shape(onto[0], item)  # dropped on a shape: it is seen inside
         elif self.commands.replace_overlays(onto, item) if onto else self.commands.add_overlay(item, at, spot):
             self.preview.show_mode(True)
 
@@ -1216,7 +1225,11 @@ class MainWindow(QMainWindow):
             alone = EditPlan(video=(Clip(media_id=item.id, start=0, end=item.duration, made_by=MadeBy.AUTO),))
             target = Target(alone, {item.id: item}, base=plan if plan.video else None)
         elif plan.video:
-            target = Target(plan, {e.media_id: media[e.media_id] for e in plan.video}, any(e.locked for e in (*plan.video, *plan.layers)))
+            own, _ = apart(plan)  # the brand is not something the user would lose
+            if any(e.media_id not in media for e in own.video):
+                self.library.notice.show_text("A file of this edit is not in the project any more. Import it again, or take its clips off the timeline.")
+                return
+            target = Target(plan, {e.media_id: media[e.media_id] for e in own.video}, any(e.locked for e in (*own.video, *own.layers)))
         else:
             self.library.notice.show_text("Import a video first, then press Auto Edit.")
             return
@@ -1296,28 +1309,38 @@ class MainWindow(QMainWindow):
             self.coding = CodingWindow(self.settings, self.analyzer, lambda: self.choices.model, lambda: self.choices.card, lambda: self.project.media, self)
             self.coding.used.connect(self._use_coding)
             self.coding.file_wanted.connect(self._song_for_coding)
+            self.coding.path_given.connect(self._path_for_coding)
         self.coding.open_for(item, Base(plan, media, dict(self.copies.files), dict(self.copies.sounds), effect_id, self.preview.edit.volume))
 
     def _song_for_coding(self) -> None:
         start = self.settings.get("music_folder", QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MusicLocation))
-        path, _ = QFileDialog.getOpenFileName(self.coding, "Choose a song", start, f"Songs and videos ({_patterns(AUDIO_TYPES | VIDEO_TYPES)})")
+        path, _ = QFileDialog.getOpenFileName(self.coding, "Choose a song", start, f"Songs and videos ({_patterns(AUDIO_TYPES + VIDEO_TYPES)})")
         if path:
-            self._with_file(Path(path).absolute(), lambda item: self.coding.take_song(item) if self.coding.isVisible() else None)
+            self._path_for_coding(Path(path).absolute())
+
+    def _path_for_coding(self, path: Path) -> None:
+        self._with_file(path, lambda item: self.coding.take_song(item) if self.coding.isVisible() else None)
 
     def _use_coding(self, wanted: WantedCode) -> None:
         plan, song = self.project.plan, wanted.settings.code.media_id
         if song not in self._media():  # it was removed meanwhile
             return
         if wanted.effect_id and any(l.id == wanted.effect_id for l in plan.layers):
-            self.editor.apply(make.changed(plan, wanted.effect_id, wanted.settings), "coding edit")
-            effect = wanted.effect_id
+            new, effect = make.changed(plan, wanted.effect_id, wanted.settings), wanted.effect_id
         else:
             if plan.video and wanted.place == "instead":
                 self.editor.keep_version("Before the coding edit", auto=True)
             new, effect = make.put(plan, wanted.settings, wanted.place, wanted.shape)
-            self.editor.apply(new, "coding edit")
+        self._write_code(new, effect, "coding edit")
+
+    def _write_code(self, new: EditPlan, effect: str, label: str) -> None:
+        """The agents put the song on the timeline and type the code, line by line."""
+        self.activity.result, self.activity.can_go_again = "Your coding edit is on the timeline. Change it in the Inspector, or open Coding edit again.", False
+        self._carry_out(self.project.plan, new, label, lambda _run: self._code_written(effect), Agent.SUBTITLE)
+
+    def _code_written(self, effect: str) -> None:
         self.preview.show_mode(True)
-        self.editor.select([effect])
+        self.editor.select([l.id for l in self.project.plan.layers if l.id == effect])
         there = next((s for l in self.project.plan.layers if l.id == effect and (s := span(l, Arrangement(self.project.plan)))), None)
         self.preview.edit.seek(there[0] if there else 0.0)
 
@@ -1339,7 +1362,7 @@ class MainWindow(QMainWindow):
             made = make.made(make.sung_in(item.id, item.duration, found), wishes, random.randrange(10_000_000), before)
             keep_designs(self.settings, make.remembered(before, made))
             made = made.model_copy(update={"x": old.x, "opacity": old.opacity, "blend": old.blend} | ({"shape": old.shape} if old.x < 1 else {}))
-            self.editor.apply(make.changed(self.project.plan, effect_id, made), "another coding edit")
+            self._write_code(make.changed(self.project.plan, effect_id, made), effect_id, "another coding edit")
 
     # The documentary: maps, charts and pages for what is said
 
@@ -1375,9 +1398,12 @@ class MainWindow(QMainWindow):
                 self.analyzer.look(item)
         if self.project.plan.video and wanted.place != "end":
             self.editor.keep_version("Before the documentary", auto=True)
-        self.editor.apply(wanted.plan, "documentary")
+        self.activity.result, self.activity.can_go_again = "Your documentary is on the timeline. Every part of it is a layer that you can change.", False
+        self._carry_out(self.project.plan, wanted.plan, "documentary", lambda _run: self._documentary_done(wanted.start), Agent.EFFECTS)
+
+    def _documentary_done(self, start: float) -> None:
         self.preview.show_mode(True)
-        self.preview.edit.seek(wanted.start)
+        self.preview.edit.seek(min(start, Arrangement(self.project.plan).length))
 
     def open_genres(self) -> None:
         """Another genre for the edit that is there. Without an edit, it is for Auto Edit."""
@@ -1501,14 +1527,14 @@ class MainWindow(QMainWindow):
 
     # The agents
 
-    def _carry_out(self, before: EditPlan, after: EditPlan, label: str, done) -> None:
+    def _carry_out(self, before: EditPlan, after: EditPlan, label: str, done, follow: Agent = Agent.CUTTER) -> None:
         if self.live.on:
             self._left.setCurrentWidget(self.activity)
         self.preview.pause()
         self.preview.show_mode(True)
         self.bottom.show_page(Bottom.TIMELINE)  # where the agents work
         self.timeline.canvas.expect(after)
-        self.live.carry_out(before, after, label, done)
+        self.live.carry_out(before, after, label, done, follow)
         media = {m: item for m, item in self._media().items() if m in before.media_ids() | after.media_ids()}
         self._ran = Recording(label, before, after, self.live.run.steps, media)
 
@@ -1544,7 +1570,7 @@ class MainWindow(QMainWindow):
     def _place_of(self, step: Step, spot: Spot) -> QRectF:
         """Where a step happens in this window."""
         canvas = self.timeline.canvas
-        if isinstance(step, (Shape, Genre)):
+        if in_picture(step):
             return self._spot_on(self.preview.screen_view)
         if is_look(step):
             panel = self.side.subtitles
@@ -1705,11 +1731,19 @@ class MainWindow(QMainWindow):
             return
         self.preview.pause()
         media = self._media()
-        first = media[plan.video[0].media_id].path.stem
-        self.exports.show_for(plan, media, self.project.path.stem if self.project.path else f"{first} edited")
+        first = media[next((e for e in plan.video if not is_brand(e)), plan.video[0]).media_id].path.stem
+        found = self.commands._all_found()
+        self.exports.show_for(plan, media, self.project.path.stem if self.project.path else f"{first} edited", self._chosen_part(plan), lambda now: shaped(now, "reel", media, found, fits))
         if not self.exports.exporter.busy:
             self.exports.checking()
             self.side.edits.problems.check()
+
+    def _chosen_part(self, plan: EditPlan) -> tuple[float, float] | None:
+        """From the first to the last clip that is selected on the timeline, in the finished video."""
+        clips = [c for c in Arrangement(plan).clips if c.id in self.editor.selected]
+        if not clips or len(clips) == len(Arrangement(plan).clips):
+            return None
+        return clips[0].at, clips[-1].until
 
     # Analysis
 
@@ -1826,7 +1860,7 @@ class MainWindow(QMainWindow):
         return self.library.view.folder_at(view.mapFrom(self, at)) if self.library.view.isVisible() and view.rect().contains(view.mapFrom(self, at)) else ""
 
     def _dropped_picture(self, paths: list[Path], spot: QPointF) -> bool:
-        """A file from Windows on the edit in the preview: a picture is shown there, and on an overlay also a clip takes its place."""
+        """A file from Windows on the edit in the preview: a picture is shown there, and on an overlay or a shape also a clip takes its place."""
         screen = self.preview.screen_view
         if len(paths) != 1 or not self.preview.shows_edit or not screen.isVisible() or paths[0].suffix.lower() not in IMAGE_TYPES + VIDEO_TYPES + MODEL_TYPES:
             return False
@@ -1834,7 +1868,7 @@ class MainWindow(QMainWindow):
         if where and paths[0].suffix.lower() in MODEL_TYPES:
             self._with_file(paths[0].absolute(), lambda item: self._show_model(item, None, where))
             return True
-        onto = self.commands.overlay_under(*where) if where else None
+        onto = self.commands.under(*where) if where else None
         if where is None or not onto and paths[0].suffix.lower() not in IMAGE_TYPES:
             return False
         self._use_over(paths[0].absolute(), (onto,) if onto else (), None, None if onto else where)
@@ -1869,6 +1903,10 @@ class MainWindow(QMainWindow):
     def _ok_to_stop_export(self) -> bool:
         return not self.exports.exporter.busy or self._ok_to_stop("Your video is still being exported. Stop and close?", "Keep exporting")
 
+    def _ok_to_stop_making(self) -> bool:
+        left = sum(not t.over for t in self.extras.maker.tasks)
+        return not self.extras.maker.busy or self._ok_to_stop(f"ForgeCut is still making {left} {'video' if left == 1 else 'videos'}. Stop and close?", "Keep going")
+
     def _ok_to_stop(self, question: str, no: str) -> bool:
         return self._ok_to(question, "Stop and close", no)
 
@@ -1895,7 +1933,7 @@ class MainWindow(QMainWindow):
             super().keyPressEvent(event)
 
     def closeEvent(self, event):
-        if not self._ok_to_stop_downloads() or not self._ok_to_stop_export() or not self._ok_to_leave():
+        if not self._ok_to_stop_downloads() or not self._ok_to_stop_export() or not self._ok_to_stop_making() or not self._ok_to_leave():
             event.ignore()
             return
         for gallery in (*self._galleries.values(), *self.browsers.values()):
@@ -1904,6 +1942,7 @@ class MainWindow(QMainWindow):
         self.library.finish()
         self.autosave.close()
         self.exports.exporter.cancel()
+        self.extras.close()
         for name, save in self._view_parts(restoring=False):
             self.settings.set(name, base64.b64encode(save().data()).decode())
         self.downloads.close()

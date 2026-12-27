@@ -298,6 +298,13 @@ def test_effects_are_combined_and_kept_as_an_own_one(stacked):
     assert menu.actions()[0].text().startswith("New") and menu.actions()[-1].text() == "My stack"
     menu.actions()[-1].trigger()
     assert len([l for l in stacked.project.plan.layers if l.type == "effect"]) == 2
+    finder, before = stacked.fusion.finder, len(comp(stacked).nodes)  # and its boxes can come into another one
+    stacked.fusion.add.click()
+    wait(finder.isVisible)
+    finder.search.setText("my stack")
+    QTest.keyClick(finder, Qt.Key.Key_Return)
+    assert len(comp(stacked).nodes) == before + 3 and stacked.editor.undo_label == "add a box"
+    assert editing.comes_from(comp(stacked), "result") == stacked.commands.node
 
 
 def test_a_file_for_a_box(fused, clips, monkeypatch):

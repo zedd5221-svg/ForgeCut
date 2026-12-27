@@ -3,6 +3,7 @@
   "id": "hype_reel",
   "name": "Hype Reel",
   "about": "Fast shots, whips and hard zooms, on the beat",
+  "group": "social",
   "sample": [
     "stage",
     "street"

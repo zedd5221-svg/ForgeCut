@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "id": "documentary",
+  "name": "Documentary",
+  "about": "Calm facts: slow pushes, plain subtitles and pictures of what is said",
+  "group": "film",
+  "sample": [
+    "hills",
+    "archive"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "shots": 6,
+    "ending": 1
+  },
+  "zooms": {
+    "words": false,
+    "slow": "always",
+    "slow_strength": 1.1,
+    "every": 7
+  },
+  "transitions": {
+    "kinds": {
+      "crossfade": 0.6,
+      "cover": 0.4
+    },
+    "share": 0.5,
+    "every": 7,
+    "length": 0.6,
+    "opening": "fade_black",
+    "closing": "fade_black",
+    "edge_length": 0.8
+  },
+  "effects": {
+    "kinds": {
+      "focus": 0.6,
+      "old_film": 0.4
+    },
+    "every": 20,
+    "strength": 0.7
+  },
+  "overlays": {
+    "style": "card",
+    "every": 6,
+    "long": 3.2,
+    "size": 0.5,
+    "enter": "fade",
+    "loop": "drift",
+    "label": true
+  },
+  "colors": {
+    "look": "teal_orange",
+    "intensity": 0.25,
+    "contrast": 0.08,
+    "saturation": -0.12,
+    "grain": 0.1
+  },
+  "captions": {
+    "style": "simple"
+  },
+  "music": {
+    "moods": [
+      "documentary",
+      "ambient",
+      "minimal",
+      "investigation",
+      "neutral",
+      "underscore",
+      "curious",
+      "piano"
+    ],
+    "volume": 0.16,
+    "duck": 0.7
+  },
+  "sounds": {
+    "volume": 0.22,
+    "every": 9
+  },
+  "suits": {
+    "speech": 0.7,
+    "motion": -0.1,
+    "faces": -0.4,
+    "scenes": 0.3,
+    "words": [
+      "history",
+      "people",
+      "country",
+      "world",
+      "years",
+      "government",
+      "research",
+      "found",
+      "century",
+      "kasaysayan",
+      "bansa",
+      "taon",
+      "pamahalaan",
+      "natuklasan"
+    ],
+    "why": "calm pictures and plain subtitles carry the facts"
+  }
+}

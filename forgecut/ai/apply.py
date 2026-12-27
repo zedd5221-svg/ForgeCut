@@ -21,12 +21,14 @@ from ..plan import edits
 from ..plan.describe import LOOKS
 from ..fx import KINDS as EFFECTS
 from ..fx.kinds import DRAWN, POINTS
-from ..plan.effects import color_of, effect_at, set_cleanup, set_color, set_layers, sound_at, transition_at, transition_of, with_length, zoom_at
+from ..fx.shapes import OPEN
+from ..plan.cameras import camera
+from ..plan.effects import camera_at, color_of, effect_at, set_cleanup, set_color, set_layers, sound_at, transition_at, transition_of, with_length, zoom_at
 from ..plan.schema import TRACK_OF, Agent, ClipSettings, EditPlan, MadeBy
 from ..plan.timing import Arrangement, Placed, format_of, plays, span
 from ..project.model import MediaItem
 from .schema import (
-    AddEffect, AddGraphic, AddMusic, AddOverlay, AddSoundEffect, AddTransition, AddZoom, AIEdit, BringBack, ChangeEffects, CleanSound, CutLines, CutTime, FixText, MoveLines, SetClips, SetColors, SetShape,
+    AddCamera, AddEffect, AddGraphic, AddMusic, AddOverlay, AddShape, AddSoundEffect, AddTransition, AddZoom, AIEdit, BringBack, ChangeEffects, CleanSound, CutLines, CutTime, FixText, MoveLines, SetClips, SetColors, SetShape,
     SubtitleLook, Subtitles,
 )  # fmt: skip
 from .view import TextLine, View
@@ -34,7 +36,7 @@ from .view import TextLine, View
 LIMITS = {"speed": (0.1, 10), "volume": (0, 4), "fade_in": (0, 60), "fade_out": (0, 60), "scale": (0.1, 10), "rotation": (-180, 180), "x": (-1, 1), "y": (-1, 1)}
 HEX = re.compile(r"#[0-9A-Fa-f]{6}")
 LOCKED = "you locked them or changed them by hand"
-TRACK_NAMES = {"effects": "Zooms", "fx": "Effects"}
+TRACK_NAMES = {"effects": "Zooms", "fx": "Effects", "room": "Camera"}
 OUTSIDE = "they are outside of what you selected"
 
 
@@ -395,6 +397,25 @@ class _Work:
             settings |= dict(zip(("x", "y"), focus(self.plan, clip, clip.to_source(at), self.rules.media, self.rules.found, format_of(self.plan, self.rules.media.get))))
         self.plan = effect_at(self.plan, at, op.kind, op.seconds, settings, **maker)[0]
 
+    def draw(self, op: AddShape) -> None:
+        if self.plan.tracks.fx.locked:
+            return self.skip("the Effects track is locked")
+        for name, value, low, high in (("x", op.x, 0, 1), ("y", op.y, 0, 1), ("width", op.width, 0.02, 3), ("height", op.height, 0.02, 3), ("turn", op.turn, -360, 360), ("seconds", op.seconds, 0.3, 60)):
+            if not low <= value <= high:
+                raise _Wrong(f"{name} must be between {low} and {high}")
+        if not HEX.fullmatch(op.color):
+            raise _Wrong("color must be like #FF8800")
+        there = self._moment(op)
+        if there is None:
+            return
+        only_line = op.look == "line" or op.shape in OPEN
+        settings = {
+            "shape": op.shape, "skin": "none" if only_line else "color", "color": op.color, "color3": op.color if only_line else "#FFFFFF", "border": 0.018 if only_line or op.look == "both" else 0.0,
+            "move_x": round(op.x - 0.5, 4), "move_y": round(op.y - 0.5, 4), "wide": op.width, "high": op.height, "angle": op.turn, "way": op.way,
+        }  # fmt: skip
+        maker = {"made_by": MadeBy.AI, "agent": Agent.EFFECTS, "reason": op.reason.strip()[:300], "locked": False}
+        self.plan = effect_at(self.plan, there[1], "shape", op.seconds, settings, **maker)[0]
+
     def graphic(self, op: AddGraphic) -> None:
         if self.plan.tracks.graphics.locked:
             return self.skip("the Graphics track is locked")
@@ -415,6 +436,31 @@ class _Work:
         maker = {"made_by": MadeBy.AI, "agent": Agent.EFFECTS, "reason": op.reason.strip()[:300], "locked": False}
         made = one_more(self.plan, self.rules.media, found, format_of(self.plan, self.rules.media.get), at, op.seconds, op.kind, texts, **maker)
         self.plan = made[0] if made else self.plan
+
+    def camera(self, op: AddCamera) -> None:
+        if self.plan.tracks.room.locked:
+            return self.skip("the Camera track is locked")
+        if not 0 <= op.strength <= 1:
+            raise _Wrong("strength must be between 0 and 1")
+        if op.seconds and not 0.3 <= op.seconds <= 600:
+            raise _Wrong("seconds must be between 0.3 and 600, or 0 for the whole video")
+        maker = {"made_by": MadeBy.AI, "agent": Agent.EFFECTS, "reason": op.reason.strip()[:300], "locked": False}
+        order, much = Arrangement(self.plan), max(0.1, 2 * op.strength)
+        cameras = [s for l in self.plan.layers if l.type == "camera" and l.enabled and (s := span(l, order))]
+        if not op.seconds:
+            if self.view.limited:
+                return self.skip(OUTSIDE)
+            if cameras:
+                return self.skip("there is a camera already")
+            self.plan = camera_at(self.plan, 0, settings=camera(op.move, order.length, much).model_dump(), whole=True, **maker)[0]
+            return
+        there = self._moment(op)
+        if there is None:
+            return
+        at, long = there[1], min(op.seconds, order.length - there[1])
+        if any(s[0] < at + long - 0.05 and at < s[1] - 0.05 for s in cameras):
+            return self.skip("there is a camera there already")
+        self.plan = camera_at(self.plan, at, op.seconds, camera(op.move, long, much).model_dump(), **maker)[0]
 
     def overlay(self, op: AddOverlay) -> None:
         if self.plan.tracks.overlays.locked:
@@ -556,7 +602,7 @@ class _Work:
         if len(free) < len(layers):
             self.skip(LOCKED, len(layers) - len(free))
         ids = {l.id for l in free}
-        agent = {"zoom": Agent.EFFECTS, "transition": Agent.EFFECTS, "effect": Agent.EFFECTS, "graphic": Agent.EFFECTS, "overlay": Agent.EFFECTS, "color": Agent.COLOR, "bars": Agent.COLOR}.get(op.kind, Agent.SOUND)
+        agent = {"zoom": Agent.EFFECTS, "transition": Agent.EFFECTS, "effect": Agent.EFFECTS, "graphic": Agent.EFFECTS, "overlay": Agent.EFFECTS, "null": Agent.EFFECTS, "camera": Agent.EFFECTS, "color": Agent.COLOR, "bars": Agent.COLOR}.get(op.kind, Agent.SOUND)
         if op.setting == "delete":
             self.plan = self.plan.changed(layers=tuple(l for l in self.plan.layers if l.id not in ids))
         elif op.setting in ("on", "off"):
@@ -650,7 +696,7 @@ class _Work:
         return number
 
 
-ORDER = (SetClips, BringBack, MoveLines, SetShape, ChangeEffects, AddZoom, AddTransition, AddEffect, AddGraphic, AddOverlay, SetColors, AddSoundEffect, AddMusic, CleanSound, Subtitles, SubtitleLook, FixText)  # after the cuts
+ORDER = (SetClips, BringBack, MoveLines, SetShape, ChangeEffects, AddZoom, AddTransition, AddEffect, AddShape, AddCamera, AddGraphic, AddOverlay, SetColors, AddSoundEffect, AddMusic, CleanSound, Subtitles, SubtitleLook, FixText)  # after the cuts
 
 
 def apply_edit(view: View, answer: AIEdit, rules: Rules) -> Applied:
@@ -660,7 +706,7 @@ def apply_edit(view: View, answer: AIEdit, rules: Rules) -> Applied:
     work.cut([(n, op) for n, op in numbered if isinstance(op, (CutLines, CutTime))], errors)
     if not playing_clips(work.plan) and view.clips:
         return Applied(view.plan, ("these edits remove the whole video. Keep the most important parts",))
-    does = {SetShape: work.shape, ChangeEffects: work.effects, AddZoom: work.zoom, AddTransition: work.transition, AddEffect: work.effect, AddGraphic: work.graphic, AddOverlay: work.overlay, SetColors: work.colors, AddSoundEffect: work.sound_effect, AddMusic: work.music, CleanSound: work.clean,
+    does = {SetShape: work.shape, ChangeEffects: work.effects, AddZoom: work.zoom, AddTransition: work.transition, AddEffect: work.effect, AddShape: work.draw, AddCamera: work.camera, AddGraphic: work.graphic, AddOverlay: work.overlay, SetColors: work.colors, AddSoundEffect: work.sound_effect, AddMusic: work.music, CleanSound: work.clean,
             SetClips: work.clips, BringBack: work.bring_back, MoveLines: work.move, Subtitles: work.subtitles, SubtitleLook: work.look, FixText: work.text}  # fmt: skip
     for kind in ORDER:
         for number, op in numbered:

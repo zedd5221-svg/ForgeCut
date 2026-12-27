@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "id": "music_video",
+  "name": "Music Video",
+  "about": "Everything on the beat, with color, light and small lyrics",
+  "group": "topic",
+  "sample": [
+    "stage",
+    "neon"
+  ],
+  "cutting": {
+    "strength": "aggressive",
+    "shots": 1.6,
+    "ending": 0.8
+  },
+  "zooms": {
+    "words": false,
+    "action": true,
+    "slow": "without_speech",
+    "strength": 1.2,
+    "every": 2.6
+  },
+  "transitions": {
+    "kinds": {
+      "spin": 0.25,
+      "lens": 0.25,
+      "crossfade": 0.25,
+      "rgb": 0.15,
+      "flash": 0.1
+    },
+    "share": 0.7,
+    "every": 2.6,
+    "length": 0.3
+  },
+  "effects": {
+    "kinds": {
+      "rgb": 0.25,
+      "double": 0.25,
+      "prism": 0.2,
+      "leak": 0.2,
+      "kaleidoscope": 0.1
+    },
+    "every": 5,
+    "strength": 0.9
+  },
+  "colors": {
+    "look": "teal_orange",
+    "intensity": 0.5,
+    "contrast": 0.15,
+    "saturation": 0.2,
+    "vignette": 0.2
+  },
+  "captions": {
+    "style": "small_words"
+  },
+  "music": {
+    "moods": [
+      "song",
+      "single",
+      "beat",
+      "pop",
+      "rnb",
+      "indie",
+      "dance",
+      "remix",
+      "vocal"
+    ],
+    "volume": 0.9,
+    "duck": 0.2
+  },
+  "sounds": {
+    "volume": 0.2,
+    "every": 8
+  },
+  "suits": {
+    "speech": -0.7,
+    "motion": 0.4,
+    "faces": 0.4,
+    "scenes": 0.4,
+    "words": [
+      "sing",
+      "song",
+      "music",
+      "dance",
+      "band",
+      "guitar",
+      "awit",
+      "kanta",
+      "sayaw",
+      "tugtog",
+      "gitara"
+    ],
+    "why": "cuts on the beat turn the song into a story"
+  }
+}

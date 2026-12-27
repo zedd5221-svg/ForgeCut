@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QButtonGroup, QDialog, QFileDialog, QHBoxLayout, Q
 from ..core.ffmpeg import tool_command
 from ..core.paths import temp_dir
 from ..live.run import Run
-from ..live.steps import Genre, Shape, Spot, Step
+from ..live.steps import Spot, Step
 from ..plan.schema import EditPlan
 from ..playback.pictures import Pictures, Scene
 from ..playback.player import EditPlayer
@@ -26,7 +26,7 @@ from ..project.model import MediaItem, Project
 from . import theme
 from .commands import TRACK_NAMES, Commands
 from .icons import icon
-from .live import Show, is_look
+from .live import Show, in_picture, is_look
 from .overlay import NAMES, Painting
 from .timeline import Canvas
 from .widgets import Button, label, show_in_folder
@@ -120,7 +120,7 @@ class Stage:
 
     def _place(self, step: Step, spot: Spot) -> QRectF:
         if is_look(step):
-            if isinstance(step, (Shape, Genre)):
+            if in_picture(step):
                 return self.PICTURE
             row = self.canvas.rows["subtitles"]
             return QRectF(14, self.LINE.top() + row.top(), 108, row.height())

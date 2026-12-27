@@ -206,6 +206,7 @@ class Preview(Panel):
         self.editing = False  # whether the edit is on screen, and not a file
         self._scene: Scene | None = None
         self._sounds: dict = {}
+        self._part: tuple[float, float] | None = None  # of the file: plays from here to there
         self._aside: float | None = None  # the place in the edit to go back to, while something else is shown
         self._browsing = False  # the other thing is a whole version, and the user can move around in it
         self._stop_at: float | None = None  # play only a part
@@ -484,6 +485,7 @@ class Preview(Panel):
         self.player.stop()
         self._seek_timer.stop()
         self.item, self._frame_start, self._wanted, self._seek_to = item, 0, None, None
+        self._part = None
         self._loaded = self._ended = False
         ready = bool(item) and not missing
         still = ready and not item.plays
@@ -514,6 +516,22 @@ class Preview(Panel):
             self.show_mode(False)
         self.seek(round(seconds * 1000))
 
+    def play_file(self, start: float, end: float) -> None:
+        """A part of the selected file. It starts as soon as the file is open."""
+        self.show_mode(False)
+        self._part = start, end
+        if self._loaded:
+            self._start_part()
+
+    def _start_part(self) -> None:
+        part = self._part
+        self.seek(round(part[0] * 1000))
+        if not self.playing:
+            self.toggle()
+        else:
+            self._seek_now()
+        self._part = part
+
     def set_picture(self, picture: QPixmap) -> None:
         self._picture = picture
         if self.item and self.item.kind == "audio" and not self.editing:
@@ -533,6 +551,8 @@ class Preview(Panel):
         elif status == QMediaPlayer.MediaStatus.LoadedMedia and self.item:
             self._loaded = True
             self.player.pause()  # shows the first frame
+            if self._part:
+                self._start_part()
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             self._ended = True
             self._show_position(self.seek_bar.maximum())
@@ -552,6 +572,7 @@ class Preview(Panel):
     def toggle(self) -> None:
         if not self._play.isEnabled():
             return
+        self._part = None
         if self.editing:
             self._stop_at = None
             if self._aside is not None and not self._browsing:
@@ -600,7 +621,7 @@ class Preview(Panel):
         if self.editing:
             self.edit.seek(ms / 1000)
             return
-        self._wanted = None
+        self._wanted = self._part = None
         self._seek_to = max(0, min(ms, self.seek_bar.maximum()))
         self._show_position(self._seek_to)
         if not self._seek_timer.isActive():
@@ -663,6 +684,9 @@ class Preview(Panel):
     def _position_changed(self, ms: int) -> None:
         if self.editing:
             return
+        if self._part and self.playing and 0 <= ms - self._part[1] * 1000 < 2000:  # a place far after it is where it was before
+            self._part = None
+            self.player.pause()
         if not self.seek_bar.isSliderDown() and self._seek_to is None and self._wanted is None and not self._ended:
             self._show_position(ms)
 

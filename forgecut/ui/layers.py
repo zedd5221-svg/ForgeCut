@@ -23,10 +23,11 @@ from . import theme
 from .commands import Commands
 from .fields import diamond
 from .icons import icon
+from .timeline import fill_camera, fill_follow
 from .widgets import MEDIA_TYPE, Button, OneLine, Panel, dragged, label
 
 ROW, HEAD = 30, 24  # pixels
-ICONS = {"subtitles": "words", "voice": "sound", "effect": "fx", "overlay": "picture", "graphic": "graphic", "color": "color", "bars": "bars", "music": "music", "sound": "sound", "cleanup": "sliders"}
+ICONS = {"subtitles": "words", "voice": "sound", "effect": "fx", "overlay": "picture", "graphic": "graphic", "color": "color", "bars": "bars", "music": "music", "sound": "sound", "cleanup": "sliders", "null": "null", "camera": "camera"}
 SOLID = {"effect": "opacity", "overlay": "opacity", "color": "intensity", "music": "volume", "sound": "volume"}  # what the slider of a row changes
 MOST = {"volume": 2.0}  # the right end of that slider
 SLIDER, BLEND = 74, 86  # pixels wide
@@ -53,15 +54,24 @@ def rows_of(commands: Commands, now: float | None = None) -> list[Row]:
     there = [(l, at) for l in plan.layers if (at := span(l, order)) and (now is None or at[0] - 1e-6 <= now < at[1])]
     stack = sorted([(order_of(l, *at), l, at) for l, at in there if can_move(l)], key=lambda one: one[0], reverse=True)
     lines = sum(1 for l, _ in there if l.type == "caption")
-    rows = [Row("title", "Picture. The top one is in front")]
+    nulls, rows = dict(commands.nulls()), []
+    looks = sorted([(l.type, at[0], l, at) for l, at in there if l.type in ("null", "camera")], key=lambda one: one[:2])
+    if looks:
+        rows = [Row("title", "Camera and nulls. They move what is below")]
+        rows += [Row("layer", _tied(layer_text(l, names), l, nulls), TRACK_OF[l.type], l, *at) for _, _, l, at in looks]
+    rows.append(Row("title", "Picture. The top one is in front"))
     if lines:
         rows.append(Row("subtitles", "Subtitles" if now is None else "Subtitle", "subtitles", None, 0.0, order.length))
-    rows += [Row("layer", f"Colors: {layer_text(l, names).lower()}" if l.type == "color" else layer_text(l, names), TRACK_OF[l.type], l, *at) for _, l, at in stack]
+    rows += [Row("layer", f"Colors: {layer_text(l, names).lower()}" if l.type == "color" else _tied(layer_text(l, names), l, nulls), TRACK_OF[l.type], l, *at) for _, l, at in stack]
     rows.append(Row("video", "The video", "video", None, 0.0, order.length))
     heard = sorted([(("music", "sound", "cleanup").index(l.type), at[0], l, at) for l, at in there if l.type in ("music", "sound", "cleanup")], key=lambda one: one[:2])
     rows.append(Row("title", "Sound. Everything is heard together"))
     rows += [Row("layer", layer_text(l, names), TRACK_OF[l.type], l, *at) for _, _, l, at in heard]
     return [*rows, Row("voice", "The sound of the clips", "voice", None, 0.0, order.length)]
+
+
+def _tied(name: str, layer: LayerEdit, nulls: dict[str, str]) -> str:
+    return f"{name}  ↳ {nulls[layer.follows.id]}" if layer.follows and layer.follows.id in nulls else name
 
 
 class Stack(QWidget):
@@ -318,6 +328,9 @@ class Stack(QWidget):
             more = self._blend_menu([l.id for l in mixes], mixes[0].settings.blend)
             more.setTitle("Blend mode")
             menu.addMenu(more)
+        if tied := self._do.can_follow(ids):
+            menu.addSeparator()
+            fill_follow(menu.addMenu(icon("link", theme.MUTED), "Follow"), self._do, tied)
         if any(l.type == "effect" for l in layers):
             if len(layers) == 1 and first.settings.comp:
                 menu.addAction(icon("fusion", theme.MUTED), "Open its boxes", self._do.open_fusion.emit)
@@ -372,7 +385,7 @@ class Stack(QWidget):
             self._sign(painter, "eye_off" if off else "eye", self.part(number, "eye"), theme.TEXT if over == "eye" or off else theme.MUTED)
             if layer.locked or over in ("lock", "row"):
                 self._sign(painter, "lock" if layer.locked else "unlock", self.part(number, "lock"), theme.TEXT if over == "lock" else theme.MUTED)
-        kind = "fusion" if layer and layer.type == "effect" and layer.settings.comp else ICONS.get(layer.type if layer else row.kind, "film")
+        kind = "fusion" if layer and layer.type == "effect" and layer.settings.comp else "shape" if layer and layer.type == "effect" and layer.settings.kind == "shape" else ICONS.get(layer.type if layer else row.kind, "film")
         self._sign(painter, kind, self.part(number, "icon"), bright)
         name = self.part(number, "name")
         painter.setPen(QColor(theme.DISABLED if off else theme.TEXT))
@@ -450,17 +463,23 @@ class LayersPanel(Panel):
         row.setSpacing(4)
         self.add_menu = QMenu(self)
         self.add_menu.aboutToShow.connect(lambda: fill_add(self.add_menu))
-        self.add = Button("Add", "add", tip="Another layer at the playhead: an effect, a Fusion effect, a picture, music or a sound")
+        self.add = Button("Add", "add", tip="Another layer at the playhead: an effect, a shape, a Fusion effect, a picture, music or a sound")
         self.add.setMenu(self.add_menu)
         row.addWidget(self.add)
         self.up, self.down = Button(icon_name="up", tip="One up, more to the front (Ctrl+Up)"), Button(icon_name="down", tip="One down, more to the back (Ctrl+Down)")
         self.up.clicked.connect(lambda: self.stack.step(-1))
         self.down.clicked.connect(lambda: self.stack.step(1))
+        self.null = Button(icon_name="null", tip="A null for the selected layers: they move, grow and turn together with it")
+        self.null.clicked.connect(lambda: commands.add_null())
+        self.camera = Button(icon_name="camera", tip="A camera at the playhead that looks at all layers")
+        self.camera_menu = QMenu(self)
+        fill_camera(self.camera_menu, commands)
+        self.camera.setMenu(self.camera_menu)
         self.fuse = Button(icon_name="fusion", tip="Combine the selected effects into one Fusion effect")
         self.fuse.clicked.connect(lambda: commands.combine(commands.editor.selected))
         self.trash = Button(icon_name="trash", tip="Delete (Del)")
         self.trash.clicked.connect(commands.delete)
-        for button in (self.up, self.down, self.fuse, self.trash):
+        for button in (self.up, self.down, self.null, self.camera, self.fuse, self.trash):
             row.addWidget(button)
         self.facts = OneLine("muted")
         row.addSpacing(6)

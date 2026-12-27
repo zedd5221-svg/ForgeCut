@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "id": "motivational",
+  "name": "Motivational",
+  "about": "Big words, a slow push forward, and it grows towards the end",
+  "group": "social",
+  "sample": [
+    "field",
+    "summit"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "shots": 3.5,
+    "ending": 0.7
+  },
+  "zooms": {
+    "words": true,
+    "slow": "always",
+    "strength": 1.22,
+    "slow_strength": 1.12,
+    "every": 4
+  },
+  "transitions": {
+    "kinds": {
+      "crossfade": 0.4,
+      "fade_black": 0.3,
+      "zoom_in": 0.3
+    },
+    "share": 0.6,
+    "every": 4,
+    "length": 0.5,
+    "opening": "fade_black",
+    "closing": "fade_black",
+    "edge_length": 1
+  },
+  "effects": {
+    "kinds": {
+      "flare": 0.35,
+      "rays": 0.3,
+      "impact": 0.35
+    },
+    "every": 8,
+    "strength": 0.9
+  },
+  "colors": {
+    "look": "teal_orange",
+    "intensity": 0.7,
+    "contrast": 0.15,
+    "vignette": 0.25
+  },
+  "captions": {
+    "style": "bold_reel",
+    "size": 1.05
+  },
+  "music": {
+    "moods": [
+      "motivational",
+      "inspiring",
+      "inspire",
+      "epic",
+      "uplifting",
+      "power",
+      "success",
+      "rise",
+      "workout"
+    ],
+    "volume": 0.32,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.4,
+    "every": 5
+  },
+  "suits": {
+    "speech": 0.5,
+    "motion": 0.1,
+    "faces": 0.3,
+    "scenes": 0,
+    "words": [
+      "dream",
+      "dreams",
+      "goal",
+      "goals",
+      "success",
+      "believe",
+      "discipline",
+      "strong",
+      "win",
+      "work",
+      "pangarap",
+      "tagumpay",
+      "laban",
+      "kaya",
+      "sipag",
+      "tiwala"
+    ],
+    "why": "strong words and rising music give it a push"
+  }
+}

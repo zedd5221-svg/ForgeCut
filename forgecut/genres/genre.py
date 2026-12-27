@@ -123,6 +123,7 @@ class Genre(Model):
     id: Id
     name: str = Field(min_length=1, max_length=40)
     about: str = Field(default="", max_length=100)
+    group: Literal["", "social", "film", "topic", "work"] = Field(default="", description="The button of the gallery that shows it")
     sample: tuple[str, ...] = Field(default=("hills", "street"), min_length=1, max_length=4, description="The painted scenes of the card")
     cutting: Cutting = Cutting()
     zooms: Zooms = Zooms()
@@ -172,7 +173,7 @@ def mix(a: Genre, b: Genre, share: float) -> Genre:
     elif main.colors.look != "none":
         colors["intensity"] = round(main.colors.intensity * part, 4)
     return main.model_copy(update={
-        "id": a.id, "name": f"{a.name} + {b.name}",
+        "id": a.id, "name": f"{a.name} + {b.name}"[:40],
         "cutting": main.cutting.model_copy(update=numbers("cutting", "ending", "punchline", "slow") | {"shots": _between(*shots, part) if all(shots) else shots[0]}),
         "zooms": main.zooms.model_copy(update=numbers("zooms", "strength", "slow_strength", "every", "opening")),
         "graphics": paper, "effects": effects,

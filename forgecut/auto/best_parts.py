@@ -21,7 +21,7 @@ from .edit import Options, auto_edit
 def with_ai(plan: EditPlan, media: dict, found: dict, options: Options, fits: Fits, dictionary: dict[str, str], choice: Choice, usage: Usage,
             question: Callable[[EditPlan, str], Question], progress: Callable[[str, int], None], stopped: Callable[[], bool]) -> tuple[EditPlan, int, str]:  # fmt: skip
     """The edit, how many tokens it used, and why the AI could not help."""
-    first = auto_edit(plan, media, found, replace(options, target=None, subtitles=False), fits, dictionary)
+    first = auto_edit(plan, media, found, replace(options, target=None, subtitles=False, brand=None), fits, dictionary)
     try:
         outcome = ask(choice, question(first, best_parts(options.target)), usage, progress, stopped)
     except AIError as e:

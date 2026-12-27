@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QMenu
 from forgecut.fusion.ready import ready as ready_ones
 from forgecut.fx import KINDS, defaults, passing, store
 from forgecut.fx.kinds import DRAWN
+from forgecut.fx.shapes import READY as SHAPES, settings_of
 from forgecut.plan.schema import WHOLE, GenreUse, MadeBy
 from forgecut.plan.timing import Arrangement, span
 from forgecut.ui.genres import chosen_of
@@ -49,7 +50,7 @@ def view(browser, name):
 
 
 def test_find_try_and_add_one(edit, browser):  # noqa: F811
-    assert browser.isVisible() and len(visible(browser)) == len(KINDS) + len(ready_ones()) and browser.trial._timer.isActive()
+    assert browser.isVisible() and len(visible(browser)) == len(KINDS) - 1 + len(SHAPES) + len(ready_ones()) and browser.trial._timer.isActive()
     wait(lambda: len(browser.trial.takes) > 10)
     browser.search.setText("OLD film")
     assert "old_film" in visible(browser) and len(visible(browser)) < 12
@@ -75,7 +76,7 @@ def test_find_try_and_add_one(edit, browser):  # noqa: F811
 
 
 def test_every_card_can_be_chosen(browser):
-    for kind in KINDS:
+    for kind in KINDS.keys() - {"shape"}:  # that one has a card for every form
         browser.choose(kind)
         assert browser.trial.settings.model_dump() == defaults(kind)
         used = {n for n in KINDS[kind].knobs if KINDS[kind].uses(n, defaults(kind))}
@@ -83,6 +84,12 @@ def test_every_card_can_be_chosen(browser):
         assert not any(f.isVisibleTo(browser.knobs) for n, f in browser.knobs.fields.items() if n not in used), kind
         assert not browser.knobs.reset.isEnabled() and browser.trial.needs_person == (KINDS[kind].person or KINDS[kind].where != "all")
         assert not browser.warning.isVisibleTo(browser), kind  # as it comes, nothing flashes too fast
+    for ready in SHAPES:
+        browser.choose(f"{store.SHAPE}{ready.id}")
+        now = browser.trial.settings.model_dump()
+        assert now == settings_of(ready) and not browser.warning.isVisibleTo(browser) and browser._name.text() == ready.name
+        used = {n for n in KINDS["shape"].knobs if KINDS["shape"].uses(n, now)}
+        assert {n for n in KINDS["shape"].knobs if browser.knobs.part(n).isVisibleTo(browser.knobs)} == used, ready.id
     browser.choose("strobe")
     browser.knobs.fields["speed"].box.setValue(100)
     assert browser.warning.isVisibleTo(browser)

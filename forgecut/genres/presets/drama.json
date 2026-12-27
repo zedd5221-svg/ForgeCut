@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "id": "drama",
+  "name": "Drama",
+  "about": "Quiet and cool, and the silence after a sentence stays",
+  "group": "film",
+  "sample": [
+    "hall",
+    "rain"
+  ],
+  "cutting": {
+    "strength": "light",
+    "shots": 6.5,
+    "ending": 1.15,
+    "punchline": 0.8
+  },
+  "zooms": {
+    "words": false,
+    "slow": "always",
+    "slow_strength": 1.14,
+    "every": 8
+  },
+  "transitions": {
+    "kinds": {
+      "fade_black": 0.5,
+      "crossfade": 0.5
+    },
+    "share": 0.6,
+    "every": 6,
+    "length": 1.1,
+    "opening": "fade_black",
+    "closing": "fade_black",
+    "edge_length": 1.4
+  },
+  "effects": {
+    "kinds": {
+      "focus": 0.6,
+      "breathing": 0.4
+    },
+    "every": 16,
+    "strength": 0.8
+  },
+  "colors": {
+    "look": "moody",
+    "intensity": 0.6,
+    "contrast": 0.1,
+    "saturation": -0.3,
+    "temperature": -0.1,
+    "vignette": 0.35,
+    "grain": 0.2
+  },
+  "captions": {
+    "style": "simple"
+  },
+  "music": {
+    "moods": [
+      "sad",
+      "drama",
+      "emotional",
+      "piano",
+      "strings",
+      "melancholy",
+      "slow",
+      "cello"
+    ],
+    "volume": 0.28,
+    "duck": 0.65
+  },
+  "sounds": {
+    "volume": 0.22,
+    "every": 12
+  },
+  "suits": {
+    "speech": 0.2,
+    "motion": -0.4,
+    "faces": 0.6,
+    "scenes": -0.2,
+    "words": [
+      "cry",
+      "lost",
+      "sorry",
+      "goodbye",
+      "mother",
+      "father",
+      "family",
+      "hurt",
+      "iyak",
+      "patawad",
+      "paalam",
+      "masakit",
+      "pamilya",
+      "nanay",
+      "tatay"
+    ],
+    "why": "quiet cuts leave room for what is felt"
+  }
+}

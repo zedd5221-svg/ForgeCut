@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "id": "travel",
+  "name": "Travel",
+  "about": "Bright places, quick moves from one to the next, and postcards",
+  "group": "topic",
+  "sample": [
+    "hills",
+    "beach"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "shots": 3,
+    "ending": 0.85
+  },
+  "zooms": {
+    "words": false,
+    "slow": "always",
+    "slow_strength": 1.1,
+    "every": 5
+  },
+  "transitions": {
+    "kinds": {
+      "whip": 0.4,
+      "slide": 0.2,
+      "light_leak": 0.2,
+      "zoom_in": 0.2
+    },
+    "share": 0.8,
+    "every": 3,
+    "length": 0.5
+  },
+  "effects": {
+    "kinds": {
+      "leak": 0.5,
+      "flare": 0.5
+    },
+    "every": 12,
+    "strength": 0.8,
+    "words": true
+  },
+  "overlays": {
+    "style": "polaroid",
+    "every": 6,
+    "long": 2.4,
+    "enter": "drop",
+    "loop": "float"
+  },
+  "colors": {
+    "look": "none",
+    "brightness": 0.04,
+    "contrast": 0.1,
+    "saturation": 0.24,
+    "temperature": 0.08,
+    "vignette": 0.08
+  },
+  "captions": {
+    "style": "highlight"
+  },
+  "music": {
+    "moods": [
+      "travel",
+      "adventure",
+      "summer",
+      "tropical",
+      "upbeat",
+      "island",
+      "road",
+      "wander"
+    ],
+    "volume": 0.35,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.3,
+    "every": 5
+  },
+  "suits": {
+    "speech": -0.4,
+    "motion": 0.2,
+    "faces": -0.4,
+    "scenes": 0.7,
+    "words": [
+      "beach",
+      "island",
+      "trip",
+      "travel",
+      "flight",
+      "hotel",
+      "view",
+      "mountain",
+      "sea",
+      "biyahe",
+      "dagat",
+      "isla",
+      "bundok",
+      "lakad",
+      "pasyal"
+    ],
+    "why": "bright colors and quick moves show many places"
+  }
+}

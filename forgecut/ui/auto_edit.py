@@ -2,7 +2,7 @@
 
 import logging
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
@@ -22,7 +22,10 @@ from ..auto.folders import Found, Wanted, as_song, gather, sound_files
 from ..auto.overlays import over_items, own_of, said_names
 from ..captions.layout import fits, lay_out, paint
 from ..captions.look import STYLES, Style, look_for
+from ..extras import brand as brands
+from ..extras.style import Style as Template, told as told_style
 from ..core.settings import Settings
+from ..plan.brand import apart, together
 from ..media.probe import AUDIO_TYPES, IMAGE_TYPES, VIDEO_TYPES, MediaError
 from ..genres.genre import CLEAN
 from ..genres.tryout import Video
@@ -116,6 +119,7 @@ class AutoEdit(QDialog):
         self.setFixedWidth(820)
         self._settings, self._analyzer, self._model, self._card, self._assistant = settings, analyzer, model, card, assistant
         self._target: Target | None = None
+        self.edited: Target | None = None  # what the last edit was made of
         self._try = 0  # a cancelled one must not finish later
         self._planned.connect(self._plan_ready)
         self._asking.connect(self._show_asking)
@@ -124,6 +128,8 @@ class AutoEdit(QDialog):
         self._gathered.connect(self._files_ready)
         self._ai_problem = ""
         self.genre_now, self._film_genre = Chosen(CLEAN, None), False
+        self._template: Template | None = None  # its exact subtitles and sound cleanup are used, as long as nothing else is chosen
+        self._kit: brands.Kit | None = None
         analyzer.changed.connect(self._analysis_changed)
         analyzer.failed.connect(self._analysis_failed)
         self.pages = QStackedWidget()
@@ -152,6 +158,16 @@ class AutoEdit(QDialog):
         self._what = OneLine("muted")
         self.notice = Notice()
         column.addWidget(self._what)
+        self._from = QWidget()
+        row = QHBoxLayout(self._from)
+        row.setContentsMargins(0, 0, 0, 0)
+        self._from_name = label(name="muted", wrap=True)
+        without = Button("Without it", tip="The settings stay. Only the exact look of its subtitles goes")
+        without.clicked.connect(lambda: self._use_template(None))
+        row.addWidget(self._from_name, 1)
+        row.addWidget(without)
+        self._from.hide()
+        column.addWidget(self._from)
         column.addWidget(self.notice)
         sides = QHBoxLayout()
         sides.setSpacing(12)
@@ -270,7 +286,8 @@ class AutoEdit(QDialog):
         inside.addWidget(self.effects)
         grid = QGridLayout()
         grid.setVerticalSpacing(0)
-        for number, box in enumerate((self.zooms, self.transitions, self.video_effects, self.graphics, self.overlays, self.colors, self.clean)):
+        self.my_brand = QCheckBox("My brand")
+        for number, box in enumerate((self.zooms, self.transitions, self.video_effects, self.graphics, self.overlays, self.colors, self.clean, self.my_brand)):
             grid.addWidget(box, number // 3, number % 3)
         inside.addLayout(grid)
         row = QHBoxLayout()
@@ -374,6 +391,8 @@ class AutoEdit(QDialog):
         self.colors.setChecked(saved.get("colors", True))
         self.overlays.setChecked(saved.get("overlays", True))
         self.video_effects.setChecked(saved.get("video_effects", True))
+        self.my_brand.setChecked(saved.get("brand", False))
+        self.show_brand()
         self._fill_folders(saved.get("music", ""), saved.get("sounds", False), saved.get("pictures", False))
         self._before_reel: tuple[int, int] | None = None  # style and length
         self._genre_shape = ""  # chosen together with a genre, and not by the user
@@ -535,8 +554,56 @@ class AutoEdit(QDialog):
             shape=self.shape, genre=self.genre_now.genre, use=self.genre_now.use,
             **{name: self.effects.isChecked() and box.isChecked() for name, box in (("zooms", self.zooms), ("transitions", self.transitions), ("graphics", self.graphics), ("overlays", self.overlays), ("video_effects", self.video_effects), ("colors", self.colors), ("cleanup", self.clean))},
             music=as_song(self._own.song, self._analyzer.result(self._own.song.id)) if self._own and self._own.song else None,
-            effects=self._own.as_effects() if self._own else (), own=self._own_pictures(),
+            effects=self._own.as_effects() if self._own else (), own=self._own_pictures(), **self._from_template(),
         )  # fmt: skip
+
+    # A template, and the brand
+
+    def use_style(self, style: Template) -> None:
+        """Everything is set as in the template, and can still be changed."""
+        self._before_reel, self._genre_shape = None, ""
+        shape = style.shape if style.shape in {s[0] for s in SHAPES} else "same"
+        self.shapes.button([s[0] for s in SHAPES].index(shape if not (self._target and self._target.base) or shape != "same" else "same")).setChecked(True)
+        self._show_genre(Chosen(style.genre, style.use))
+        if style.use is None:
+            self._genre_name.setText("From the template")
+            self._genre_about.setText("How fast it is, its zooms and colors")
+        self.cut.setChecked(style.cut)
+        self.strengths.button([s[0] for s in STRENGTH_NAMES].index(style.genre.cutting.strength)).setChecked(True)
+        if style.length and self.length.findData(style.length) < 0:
+            self.length.addItem(f"At most {style.length} seconds", style.length)
+        self.length.setCurrentIndex(max(0, self.length.findData(style.length)))
+        self.subtitles.setChecked(style.subtitles)
+        self._choose_style(style.words.style if style.words else style.genre.captions.style)
+        parts = ((self.zooms, style.zooms), (self.transitions, style.transitions), (self.video_effects, style.video_effects), (self.graphics, style.graphics), (self.overlays, style.overlays), (self.colors, style.colors), (self.clean, style.cleanup is not None))
+        self.effects.setChecked(any(on for _, on in parts) or style.music or style.sounds)
+        for box, on in parts:
+            box.setChecked(on)
+        self._fill_folders(self.music.currentData() or "folder" if style.music else "", style.sounds, self.pictures.currentData() == "folder")
+        self.my_brand.setChecked(style.brand and self.my_brand.isEnabled())
+        self._use_template(style)
+
+    def _use_template(self, style: Template | None) -> None:
+        self._template = style
+        self._from.setVisible(style is not None)
+        if style:
+            missing = [name for name, wanted, there in (("a music folder", style.music, self._folder("music_folder")), ("a folder with sound effects", style.sounds, self._folder("sounds_folder")), ("your brand", style.brand, self.my_brand.isEnabled())) if wanted and not there]
+            self._from_name.setText(f"From your template “{style.name}”: {told_style(style)}." + (f" It also wants {' and '.join(missing)}." if missing else ""))
+        self._show_choices()
+
+    def _from_template(self) -> dict:
+        style = self._template
+        if style is None:
+            return {}
+        same = style.words is not None and style.words.style == STYLES[self.styles.checkedId()].id
+        return {"words": style.words.over if same else None, "cleaning": style.cleanup}
+
+    def show_brand(self) -> None:
+        there = bool(brands.load())
+        self.my_brand.setEnabled(there)
+        self.my_brand.setToolTip("Your logo, intro, outro, font and colors" if there else "Make your brand first: Extras > My brand")
+        if not there:
+            self.my_brand.setChecked(False)
 
     def _own_pictures(self) -> tuple:
         """Of the project first, and then from the folder."""
@@ -601,6 +668,9 @@ class AutoEdit(QDialog):
             self.show()
             return
         self._target = target
+        if target is not self.edited:  # not when the settings of the last one are changed
+            self._use_template(None)
+        self.show_brand()
         names = [item.path.name for item in target.media.values()]
         self._what.setText(names[0] if len(names) == 1 else f"{len(names)} files on the timeline")
         self._again.setVisible(target.has_manual or target.base is not None)
@@ -628,7 +698,7 @@ class AutoEdit(QDialog):
         self._settings.set("auto_edit", {
             "best": self.best.isChecked(), "cut": choice.cut, "strength": choice.strength, "subtitles": choice.subtitles, "style": choice.style, "shape": self.shape, "length": choice.target,
             "effects": self.effects.isChecked(), "zooms": self.zooms.isChecked(), "clean": self.clean.isChecked(), "music": self.music.currentData(), "sounds": self.sounds.currentData() == "folder",
-            "transitions": self.transitions.isChecked(), "graphics": self.graphics.isChecked(), "overlays": self.overlays.isChecked(), "video_effects": self.video_effects.isChecked(), "pictures": self.pictures.currentData() == "folder", "colors": self.colors.isChecked(), "genre": choice.use.model_dump(mode="json") if choice.use else None,
+            "transitions": self.transitions.isChecked(), "graphics": self.graphics.isChecked(), "overlays": self.overlays.isChecked(), "video_effects": self.video_effects.isChecked(), "pictures": self.pictures.currentData() == "folder", "colors": self.colors.isChecked(), "brand": self.my_brand.isChecked(), "genre": choice.use.model_dump(mode="json") if choice.use else None,
         })  # fmt: skip
         self._settings.set("speech_language", self.language.currentData())
         if choice.use:
@@ -665,7 +735,8 @@ class AutoEdit(QDialog):
         target, choice, this = self._target, self.options(), self._try
         found = {m: self._analyzer.result(m) for m in target.media}
         dictionary = self._settings.get("dictionary", {})
-        threading.Thread(target=self._plan, args=(this, target, found, choice, dictionary, self._assistant.choice if self.asks_ai else None), daemon=True).start()
+        brand = brands.load() if self.my_brand.isChecked() else None
+        threading.Thread(target=self._plan, args=(this, target, found, choice, dictionary, self._assistant.choice if self.asks_ai else None, brand), daemon=True).start()
 
     def _ready_files(self) -> bool:
         """The music, sound effects and pictures are found, and the beats of the music are known."""
@@ -708,10 +779,13 @@ class AutoEdit(QDialog):
             self._settings.set("last_song", str(found.song.path))
         self._go_on()
 
-    def _plan(self, this: int, target: Target, found: dict[str, Analysis], choice: Options, dictionary: dict[str, str], ai) -> None:
+    def _plan(self, this: int, target: Target, found: dict[str, Analysis], choice: Options, dictionary: dict[str, str], ai, brand: brands.Brand | None = None) -> None:
         try:
+            kit = brands.open_kit(brand, self._known()) if brand else None
+            self._kit = kit
             joins = target.base is not None and choice.keep_manual
             start = target.plan.changed(format=target.base.format) if joins else target.plan  # new clips get the shape of the edit
+            choice = replace(choice, brand=kit)
             if ai:
                 plan, tokens, problem = with_ai(start, target.media, found, choice, fits, dictionary, ai, self._assistant.usage, self._assistant.question,
                                                 lambda text, size: self._asking.emit(this, text, size), lambda: this != self._try)  # fmt: skip
@@ -720,9 +794,12 @@ class AutoEdit(QDialog):
                 plan = auto_edit(start, target.media, found, choice, fits, dictionary)
             if playing_clips(plan):
                 told = report(plan, target.media)
-                if joins:
+                if joins:  # one intro and one outro, around all of it
+                    plan, mine = apart(plan)
+                    base, there = apart(target.base)
                     media = {i.id: i for i in self._known()} | target.media
-                    plan = add_after(target.base, plan, media, {m: f for m in media if (f := self._analyzer.result(m))})
+                    plan = add_after(base, plan, media, {m: f for m in media if (f := self._analyzer.result(m))})
+                    plan = together(plan, mine if kit else there)
                 self._planned.emit(this, plan, told, "")
             else:
                 self._planned.emit(this, None, None, "Nothing would be left with these settings. Try Light, or switch Auto Cut off.")
@@ -757,7 +834,7 @@ class AutoEdit(QDialog):
         self.edited = self._target
         self.pages.setCurrentIndex(self.DONE)
         used = plan.media_ids()
-        self.finished_edit.emit(plan, [item for item in (self._own.items if self._own else []) if item.id in used])
+        self.finished_edit.emit(plan, [item for item in (*(self._own.items if self._own else ()), *(self._kit.items if self._kit else ())) if item.id in used])
 
     @property
     def told(self) -> str:

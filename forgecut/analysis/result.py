@@ -94,6 +94,36 @@ class Face(_Model):
     sure: float = 1
 
 
+class Writing(_Model):
+    """The words on the picture of a finished video, such as its subtitles. Only how they look, never what they say."""
+
+    share: float  # how much of the time they are there
+    x: float  # their middle, as shares of the picture
+    y: float
+    size: float  # the height of a line, compared with the height of the picture
+    wide: float  # how wide a line is, for a height of 1
+    changes: float  # how often other words come, in a minute
+    color: str
+    accent: str = ""  # another color that some words have
+
+
+class Seen(_Model):
+    """The style of a finished video, in numbers: see `style.py`."""
+
+    punches: float  # quick zooms in a minute
+    punch: float  # how much closer such a zoom is; 1 is none
+    slow: float  # the share of shots that slowly move closer or away
+    slow_strength: float
+    soft: dict[str, float]  # the share of the cuts that are not hard, by kind: crossfade, flash, fade_black, whip
+    light: float  # 0 to 1, as is contrast, saturation
+    contrast: float
+    saturation: float
+    warm: float  # -1 blue to 1 orange
+    grain: float
+    bars: float | None  # the shape of the picture between black bars
+    writing: Writing | None
+
+
 class Analysis(_Model):
     """A part is None until it was looked at. A file without sound never gets the sound parts."""
 
@@ -107,6 +137,7 @@ class Analysis(_Model):
     transcript: Transcript | None = None
     sung: Transcript | None = None  # the same for a song, which needs another way of listening
     lyrics: Lyrics | None = None  # the last ones that the user gave
+    seen: Seen | None = None  # only of a video whose style the user likes
     energy: tuple[float, ...] | None = None  # of a song, from 0 to 1, for every ENERGY_STEP
 
 

@@ -207,7 +207,7 @@ def _one_copy(homes: dict[str, str | None], layers: list[LayerEdit]) -> list[Lay
     """A part that was in the video twice can come together again, with the same zoom or sound in both. The one that was there stays."""
     same: dict[tuple, list[LayerEdit]] = {}
     for layer in layers:
-        if layer.type in ("zoom", "sound", "graphic", "overlay", "effect") and layer.clip_id:
+        if layer.type in ("zoom", "sound", "graphic", "overlay", "effect", "null", "camera") and layer.clip_id:
             same.setdefault((layer.type, layer.clip_id, layer.start, layer.end), []).append(layer)
     gone = set()
     for (_, owner, *_), copies in same.items():

@@ -8,12 +8,15 @@ only public videos work.
 import importlib
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from ..core.ffmpeg import find_tool
-from ..core.process import python_exe
+from ..core.paths import app_dir
+from ..core.process import program, python_exe
+from . import update
 
 BEST, AUDIO = "best", "audio"
 
@@ -43,9 +46,12 @@ class VideoInfo:
 
 
 def _yt_dlp(*args: str) -> list[str]:
-    # "-I" keeps Python from loading files that happen to be in the download folder.
-    return [python_exe(), "-I", "-X", "utf8", "-u", "-m", "yt_dlp", "--ignore-config", "--no-cache-dir", "--no-playlist",
-            "--no-colors", "--socket-timeout", "20", *args]
+    engine = ["--js-runtimes", f"deno:{app_dir() / 'tools' / 'deno.exe'}"] if _packaged() else []  # else it finds the one that pip installed
+    return program("yt_dlp", "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-colors", "--socket-timeout", "20", *engine, *args, alone=True)
+
+
+def _packaged() -> bool:
+    return bool(getattr(sys, "frozen", False))
 
 
 def info_command(url: str) -> list[str]:
@@ -74,15 +80,19 @@ def download_command(url: str, quality: str) -> list[str]:
 
 
 def update_command() -> list[str]:
+    if _packaged():  # there is no pip
+        return program("forgecut.downloader.update")
     return [python_exe(), "-I", "-m", "pip", "install", "--quiet", "--upgrade", "--no-cache-dir", "--disable-pip-version-check", "yt-dlp[default,deno]"]
 
 
 def installed_version() -> str:
     importlib.invalidate_caches()  # it may just have been updated
     try:
-        return version("yt-dlp")
+        ours = version("yt-dlp")
     except PackageNotFoundError:
-        return "not installed"
+        ours = "not installed"
+    newer = update.newest(ours) if _packaged() else None
+    return newer.version if newer else ours
 
 
 # Output

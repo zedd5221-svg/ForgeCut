@@ -368,10 +368,18 @@ def paste(plan: EditPlan, copies: list[Copied], to: int) -> tuple[EditPlan, list
     for copy in copies:
         clip = copy.clip.model_copy(update={"id": new_id(), "made_by": MadeBy.MANUAL, "agent": None, "reason": "", "locked": False})
         clips.append(clip)
-        layers += [layer.model_copy(update={"id": new_id(), "clip_id": clip.id}) for layer in copy.layers]
+        names = {layer.id: new_id() for layer in copy.layers}
+        layers += [retied(layer, names).model_copy(update={"id": names[layer.id], "clip_id": clip.id}) for layer in copy.layers]
     places = [n for n, edit in enumerate(plan.video) if plays(edit)]
     at = places[to] if to < len(places) else len(plan.video)
     return plan.changed(video=(*plan.video[:at], *clips, *plan.video[at:]), layers=(*plan.layers, *layers)), [clip.id for clip in clips]
+
+
+def retied(layer: LayerEdit, names: dict[str, str]) -> LayerEdit:
+    """A copy follows the copy of its null, when that was copied too. `names` are the new ids by the old ones."""
+    if layer.follows is None or layer.follows.id not in names:
+        return layer
+    return layer.model_copy(update={"follows": layer.follows.model_copy(update={"id": names[layer.follows.id]})})
 
 
 def duplicate(plan: EditPlan, ids: Iterable[str]) -> tuple[EditPlan, list[str]]:

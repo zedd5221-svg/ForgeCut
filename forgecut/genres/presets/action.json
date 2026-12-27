@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "id": "action",
+  "name": "Action",
+  "about": "Hard hits, dark colors and shots that get shorter and shorter",
+  "group": "film",
+  "sample": [
+    "stage",
+    "chase"
+  ],
+  "cutting": {
+    "strength": "aggressive",
+    "shots": 1.8,
+    "ending": 0.55
+  },
+  "zooms": {
+    "words": true,
+    "action": true,
+    "slow": "never",
+    "strength": 1.32,
+    "every": 2.8
+  },
+  "transitions": {
+    "kinds": {
+      "whip": 0.3,
+      "shake": 0.25,
+      "zoom_in": 0.25,
+      "flash": 0.1,
+      "burn": 0.1
+    },
+    "share": 0.7,
+    "every": 2.6,
+    "length": 0.3,
+    "opening": "fade_black",
+    "closing": "fade_black",
+    "edge_length": 0.6
+  },
+  "effects": {
+    "kinds": {
+      "impact": 0.35,
+      "shake": 0.25,
+      "embers": 0.2,
+      "speed_lines": 0.2
+    },
+    "every": 4.5
+  },
+  "colors": {
+    "look": "teal_orange",
+    "intensity": 0.9,
+    "brightness": -0.04,
+    "contrast": 0.22,
+    "vignette": 0.25,
+    "grain": 0.12
+  },
+  "captions": {
+    "style": "bold_reel",
+    "share": 0.6
+  },
+  "music": {
+    "moods": [
+      "action",
+      "epic",
+      "trailer",
+      "chase",
+      "drums",
+      "hybrid",
+      "intense",
+      "battle",
+      "war"
+    ],
+    "volume": 0.42,
+    "duck": 0.55
+  },
+  "sounds": {
+    "volume": 0.55,
+    "every": 2.6
+  },
+  "suits": {
+    "speech": -0.5,
+    "motion": 0.9,
+    "faces": 0,
+    "scenes": 0.4,
+    "words": [
+      "run",
+      "fight",
+      "fire",
+      "chase",
+      "explosion",
+      "danger",
+      "car",
+      "police",
+      "fast",
+      "takbo",
+      "away",
+      "sunog",
+      "putok",
+      "habol"
+    ],
+    "why": "hard hits and dark colors make it feel like a chase"
+  }
+}

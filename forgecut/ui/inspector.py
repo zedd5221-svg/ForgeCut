@@ -18,6 +18,7 @@ from .effect_pages import BarsPage, CleanupPage, ColorPage, EffectPage, FramePag
 from .fields import Field, Section
 from .node_page import NodePage
 from .page import Page
+from .room_pages import CameraPage, NullPage
 from .subtitles import Choice, LineBox, Look, TimeBox
 from .icons import icon
 from .widgets import Button, Empty, clock, file_size, label
@@ -290,7 +291,7 @@ class MixedPage(Page):
 
 
 class Inspector(QStackedWidget):
-    EMPTY, FACTS, CLIP, CAPTION, CUT, MIXED, ZOOM, FRAME, SOUND, CLEANUP, TRANSITION, COLOR, BARS, GRAPHIC, OVERLAY, EFFECT, BOX = range(17)
+    EMPTY, FACTS, CLIP, CAPTION, CUT, MIXED, ZOOM, FRAME, SOUND, CLEANUP, TRANSITION, COLOR, BARS, GRAPHIC, OVERLAY, EFFECT, BOX, NULL, CAMERA = range(19)
 
     def __init__(self, commands: Commands):
         super().__init__()
@@ -306,8 +307,9 @@ class Inspector(QStackedWidget):
         self.zoom, self.frame, self.sound, self.cleanup = ZoomPage(commands), FramePage(commands), SoundPage(commands), CleanupPage(commands)
         self.transition, self.color, self.bars, self.graphic = TransitionPage(commands), ColorPage(commands), BarsPage(commands), GraphicPage(commands)
         self.over, self.effect, self.box = OverlayPage(commands), EffectPage(commands), NodePage(commands)
+        self.null, self.camera = NullPage(commands), CameraPage(commands)
         self.addWidget(Empty("sliders", "Nothing selected", "Select a file to see its details."))
-        for page in (self._facts, self.clip, self.caption, self.cut, self.mixed, self.zoom, self.frame, self.sound, self.cleanup, self.transition, self.color, self.bars, self.graphic, self.over, self.effect, self.box):
+        for page in (self._facts, self.clip, self.caption, self.cut, self.mixed, self.zoom, self.frame, self.sound, self.cleanup, self.transition, self.color, self.bars, self.graphic, self.over, self.effect, self.box, self.null, self.camera):
             self.addWidget(scrolled(page))
         commands.editor.selection_changed.connect(self.refresh)
         commands.node_changed.connect(self.refresh)
@@ -369,6 +371,12 @@ class Inspector(QStackedWidget):
         if kinds == {"overlay"}:
             self.over.show_overlays(plan, chosen, media)
             return self.OVERLAY
+        if kinds == {"null"}:
+            self.null.show_nulls(plan, chosen)
+            return self.NULL
+        if kinds == {"camera"}:
+            self.camera.show_cameras(plan, chosen)
+            return self.CAMERA
         if kinds == {"effect"} and (fused := self._do.fusion) and (box := fused.settings.comp.node(self._do.node)):
             self.box.show_box(fused, box, media)
             return self.BOX

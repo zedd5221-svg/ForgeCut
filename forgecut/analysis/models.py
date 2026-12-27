@@ -7,6 +7,7 @@ is pinned to an exact version and checked, so everyone gets the same files.
 import importlib.util
 import logging
 import shutil
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..core.fetch import Damaged, fetch
-from ..core.paths import models_dir
+from ..core.paths import app_dir, models_dir
 from ..core.pc import GB, PC
 
 SMALL_FILES = ("config.json", "tokenizer.json")
@@ -81,7 +82,10 @@ def find_model(model_id: str) -> SpeechModel | None:
 
 
 def gpu_folders() -> list[Path]:
-    """Where NVIDIA's own libraries are, when they were installed (requirements-gpu.txt)."""
+    """Where NVIDIA's own libraries are, when they were installed (requirements-gpu.txt). Beside the packaged app they are in the folder `gpu`."""
+    if getattr(sys, "frozen", False):
+        folder = app_dir() / "gpu"
+        return [folder] if any(folder.glob("cublas64_*.dll")) and any(folder.glob("cudnn64_*.dll")) else []
     found = []
     for name in ("nvidia.cublas", "nvidia.cudnn"):
         try:

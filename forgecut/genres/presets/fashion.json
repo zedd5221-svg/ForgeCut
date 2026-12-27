@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "id": "fashion",
+  "name": "Fashion / Beauty",
+  "about": "Clean and bright, with quick poses and a little sparkle",
+  "group": "topic",
+  "sample": [
+    "product",
+    "runway"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "shots": 1.8,
+    "ending": 1
+  },
+  "zooms": {
+    "words": false,
+    "slow": "always",
+    "slow_strength": 1.08,
+    "every": 4
+  },
+  "transitions": {
+    "kinds": {
+      "reveal": 0.35,
+      "split": 0.25,
+      "crossfade": 0.25,
+      "flash": 0.15
+    },
+    "share": 0.6,
+    "every": 3,
+    "length": 0.35
+  },
+  "effects": {
+    "kinds": {
+      "sparkle": 0.45,
+      "bokeh": 0.3,
+      "prism": 0.25
+    },
+    "every": 9,
+    "strength": 0.8,
+    "whole": {
+      "glow": 0.2
+    }
+  },
+  "colors": {
+    "look": "none",
+    "brightness": 0.07,
+    "contrast": 0.04,
+    "saturation": -0.06,
+    "temperature": 0.05
+  },
+  "captions": {
+    "style": "simple",
+    "size": 0.95
+  },
+  "music": {
+    "moods": [
+      "fashion",
+      "runway",
+      "house",
+      "chic",
+      "elegant",
+      "lounge",
+      "glam",
+      "pop"
+    ],
+    "volume": 0.38,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.25,
+    "every": 6
+  },
+  "suits": {
+    "speech": -0.2,
+    "motion": 0,
+    "faces": 0.7,
+    "scenes": 0.3,
+    "words": [
+      "outfit",
+      "dress",
+      "style",
+      "makeup",
+      "skin",
+      "lipstick",
+      "wear",
+      "shoes",
+      "hair",
+      "bag",
+      "suot",
+      "damit",
+      "buhok",
+      "balat",
+      "ganda"
+    ],
+    "why": "clean light and quick poses show every look"
+  }
+}

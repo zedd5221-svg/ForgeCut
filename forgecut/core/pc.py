@@ -1,5 +1,6 @@
 """What this PC can do. Reads Windows' own lists, so it takes no time."""
 
+import ctypes
 import sys
 from dataclasses import dataclass
 
@@ -47,6 +48,25 @@ def preview_for(pc: PC) -> str:
     if pc.memory >= 15 * GB and pc.cores >= 6 and strong_card:
         return "1080"
     return "720" if pc.memory >= 7 * GB and pc.cores >= 4 else "540"
+
+
+NO_MEMORY = "There is too little memory left on this PC. Close some other programs (games and browsers use the most), then try again."
+_SIGNS = ("cannot allocate", "insufficient memory", "out of memory", "outofmemory", "paging file", "generic error in an external library")
+
+
+def short_of_memory(error: BaseException | None = None) -> bool:
+    """Whether something failed, as far as can be told, because other programs use the memory. FFmpeg and Qt only say that they could not do it."""
+    return isinstance(error, MemoryError) or any(sign in str(error).lower() for sign in _SIGNS) or 0 < _memory_left() < 0.6 * GB
+
+
+def _memory_left() -> int:
+    """What Windows can still give, with its page file. 0 when it doesn't say."""
+
+    class Status(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong), *((name, ctypes.c_ulonglong) for name in ("all", "free", "all_with_file", "free_with_file", "virtual", "free_virtual", "more"))]
+
+    now = Status(size=ctypes.sizeof(Status))
+    return now.free_with_file if sys.platform == "win32" and ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(now)) else 0
 
 
 def _cards() -> tuple[Card, ...]:

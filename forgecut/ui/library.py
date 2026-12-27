@@ -458,6 +458,7 @@ class Library(Panel):
     add_clicked = Signal(object)  # MediaItem, to put on the timeline
     coding_clicked = Signal(object)  # MediaItem, a song whose words are typed as code
     documentary_clicked = Signal(object)  # MediaItem, a video or sound with speech
+    shorts_clicked = Signal(object)  # MediaItem, a long video
     over_clicked = Signal(object)  # MediaItem, to show over the video
     remove_clicked = Signal(object)  # MediaItem
     put_clicked = Signal(object)  # Thing, to use in the edit
@@ -1040,6 +1041,8 @@ class Library(Panel):
                 menu.addAction("Show over the video", lambda: (self.over_clicked if item.flat else self.add_clicked).emit(item))
             if item.plays:
                 menu.addAction("Analyze", lambda: self.analyze_clicked.emit(item))
+            if item.kind == "video":
+                menu.addAction("Make shorts of this…", lambda: self.shorts_clicked.emit(item))
             if item.plays and item.has_audio:
                 menu.addAction("Make a documentary of this…", lambda: self.documentary_clicked.emit(item))
                 menu.addAction("Make a coding edit of this song…", lambda: self.coding_clicked.emit(item))

@@ -34,7 +34,7 @@ class AgentRow(QFrame):
     def __init__(self, agent: Agent, follow: Callable[[bool], None]):
         super().__init__()
         self.setObjectName("agent")
-        self.agent = agent
+        self.agent, self.finished = agent, False
         self.name = label(NAMES[agent], "cardTitle")
         self.count = label(name="muted")
         self.task = OneLine("muted", Qt.TextElideMode.ElideRight)
@@ -76,6 +76,7 @@ class AgentRow(QFrame):
             self.task.setText(task)
         self.bar.setMaximum(1000 if worker.total or worker.state == "done" else 0)  # without an end while nobody knows it
         self.bar.setValue(round(1000 * worker.done / worker.total) if worker.total else 1000)
+        self.finished = worker.state == "done"
         self.follow.setChecked(followed)
         self.follow.setIcon(icon("follow", theme.ACCENT if followed else theme.MUTED))
 
@@ -118,9 +119,9 @@ class ActivityPanel(Panel):
         column.setSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(6)
-        for button in (self.pause, self.stop, self.skip):
+        for button, share in ((self.pause, 8), (self.stop, 7), (self.skip, 7)):
             button.setProperty("narrow", True)
-            row.addWidget(button, 1)
+            row.addWidget(button, share)
         column.addLayout(row)
         self.speeds = QButtonGroup(self)
         row = QHBoxLayout()
@@ -132,7 +133,10 @@ class ActivityPanel(Panel):
             self.speeds.addButton(button, number)
             row.addWidget(button, 1)
         self.speeds.idClicked.connect(lambda number: live.set_speed(SPEEDS[number]))
-        column.addLayout(row)
+        self._speeds = QWidget()
+        row.setContentsMargins(0, 0, 0, 0)
+        self._speeds.setLayout(row)
+        column.addWidget(self._speeds)
 
         self._rows: dict[Agent, AgentRow] = {}
         self._fits: tuple = ()  # what the room was measured for
@@ -204,26 +208,34 @@ class ActivityPanel(Panel):
         self._fit()
 
     def _fit(self) -> None:
-        """With little room the agents get one line each, and then the list goes. When they are finished and
-        that is not enough, the list of what they did says more than the agents. Nothing is squeezed."""
-        now = (self.size(), tuple(self._rows), self.controls.isHidden(), self.after.isHidden(), self.status.text())
+        """With little room the agents get one line each, then the list goes, then the speeds, and then the agents that are ready.
+        When all are finished and that is not enough, the list of what they did says more than the agents. Nothing is squeezed."""
+        now = (self.size(), tuple((a, r.finished) for a, r in self._rows.items()), self.controls.isHidden(), self.after.isHidden(), self.status.text())
         if now == self._fits:
             return
         self._fits = now
-        ways = [(True, True, True), (True, False, True), (True, False, False)]
-        if not self.after.isHidden():
-            ways += [(False, False, True), (False, False, False)]
-        for agents, task, log in ways:
+        ways = [(True, True, True, True), (True, False, True, True), (True, False, False, True)]
+        ways += [(True, False, False, False)] if self.after.isHidden() else [(False, False, True, True), (False, False, False, True)]
+        for agents, task, log, speeds in ways:
             for row in self._rows.values():
                 row.setVisible(agents)
                 row.task.setVisible(task)
                 row.updateGeometry()
             self.log.setVisible(log)
+            self._speeds.setVisible(speeds)
             self._room.changeSize(0, 0, vData=QSizePolicy.Policy.Minimum if log else QSizePolicy.Policy.Expanding)
-            self.body.invalidate()
-            self.body.activate()
-            if self.body.minimumHeightForWidth(self.width()) <= self.height():  # with all the lines of the text
-                break
+            if self._has_room():
+                return
+        for row in sorted(self._rows.values(), key=lambda r: not r.finished)[:-1]:  # one always stays
+            row.hide()
+            if self._has_room():
+                return
+
+    def _has_room(self) -> bool:
+        self.controls.updateGeometry()
+        self.body.invalidate()
+        self.body.activate()
+        return self.body.minimumHeightForWidth(self.width()) <= self.height()  # with all the lines of the text
 
     def _status(self) -> str:
         live, run = self._live, self._live.run

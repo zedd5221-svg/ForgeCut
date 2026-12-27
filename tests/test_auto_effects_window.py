@@ -364,7 +364,7 @@ def test_every_menu_opens(studio):
         assert any(a.text().startswith("Delete") for a in menu.actions())
     menu = QMenu()
     studio.timeline.fill_add_menu(menu)
-    assert [a.text() for a in menu.actions() if a.text()] == ["Zoom", "Effect", "Title", "Motion graphic", "3D", "Part of a documentary", "Fusion effect", "Zoom and turn by hand (X, Y, Z)", "Transition", "Paper graphic", "Picture or clip", "Color look", "Black bars, 2.39:1", "Subtitle", "Music", "Sound effect", "Clean up the sound"]
+    assert [a.text() for a in menu.actions() if a.text()] == ["Zoom", "Effect", "Shape", "Title", "Motion graphic", "3D", "Part of a documentary", "Fusion effect", "Zoom and turn by hand (X, Y, Z)", "Camera", "Null for the selected layer", "Transition", "Paper graphic", "Picture or clip", "Color look", "Black bars, 2.39:1", "Subtitle", "Music", "Sound effect", "Clean up the sound"]
     canvas.viewport().grab()
     pause(0.05)
 

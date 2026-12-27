@@ -8,12 +8,12 @@ from collections.abc import Iterable
 from pydantic import Field, model_validator
 
 from .curves import in_source, shifted
-from .edits import Copied, copied, paste
+from .edits import Copied, copied, paste, retied
 from .effects import SHORTEST, _with_clip, add, zoom_at
 from .schema import WHOLE, Clip, EditPlan, LayerEdit, MadeBy, Model, Moving, new_id
 from .timing import Arrangement, plays, span
 
-CAN_STAY = ("zoom", "effect", "graphic", "overlay", "sound", "music")  # the other layers mean nothing without their edit
+CAN_STAY = ("zoom", "effect", "graphic", "overlay", "null", "camera", "sound", "music")  # the other layers mean nothing without their edit
 FRESH = {"made_by": MadeBy.MANUAL, "agent": None, "reason": "", "locked": True, "enabled": True}
 
 
@@ -71,12 +71,12 @@ def take(plan: EditPlan, ids: Iterable[str]) -> Piece | None:
     if not there:
         return None
     starts = [at[0] for at, layer in there if layer.end < WHOLE]
-    first, kept = min(starts, default=0.0), []
+    first, kept, names = min(starts, default=0.0), [], {layer.id: new_id() for _, layer in there}
     for (start, end), layer in there:
         whole = layer.end >= WHOLE
         long = end - start if layer.type == "zoom" or whole else layer.end - layer.start  # also the part after the end of the video
         settings = shifted(layer.settings, -layer.start) if in_source(layer) else layer.settings
-        alone = layer.model_copy(update={"id": new_id(), "clip_id": None, "start": 0.0, "end": WHOLE if whole else long, "settings": settings})
+        alone = retied(layer, names).model_copy(update={"id": names[layer.id], "clip_id": None, "start": 0.0, "end": WHOLE if whole else long, "settings": settings})
         kept.append(KeptLayer(layer=alone, after=0.0 if whole else max(0.0, start - first), long=max(0.01, long), whole=whole))
     return Piece(layers=tuple(kept))
 
@@ -85,7 +85,7 @@ def put(plan: EditPlan, piece: Piece, at: float, to: int) -> tuple[EditPlan, lis
     """Its clips before the clip with number `to`, or its layers from the moment `at` of the finished video. Also gives the new ids."""
     if piece.clips:
         return paste(plan, [Copied(c.clip, c.layers) for c in piece.clips], to)
-    order, new = Arrangement(plan), []
+    order, new, names = Arrangement(plan), [], {}
     if not order.clips:
         return plan, []
     at = min(max(0.0, at), max(0.0, order.length - min(SHORTEST, order.length)))
@@ -93,7 +93,12 @@ def put(plan: EditPlan, piece: Piece, at: float, to: int) -> tuple[EditPlan, lis
         if (made := _put_layer(plan, one, at + one.after)) is not None:
             plan, layer_id = made
             new.append(layer_id)
-    return plan, new
+            names[one.layer.id] = layer_id
+    of = {one.layer.id: one.layer for one in piece.layers}
+    more = {names[i]: {"follows": retied(l, names).follows, "flat": l.flat} for i, l in of.items() if i in names and (l.follows or l.flat)}
+    there = {l.id for l in plan.layers}
+    more = {i: c | ({"follows": None} if c["follows"] and c["follows"].id not in there else {}) for i, c in more.items()}  # its null was not taken along
+    return (plan.changed(layers=tuple(l.model_copy(update=more[l.id]) if l.id in more else l for l in plan.layers)) if more else plan), new
 
 
 def _put_layer(plan: EditPlan, one: KeptLayer, at: float) -> tuple[EditPlan, str] | None:

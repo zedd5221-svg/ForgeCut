@@ -101,6 +101,23 @@ def test_a_stand_in_and_every_field_of_it(shop):
     assert {(l.settings.enter, l.settings.size, l.settings.color) for l in overs(shop)} == {("fade", 0.6, "#FF8800")}
 
 
+def test_the_green_screen_of_a_picture(shop):
+    page, photo = shop.side.inspector.over, named(shop, "beach")
+    shop.commands.add_overlay()
+    page.replace.isVisibleTo(page) and shop.commands.replace_overlays([overs(shop)[0].id], photo)
+    assert page.ground.isVisibleTo(page) and not page.key_color.isVisibleTo(page)
+    page.key.click()
+    now = overs(shop)[0].settings
+    assert now.key and page.key_color.isVisibleTo(page) and page.fields["key_amount"].isVisibleTo(page) and shop.editor.undo_label == "take out the background"
+    page.key_color.picked.emit("#112233")
+    page.fields["key_amount"].changed.emit(0.8)
+    assert (overs(shop)[0].settings.key_color, overs(shop)[0].settings.key_amount) == ("#112233", 0.8)
+    page.key.click()
+    assert not overs(shop)[0].settings.key
+    shop.commands.stand_in([overs(shop)[0].id])
+    assert not page.ground.isVisibleTo(page)
+
+
 def test_choose_a_file_for_a_stand_in(shop, pictures, monkeypatch):  # noqa: F811
     """The same thing is said twice: one file is enough for both."""
     plan = shop.project.plan

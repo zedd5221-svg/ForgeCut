@@ -10,7 +10,7 @@ reads and resizes the picture, and geometry.py puts it in its place in every fra
 
 import math
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..plan.schema import Format, LayerEdit
@@ -88,6 +88,14 @@ def parts_of(arrangement: Arrangement, media: dict[str, MediaItem], shape: Forma
             shot = shot_of(clip, item, shape, owned, tracks.effects.hidden)
             parts.append(Part(item, source_time(clip, a, fps), clip.edit.end, clip.settings.speed, b - a, shot, tracks.video.hidden or item.kind == "audio", clip=clip, at=a))
     return parts
+
+
+def cut_down(part: Part, first: int, last: int) -> Part | None:
+    """Only what is shown from this frame of the finished video until that one."""
+    a, b = max(part.at, first), min(part.at + part.frames, last)
+    if b <= a:
+        return None
+    return part if (a, b) == (part.at, part.at + part.frames) else replace(part, first=part.moment(a - part.at) if a > part.at else part.first, frames=b - a, at=a)
 
 
 def beside(look: Look, passing: Passing, media: dict[str, MediaItem], shape: Format) -> list[tuple[int, Part]]:

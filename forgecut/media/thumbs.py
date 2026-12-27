@@ -16,13 +16,17 @@ from .probe import picture_reader
 log = logging.getLogger(__name__)
 
 
+def thumb_file(item: MediaItem) -> Path:
+    """Where its small picture is, once it is made."""
+    return thumbs_dir() / f"{hashlib.sha1(f'{item.path}|{item.size}|{item.modified}'.encode()).hexdigest()}.png"
+
+
 def make_thumb(item: MediaItem) -> Path | None:
     """The picture's path, or None if one can't be made. Slow the first time only."""
-    key = hashlib.sha1(f"{item.path}|{item.size}|{item.modified}".encode()).hexdigest()
-    out = thumbs_dir() / f"{key}.png"
+    out = thumb_file(item)
     if out.is_file():
         return out
-    draft = out.with_name(f"{key}.{item.id}.part.png")
+    draft = out.with_name(f"{out.stem}.{item.id}.part.png")
     try:
         if item.kind == "image":
             _shrink(item, draft)

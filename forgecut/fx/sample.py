@@ -14,12 +14,13 @@ from ..render.look import _passing
 from .draw import Struck, on_picture
 from .kinds import KINDS, defaults
 from .passing import KINDS as PASSINGS
+from .tools import bgr
 
 SCENES = {
     "glitch": "street", "light": "stage", "camera": "cafe", "blur": "street", "lens": "cafe", "art": "cafe", "color": "sea", "weather": "forest", "frame": "cafe", "person": "studio",
-    "title": "sea", "graphic": "street", "space": "stage", "story": "street",
+    "studio": "cafe", "title": "sea", "shape": "sea", "graphic": "street", "space": "stage", "story": "street",
 }  # fmt: skip
-OTHER = {"butterflies": "hills", "leaves": "hills", "rain": "street", "snow": "hills", "sun_rays": "hills"}
+OTHER = {"glass": "street", "butterflies": "hills", "leaves": "hills", "rain": "street", "snow": "hills", "sun_rays": "hills"}
 PAIRS = {"fade": ("cafe", "sea"), "move": ("street", "hills"), "shape": ("sea", "stage"), "camera": ("hills", "street"), "light": ("stage", "cafe")}
 STILL = {"zoom": 1.0, "move_x": 0.0, "move_y": 0.0, "angle": 0.0, "tilt_x": 0.0, "tilt_y": 0.0, "curves": ()}
 MOVING = tuple(Curve(name=name, marks=tuple(Mark(at=at, value=value) for at, value in marks)) for name, marks in {
@@ -59,7 +60,7 @@ def picture(settings: EffectSettings | TransitionSettings, t: float, wide: int =
     if one.needs_person:
         name = "studio"
         mask = _small(scene(name, 1 + t, only=lambda p, _: _speaker(p, 1 + t))[..., 3], wide)
-    base = cv2.cvtColor(_small(scene(name, 1 + t), wide), cv2.COLOR_BGRA2BGR)
+    base = cv2.cvtColor(_small(scene(name, 1 + t), wide), cv2.COLOR_BGRA2BGR) if settings.kind != "green_screen" else _green_wall(t, wide, round(wide * HIGH / WIDE), settings.color)
     if one.needs_motion and not plain:  # as if the camera turned quickly
         motion = np.zeros((*base.shape[:2], 2), np.float32)
         motion[..., 0] = 0.09 * wide * math.cos(t * 2 * math.pi / long)
@@ -73,15 +74,20 @@ def _films(comp: Comp, t: float, wide: int, high: int) -> dict[str, np.ndarray]:
     if not boxes:
         return {}
     if any(n.kind == "key" for n in comp.nodes):
-        made = cv2.resize(scene("studio", 1 + t, only=lambda p, _: _speaker(p, 1 + t)), (wide, high), interpolation=cv2.INTER_AREA)
-        there, green = made[..., 3:].astype(np.float32) / 255, np.float32((48, 192, 0))
-        colors = (made[..., :3] + green * (1 - there)).clip(0, 255).astype(np.uint8)  # it is painted with its colors already as weak as it is thin
+        colors = _green_wall(t, wide, high, "#00C030")
     else:
         colors = np.zeros((high, wide, 3), np.uint8)
         for kind, more in (("smoke", {"strength": 0.7, "color": "#C08050", "color2": "#402010"}), ("embers", {"strength": 1, "amount": 0.9, "size": 0.8})):
             colors = on_picture(colors, Struck(EffectSettings.model_validate(defaults(kind) | more), 1 + t, 3))
     film = cv2.cvtColor(colors, cv2.COLOR_BGR2BGRA)
     return {f"/{n.id}": film for n in boxes}
+
+
+def _green_wall(t: float, wide: int, high: int, color: str) -> np.ndarray:
+    """Someone before a wall in this color."""
+    made = cv2.resize(scene("studio", 1 + t, only=lambda p, _: _speaker(p, 1 + t)), (wide, high), interpolation=cv2.INTER_AREA)
+    there = made[..., 3:].astype(np.float32) / 255
+    return (made[..., :3] + np.float32(bgr(color)) * (1 - there)).clip(0, 255).astype(np.uint8)  # it is painted with its colors already as weak as it is thin
 
 
 def _solid(picture: np.ndarray) -> np.ndarray:

@@ -57,6 +57,16 @@ def documentaries_dir() -> Path:
     return _made(data_dir() / "documentaries")
 
 
+def brand_dir() -> Path:
+    """The logo, the intro and the outro of the user, and how they are used."""
+    return _made(data_dir() / "brand")
+
+
+def styles_dir() -> Path:
+    """Style templates that the user saved."""
+    return _made(data_dir() / "styles")
+
+
 def effects_dir() -> Path:
     """Effects and transitions that the user saved."""
     return _made(data_dir() / "effects")

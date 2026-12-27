@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from forgecut.media.probe import probe
+from forgecut.plan.schema import Clip, EditPlan
 from forgecut.ui import export as export_module
 from forgecut.ui.dictionary import read_rules
 from forgecut.ui.main_window import MainWindow
@@ -134,6 +135,14 @@ def test_nothing_selected_or_a_missing_file(window, ready):  # noqa: F811
     ready.export()
     assert "nothing to export" in ready.library.notice.text()
     assert item.path.is_file()
+
+
+def test_a_clip_of_a_file_that_is_gone(ready):  # noqa: F811
+    """A project that was damaged: Auto Edit says so, and nothing else happens."""
+    plan = EditPlan(video=(Clip(media_id="gone", start=0, end=2), Clip(media_id=ready.item.id, start=0, end=2)))
+    ready.editor.apply(plan, "test")
+    ready.open_auto_edit()
+    assert "not in the project any more" in ready.library.notice.text() and not ready.auto.isVisible() and ready.project.plan == plan
 
 
 # The preview of the edit

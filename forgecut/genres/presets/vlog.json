@@ -3,6 +3,7 @@
   "id": "vlog",
   "name": "Vlog",
   "about": "Everyday life: easy cuts, warm and friendly",
+  "group": "social",
   "sample": [
     "street",
     "cafe"

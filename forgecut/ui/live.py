@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from ..core.settings import Settings
 from ..live.run import INSTANT, SPEEDS, Entry, Run, Worker
-from ..live.steps import Genre, Layers, Look, Shape, Spot, Step
+from ..live.steps import Genre, Layers, Look, Shape, Spot, Step, Tune
 from ..plan.schema import Agent, EditPlan
 from ..plan.timing import Arrangement
 from ..project.editor import Editor
@@ -170,15 +170,16 @@ class LiveView(QObject):
     def busy(self) -> bool:
         return self.run is not None and not self.run.finished
 
-    def carry_out(self, before: EditPlan, after: EditPlan, label: str, done: Callable[[Run], None]) -> None:
-        """The agents turn `before` into `after`, as one step that can be undone. The edit may have been changed since `before`."""
+    def carry_out(self, before: EditPlan, after: EditPlan, label: str, done: Callable[[Run], None], follow: Agent = Agent.CUTTER) -> None:
+        """The agents turn `before` into `after`, as one step that can be undone. The edit may have been changed since `before`.
+        The preview shows what `follow` does."""
         self.finish()
         self.think("")
         self._done, self.check, self.checking = done, None, False
         self.editor.begin(label, self._undo)
         self.run = Run(before, after, lambda: self.editor.plan, self._set, speed=self.speed if self.on else INSTANT)
         agents = [w.agent for w in self.run.workers]
-        self.follow = Agent.CUTTER if Agent.CUTTER in agents else agents[0] if agents else None
+        self.follow = follow if follow in agents else agents[0] if agents else None
         self._fresh = True
         self._begin(self.run)
 
@@ -376,4 +377,9 @@ class LiveView(QObject):
 
 def is_look(step: Step) -> bool:
     """It changes how all subtitles or the whole picture look, not one thing on the timeline."""
-    return isinstance(step, (Shape, Genre)) or (isinstance(step, Layers) and step.text.startswith("Changing the look"))
+    return in_picture(step) or (isinstance(step, Layers) and step.text.startswith("Changing the look"))
+
+
+def in_picture(step: Step) -> bool:
+    """It is seen best in the picture, so the cursor goes there."""
+    return isinstance(step, (Shape, Genre)) or (isinstance(step, Tune) and not step.typed)

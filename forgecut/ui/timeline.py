@@ -20,6 +20,7 @@ from ..fx import GROUPS, KINDS as EFFECTS
 from ..fx.kinds import DRAWN
 from ..fx.passing import GROUPS as PASSING_GROUPS, KINDS as PASSINGS
 from ..plan.describe import GRAPHICS, KINDS_ONE, LOOKS, layer_text
+from ..plan.cameras import MOVES as CAMERA_MOVES, NULLS
 from ..plan.effects import place
 from ..plan.schema import TRACK_OF, WITH_FILE, EditPlan, LayerEdit
 from ..plan.timing import Arrangement, Placed, span
@@ -30,6 +31,7 @@ from .commands import HEARD, LONG_SOUND, TRACK_NAMES, Commands
 from .fields import diamond
 from .fusion import fill_ready
 from .icons import icon
+from .shapes import fill_shapes
 from .widgets import MEDIA_TYPE, Button, Empty, OneLine, Panel, clock, dragged, dragged_kinds
 
 LEFT = 14  # pixels before the first clip
@@ -41,9 +43,9 @@ MARK = 9  # width of a removed part
 MOST_ZOOM = 600.0  # pixels for a second
 BAND = 6  # height of the framing under the zooms, and of the black bars under the colors
 BANDS = ("reframe", "bars")
-LANED = ("fx", "overlays")  # what plays at the same time is put under each other
+LANED = ("fx", "overlays", "room")  # what plays at the same time is put under each other
 LANES = 4
-HELD = ("zoom", "transition", "effect", "graphic", "overlay", "color", "bars", "music", "sound")  # these have edges to drag
+HELD = ("zoom", "transition", "effect", "graphic", "overlay", "color", "bars", "null", "camera", "music", "sound")  # these have edges to drag
 ALWAYS = ("video", "subtitles", "voice")  # the other rows are only there when something is on them
 
 
@@ -966,10 +968,15 @@ class Canvas(QAbstractScrollArea):
                     else:
                         menu.addAction("Combine in Fusion", lambda: do.combine(all_ids))
                     menu.addAction("Only for a moment" if whole else "Over the whole video", lambda: do.spread_effect(hit.ids, not whole))
+            elif layer.type in ("null", "camera"):
+                whole = layer.clip_id is None
+                menu.addAction("Only for a moment" if whole else "Over the whole video", lambda: do.spread_effect(hit.ids, not whole))
             elif layer.type == "overlay":
                 menu.addAction("Choose a picture or clip…" if layer.settings.stand_in else "Choose another file…", lambda: do.file_wanted.emit(hit.ids))
                 if not layer.settings.stand_in:
                     menu.addAction("Use the stand-in again", lambda: do.stand_in(hit.ids))
+            if followers := do.can_follow(do.editor.selected or hit.ids):
+                fill_follow(menu.addMenu(icon("link", theme.MUTED), "Follow"), do, followers)
             menu.addAction("Delete\tDel", do.delete)
             self._common_actions(menu, hit)
         else:
@@ -1047,6 +1054,42 @@ def fill_overlays(menu: QMenu, commands: Commands) -> None:
         menu.addSeparator()
     menu.addAction("Choose a file…", lambda: commands.file_wanted.emit(()))
     menu.addAction("Stand-in for what is said here", commands.add_overlay)
+
+
+def fill_camera(menu: QMenu, commands: Commands) -> None:
+    """The ready-made moves. Each can be changed afterwards."""
+    menu.setToolTipsVisible(True)
+    for move in CAMERA_MOVES.values():
+        menu.addAction("Camera that stands still" if move.id == "free" else move.name, lambda m=move.id: commands.add_camera(m)).setToolTip(move.about)
+        if move.id == "free":
+            menu.addSeparator()
+    menu.addSeparator()
+    whole = menu.addMenu("Over the whole video")
+    for name in ("free", "push_in", "orbit", "handheld"):
+        whole.addAction(CAMERA_MOVES[name].name, lambda m=name: commands.add_camera(m, True))
+
+
+def fill_nulls(menu: QMenu, commands: Commands) -> None:
+    """When layers are selected, they follow the new null."""
+    menu.setToolTipsVisible(True)
+    for kind in NULLS.values():
+        menu.addAction(kind.name, lambda k=kind.id: commands.add_null(k)).setToolTip(kind.about)
+
+
+def nulls_title(commands: Commands) -> str:
+    chosen = len(commands.can_follow(commands.editor.selected))
+    return f"Null for the {f'{chosen} selected layers' if chosen > 1 else 'selected layer'}" if chosen else "Null"
+
+
+def fill_follow(menu: QMenu, commands: Commands, ids: list[str]) -> None:
+    """Which null these layers go along with."""
+    now = {l.follows.id if l.follows else None for l in commands.edits(ids)}
+    for null_id, name in ((None, "Nobody"), *commands.nulls(ids)):
+        action = menu.addAction(name.replace("&", "&&"), lambda n=null_id: commands.follow(ids, n))
+        action.setCheckable(True)
+        action.setChecked(now == {null_id})
+    menu.addSeparator()
+    fill_nulls(menu.addMenu(icon("null", theme.MUTED), "A new null"), commands)
 
 
 def fill_graphics(menu: QMenu, commands: Commands) -> None:
@@ -1195,7 +1238,7 @@ class Timeline(Panel):
             row.addWidget(button)
         self.add_menu = QMenu(self)
         self.add_menu.aboutToShow.connect(lambda: self.fill_add_menu(self.add_menu))
-        self.add_more = Button("Add", tip="Add a zoom, an effect, a transition, a picture, colors, music, a sound effect or a subtitle at the playhead")
+        self.add_more = Button("Add", tip="Add a zoom, an effect, a shape, a camera, a null, a transition, a picture, colors, music, a sound effect or a subtitle at the playhead")
         self.add_more.setMenu(self.add_menu)
         row.addWidget(self.add_more)
         row.addSpacing(8)
@@ -1241,10 +1284,13 @@ class Timeline(Panel):
         menu.clear()
         menu.addAction(icon("zoom", theme.MUTED), "Zoom", do.add_zoom)
         fill_effects(menu.addMenu(icon("fx", theme.MUTED), "Effect"), do)
+        fill_shapes(menu.addMenu(icon("shape", theme.MUTED), "Shape"), do)
         for group, picture, name in (("title", "title", "Title"), ("graphic", "motion", "Motion graphic"), ("space", "cube", "3D"), ("story", "map", "Part of a documentary")):
             fill_drawn(menu.addMenu(icon(picture, theme.MUTED), name), do, group)
         fill_fusion(menu.addMenu(icon("fusion", theme.MUTED), "Fusion effect"), do)
         menu.addAction(icon("ramp", theme.MUTED), "Zoom and turn by hand (X, Y, Z)", lambda: do.add_effect("transform"))
+        fill_camera(menu.addMenu(icon("camera", theme.MUTED), "Camera"), do)
+        fill_nulls(menu.addMenu(icon("null", theme.MUTED), nulls_title(do)), do)
         fill_transitions(menu.addMenu(icon("transition", theme.MUTED), "Transition"), do)
         fill_graphics(menu.addMenu(icon("graphic", theme.MUTED), "Paper graphic"), do)
         fill_overlays(menu.addMenu(icon("picture", theme.MUTED), "Picture or clip"), do)

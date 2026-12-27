@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ..core.ffmpeg import FFmpegError, run_tool
 from ..plan.schema import Format
+from .presets import with_quality
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ def pick_encoder(shape: Format, card: bool = True) -> Encoder:
     return PROCESSOR
 
 
-def encode_args(encoder: Encoder, shape: Format, sound: Path | None, captions: str | None, out: Path) -> list[str | Path]:
+def encode_args(encoder: Encoder, shape: Format, sound: Path | None, captions: str | None, out: Path, quality: str = "normal") -> list[str | Path]:
     """Reads the pictures from the standard input. `captions` is a plain file name in the folder FFmpeg
     runs in, because the full path of a Windows file can't be written safely inside a filter."""
     gop = str(round(shape.fps * 2))
@@ -51,7 +52,7 @@ def encode_args(encoder: Encoder, shape: Format, sound: Path | None, captions: s
         *(["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", sound] if sound else []),
         "-map", "0:v", *(["-map", "1:a"] if sound else []),
         *(["-vf", f"ass={captions}"] if captions else []),
-        "-c:v", encoder.id, *encoder.args, "-g", gop, "-pix_fmt", "yuv420p",
+        "-c:v", encoder.id, *with_quality(encoder.args, quality), "-g", gop, "-pix_fmt", "yuv420p",
         "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
         *(["-c:a", "aac", "-b:a", "192k"] if sound else []),
         "-movflags", "+faststart", "-f", "mp4", out,

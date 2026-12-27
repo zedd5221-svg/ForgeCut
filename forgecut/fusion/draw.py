@@ -15,12 +15,13 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter
 
 from ..fx.blend import blended, together
+from ..fx.keying import stays, without_spill
 from ..fx.kinds import KINDS
 from ..fx.tools import bgr, masked
 from ..plan.curves import settled
 from ..plan.schema import Comp, EffectNode, EffectSettings, NodeSettings, PlainNode
 
-MOVED = ("camera", "lens", "blur")  # effects of these groups also change where the picture is, and not only its colors
+MOVED = ("camera", "lens", "blur", "studio")  # effects of these groups also change where the picture is, and not only its colors
 FAST = 2  # masks are made this much smaller
 
 
@@ -185,7 +186,7 @@ class _Run:
         if below is None:
             return None
         s, colors = settled(node.settings, self.one.at), as_colors(below)
-        away = keyed(colors, s)
+        away = stays(colors, s.color, s.amount, s.soft)
         there = away if below.there is None else cv2.multiply(away, below.there, scale=1 / 255)
         return Sheet(without_spill(colors, s.color), there)
 
@@ -292,28 +293,6 @@ def written(text: str, family: str, size: int) -> np.ndarray | None:
     done = np.frombuffer(image.constBits(), np.uint8).reshape(high, image.bytesPerLine())[:, :wide].copy()
     done.flags.writeable = False
     return done
-
-
-def keyed(colors: np.ndarray, s: NodeSettings) -> np.ndarray:
-    """How much stays of every place: nothing where the picture has this color. How bright it is doesn't matter much."""
-    key = cv2.cvtColor(np.uint8([[bgr(s.color)]]), cv2.COLOR_BGR2YCrCb)[0, 0].astype(np.float32)
-    small = cv2.cvtColor(colors, cv2.COLOR_BGR2YCrCb)
-    far = np.sqrt((small[..., 1].astype(np.float32) - key[1]) ** 2 + (small[..., 2].astype(np.float32) - key[2]) ** 2)
-    strong = max(20.0, float(math.hypot(key[1] - 128, key[2] - 128)))  # how far this color is from grey
-    edge = strong * (0.15 + 0.85 * float(s.amount))
-    soft = strong * (0.05 + 0.6 * float(s.soft))
-    return np.clip((far - edge + soft / 2) / soft * 255, 0, 255).astype(np.uint8)
-
-
-def without_spill(colors: np.ndarray, color: str) -> np.ndarray:
-    """The light of a green or blue wall on hair and skin."""
-    key = bgr(color)
-    main = int(np.argmax(key))
-    if main == 2 or key[main] < 1.3 * max(1, sorted(key)[1]):  # a red wall would take the red out of skin
-        return colors
-    parts = list(cv2.split(colors))
-    parts[main] = cv2.min(parts[main], cv2.max(*(p for n, p in enumerate(parts) if n != main)))
-    return cv2.merge(parts)
 
 
 def fused(picture: np.ndarray, comp: Comp, one, person: np.ndarray | None, motion: np.ndarray | None, films: dict[str, np.ndarray]) -> np.ndarray:

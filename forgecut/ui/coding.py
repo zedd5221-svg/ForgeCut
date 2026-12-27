@@ -8,9 +8,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter
-from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtCore import Signal
+from PySide6.QtGui import QIcon, QImage
+from PySide6.QtWidgets import QCheckBox, QGridLayout, QLineEdit, QMenu, QVBoxLayout, QWidget
 
 from ..analysis.analyzer import Analyzer
 from ..analysis.models import SpeechModel
@@ -19,17 +19,17 @@ from ..coding import make
 from ..coding.camera import STYLES as CAMERAS
 from ..coding.languages import LANGUAGES
 from ..coding.make import SHAPES, Design, Sung, Wishes
-from ..coding.themes import OWN, names, theme_of, three
+from ..coding.themes import OWN, THEMES, Theme, names, theme_of, three
 from ..coding.typed import typed
 from ..coding.write import rewritten
 from ..core.ffmpeg import FFmpegError
 from ..core.settings import Settings
 from ..fx.coding import BACKS
 from ..fx.kinds import KINDS
+from ..media.probe import AUDIO_TYPES, VIDEO_TYPES
 from ..plan.schema import CodeLine, EditPlan, EffectSettings, Format
 from ..plan.timing import Arrangement, songs_of
 from ..playback.pictures import Scene
-from ..playback.player import EditPlayer
 from ..project.model import MediaItem
 from ..render.sound import open_sound, unpack
 from . import theme
@@ -37,8 +37,9 @@ from .analysis import STEPS, LanguageBox, TimeList
 from .fields import Field
 from .icons import icon
 from .knobs import slider
-from .subtitles import Choice, ColorButton, FontBox, Slide, TimeBox
-from .widgets import Button, Notice, OneLine, clock, file_size, label
+from .subtitles import Choice, ColorButton, FontBox, TimeBox
+from .widgets import Button, OneLine, file_size, label
+from .workshop import SWATCH, Paper, Workshop, beside, card, swatch
 
 log = logging.getLogger(__name__)
 PARTS = {"15": "The best 15 seconds", "30": "The best 30 seconds", "45": "The best 45 seconds", "60": "The best 60 seconds", "whole": "The whole song", "own": "From here to there"}
@@ -87,85 +88,16 @@ def keep_designs(settings: Settings, designs: list[Design]) -> None:
     settings.set("coding_last", [[d.language, d.skin, d.way, d.shape] for d in designs])
 
 
-class Stage(QWidget):
-    """Where it plays."""
-
-    clicked = Signal()
-    resized = Signal()
-
-    def __init__(self):
-        super().__init__()
-        self.setMinimumSize(330, 330)
-        self.setAccessibleName("Your coding edit")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._image, self.text = QImage(), ""
-
-    def show_picture(self, image: QImage) -> None:
-        self._image = image
-        self.update()
-
-    def say(self, text: str) -> None:
-        """Instead of a picture."""
-        self.text = text
-        self.update()
-
-    def room(self, wide: int, high: int) -> QSize:
-        """How large a picture of this shape is here, in real pixels."""
-        return QSize(wide, high).scaled(self.size() * self.devicePixelRatioF(), Qt.AspectRatioMode.KeepAspectRatio)
-
-    def mousePressEvent(self, _event):
-        self.clicked.emit()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.resized.emit()
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.fillRect(self.rect(), QColor(theme.STAGE))
-        if self.text:
-            painter.setPen(QColor(theme.MUTED))
-            painter.drawText(self.rect().adjusted(30, 0, -30, 0), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.text)
-        elif not self._image.isNull():
-            size = self._image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
-            box = QRectF(0, 0, size.width(), size.height())
-            box.moveCenter(QRectF(self.rect()).center())
-            painter.drawImage(box, self._image)
-
-
-def _card(title: str, *parts, column: QVBoxLayout | None = None) -> QFrame:
-    card = QFrame()
-    card.setObjectName("card")
-    inside = QVBoxLayout(card)
-    inside.setContentsMargins(12, 9, 12, 11)
-    inside.setSpacing(7)
-    inside.addWidget(label(title, "cardTitle"))
-    for part in parts:
-        inside.addWidget(part) if isinstance(part, QWidget) else inside.addLayout(part)
-    if column is not None:
-        column.addWidget(card)
-    return card
-
-
-def _row(*parts, stretch: tuple[int, ...] = (0,)) -> QHBoxLayout:
-    row = QHBoxLayout()
-    row.setSpacing(6)
-    for number, part in enumerate(parts):
-        row.addWidget(part, 1 if number in stretch else 0)
-    return row
-
-
-class CodingWindow(QDialog):
+class CodingWindow(Workshop):
     used = Signal(object)  # Wanted
     file_wanted = Signal()  # a song that is not in the project yet
+    path_given = Signal(object)  # Path, dropped here
 
     _sound_ready = Signal(int, str, object)  # round, media id, the sound or None
 
     def __init__(self, settings: Settings, analyzer: Analyzer, model: Callable[[], SpeechModel], card: Callable[[], bool], media: Callable[[], list[MediaItem]], parent: QWidget | None = None):
         """`model` and `card` are asked when it starts to listen, because the user can change them."""
-        super().__init__(parent)
-        self.setWindowTitle("Coding edit")
+        super().__init__("Coding edit", parent)
         self._settings, self._analyzer, self._model, self._card, self._media = settings, analyzer, model, card, media
         self.base = Base(EditPlan(), {})
         self.item: MediaItem | None = None
@@ -184,55 +116,30 @@ class CodingWindow(QDialog):
         self._sound_ready.connect(self._sound_arrived)
         analyzer.changed.connect(self._analysis_changed)
         analyzer.failed.connect(self._analysis_failed)
-        self.player = EditPlayer(self)
-        self.player.picture.connect(lambda image: self.stage.show_picture(image))
-        self.player.moved.connect(self._moved)
-        self.player.playing_changed.connect(lambda on: self.play.setIcon(icon("pause" if on else "play")))
-        self._later = QTimer(self, singleShot=True, interval=260)  # while a slider moves
+        self._later.setInterval(260)  # while a slider moves
         self._later.timeout.connect(self._write_again)
-
-        sides = QHBoxLayout()
-        sides.setSpacing(14)
-        sides.addWidget(self._make_choices())
-        sides.addLayout(self._make_middle(), 1)
-        sides.addWidget(self._make_lines())
-        column = QVBoxLayout(self)
-        column.setContentsMargins(16, 14, 16, 14)
-        column.setSpacing(12)
-        column.addLayout(sides, 1)
-        column.addLayout(self._make_bottom())
+        self._make_song(self.pages.add("song", "Song", "music", "The song, which part of it, and the shape of the video"))
+        self._make_words(self.pages.add("words", "Words", "words", "The words of the song"))
+        self._make_look(self.pages.add("look", "Look", "color", "Language, colors, camera and movement"))
+        middle = self.make_middle("Your coding edit", "Another language, other colors, another camera and other code, in time with the same song")
+        self.put_together(self.make_left(), middle, self._make_lines(), self.make_bottom("The song stays on this PC. Nothing is sent to the internet."))
+        self.stage.go.clicked.connect(self._first_step)
+        self.places.activated.connect(lambda _: self._show_now())
         self._load()
 
     # Building the window
 
-    def _make_choices(self) -> QWidget:
-        inside = QWidget()
-        column = QVBoxLayout(inside)
-        column.setContentsMargins(0, 0, 8, 0)
-        column.setSpacing(10)
-        self.notice = Notice()
-        column.addWidget(self.notice)
-
-        self.song_name = OneLine("muted")
-        self.choose = Button("Choose a song…", "music", tip="A song of the project, or a file")
-        self.choose.clicked.connect(self._choose_song)
+    def _make_song(self, column: QVBoxLayout) -> None:
+        self.song_name = OneLine()
+        self.choose = Button("Choose a song…", "music", tip="A song of the project, or a file. You can also drop it here")
+        self.choose.clicked.connect(lambda: self._choose_song(self.choose))
         self.speech = LanguageBox()
         self.speech.setAccessibleName("Language of the song")
         self.speech.activated.connect(lambda _: self._show_song())
-        self.listen = Button("Listen to the song", "words", primary=True, tip="Finds the words, when each one is sung, and the beat")
+        self.listen = Button("Listen to the song", "words", tip="Finds the words, when each one is sung, and the beat")
         self.listen.clicked.connect(lambda: self.hear())
-        self._step = OneLine("muted")
-        self._bar = QProgressBar(maximum=1000, textVisible=False)
-        self.stop = Button("Cancel")
-        self.stop.clicked.connect(self._cancel)
-        self._busy = QWidget()
-        busy = QVBoxLayout(self._busy)
-        busy.setContentsMargins(0, 0, 0, 0)
-        busy.setSpacing(5)
-        busy.addWidget(self._step)
-        busy.addLayout(_row(self._bar, self.stop))
         self.hint = label(name="hint", wrap=True)
-        _card("Song", self.song_name, self.choose, _row(self.speech, self.listen), self._busy, self.hint, column=column)
+        card("Song", self.song_name, self.choose, beside(self.speech, self.listen), self.hint, column=column)
 
         self.part = Choice("Part of the song")
         for key, name in PARTS.items():
@@ -241,19 +148,36 @@ class CodingWindow(QDialog):
         self.begin, self.end = TimeBox("Where it starts in the song"), TimeBox("Where it stops in the song")
         for box in (self.begin, self.end):
             box.valueChanged.connect(self._part_typed)
-        _card("Part of the song", self.part, _row(label("From", "muted"), self.begin, label("to", "muted"), self.end, stretch=(1, 3)), column=column)
+        self._part_card = card("Part of the song", self.part, beside(label("From", "muted"), self.begin, label("to", "muted"), self.end, stretch=(1, 3)), column=column)
 
-        self.words = QPlainTextEdit()
+        self.shapes = Choice("Shape of the video")
+        for key, name in SHAPE_NAMES.items():
+            self.shapes.addItem(name, key)
+        self.shapes.activated.connect(lambda _: self._show_now())
+        self._shape_card = card("Shape of the video", self.shapes, column=column)
+
+        self.title, self.maker = QLineEdit(maxLength=80), QLineEdit(maxLength=60)
+        for box, name, text in ((self.title, "Name of the song", "Name of the file in the editor"), (self.maker, "Your name", "Your name, or nothing")):
+            box.setAccessibleName(name)
+            box.setPlaceholderText(text)
+            box.editingFinished.connect(self._named)
+        self._names_card = card("Names in the picture", self.title, self.maker, column=column)
+        column.addStretch(1)
+
+    def _make_words(self, column: QVBoxLayout) -> None:
+        self.words = Paper()
         self.words.setAccessibleName("Words of the song")
         self.words.setPlaceholderText("The words appear here after listening. You can also paste them.")
-        self.words.setFixedHeight(150)
+        self.words.setMinimumHeight(140)
         self.words.setTabChangesFocus(True)
         self.words.textChanged.connect(self._words_changed)
-        self.fit = Button("Fit to the song", "magic", tip="Finds again when each of these words is sung")
+        self.words.files.connect(self.take_path)
+        self.fit = Button("Fit to the song", "magic", primary=True, tip="Finds again when each of these words is sung")
         self.fit.clicked.connect(self._fit_words)
         about = label("Correct what was heard wrong, or paste the right words: then every word is in time. Leave it empty to type on the beat only.", "hint", wrap=True)
-        _card("Words", self.words, about, self.fit, column=column)
+        card("Words of the song", self.words, about, self.fit, column=column, grows=self.words)
 
+    def _make_look(self, column: QVBoxLayout) -> None:
         looks = QGridLayout()
         looks.setSpacing(6)
         self.boxes: dict[str, Choice] = {}
@@ -267,6 +191,11 @@ class CodingWindow(QDialog):
             box.activated.connect(lambda _, n=name: self._look_chosen(n))
             looks.addWidget(label(text, "muted"), line, 0)
             looks.addWidget(box, line, 1)
+        skins = self.boxes["skin"]
+        skins.setIconSize(SWATCH)
+        for place in range(skins.count()):
+            if skins.itemData(place) in THEMES:
+                skins.setItemIcon(place, _swatch(theme_of(skins.itemData(place))))
         self.font_box = FontBox()
         self.font_box.activated.connect(lambda _: self._set({"font": self.font_box.currentText()}))
         looks.addWidget(label("Font", "muted"), len(LOOKS), 0)
@@ -277,9 +206,13 @@ class CodingWindow(QDialog):
         for name, button in self.colors.items():
             button.picked.connect(lambda _: self._colored())
         self._own_colors = QWidget()
-        mine = _row(label("Names, texts, commands", "muted"), *self.colors.values())
+        mine = beside(label("Names, texts, commands", "muted"), *self.colors.values())
         mine.setContentsMargins(0, 0, 0, 0)
         self._own_colors.setLayout(mine)
+        self.chance = Button("Let chance decide everything", "dice", tip="Takes your choices for the look back")
+        self.chance.clicked.connect(self._all_by_chance)
+        card("Look", looks, self._own_colors, self.chance, column=column)
+
         self.fields: dict[str, Field] = {}
         for name in KNOBS:
             made = self.fields[name] = slider(name, knobs[name].label, knobs[name].normal)
@@ -289,74 +222,17 @@ class CodingWindow(QDialog):
         self.fill = QCheckBox("Type on the beat where nobody sings")
         self.fill.setChecked(True)
         self.fill.clicked.connect(self._write_again)
-        self.chance = Button("Let chance decide everything", "dice", tip="Takes your choices for the look back")
-        self.chance.clicked.connect(self._all_by_chance)
-        _card("Look", looks, self._own_colors, *self.fields.values(), self.fill, self.chance, column=column)
-
-        self.title, self.maker = QLineEdit(maxLength=80), QLineEdit(maxLength=60)
-        for box, name, text in ((self.title, "Name of the song", "Name of the file in the editor"), (self.maker, "Your name", "Your name, or nothing")):
-            box.setAccessibleName(name)
-            box.setPlaceholderText(text)
-            box.editingFinished.connect(self._named)
-        self.shapes = Choice("Shape of the video")
-        for key, name in SHAPE_NAMES.items():
-            self.shapes.addItem(name, key)
-        self.shapes.activated.connect(lambda _: self._show_now())
-        self._shape_card = _card("Shape of the video", self.shapes)
-        _card("Names", self.title, self.maker, column=column)
-        column.addWidget(self._shape_card)
-        column.addStretch()
-        scroll = QScrollArea(widgetResizable=True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        scroll.setWidget(inside)
-        scroll.setFixedWidth(376)
-        return scroll
-
-    def _make_middle(self) -> QVBoxLayout:
-        column = QVBoxLayout()
-        column.setSpacing(8)
-        self.stage = Stage()
-        self.stage.clicked.connect(self.toggle)
-        self.stage.resized.connect(self._fit_picture)
-        self.play = Button(icon_name="play", tip="Play or pause")
-        self.play.clicked.connect(self.toggle)
-        self.place = Slide("Place in the edit", 0, 1000)
-        self.place.sliderMoved.connect(lambda value: self.player.seek(value / 1000 * self.player.length))
-        self.time = label("0:00 / 0:00", "muted")
-        column.addWidget(self.stage, 1)
-        column.addLayout(_row(self.play, self.place, self.time, stretch=(1,)))
-        self.before = Button(icon_name="back", tip="The version before")
-        self.before.clicked.connect(lambda: self._go_to(self.at - 1))
-        self.after = Button(icon_name="next", tip="The next version")
-        self.after.clicked.connect(lambda: self._go_to(self.at + 1))
-        self._count = label("", "muted")
-        self.more = Button("Make another one", "dice", tip="Another language, other colors, another camera and other code, in time with the same song")
-        self.more.clicked.connect(self.another)
-        row = _row(self.before, self._count, self.after, self.more, stretch=())
-        row.insertStretch(3, 1)
-        column.addLayout(row)
-        return column
+        card("Fine tuning", *self.fields.values(), self.fill, column=column)
+        column.addStretch(1)
 
     def _make_lines(self) -> QWidget:
-        side = QWidget()
-        side.setFixedWidth(330)
-        column = QVBoxLayout(side)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(7)
-        column.addWidget(label("Lines of code", "cardTitle"))
         self.lines = TimeList()
         self.lines.setAccessibleName("Lines of code")
         self.lines.jump.connect(lambda t: self.player.seek(t))
         self.lines.selectionModel().currentChanged.connect(lambda *_: self._show_line())
-        column.addWidget(self.lines, 1)
-        self.line = QFrame()
-        self.line.setObjectName("card")
-        inside = QVBoxLayout(self.line)
-        inside.setContentsMargins(12, 10, 12, 11)
-        inside.setSpacing(7)
         self.code = QLineEdit(maxLength=200)
         self.code.setAccessibleName("This line of code")
+        self.code.setPlaceholderText("An empty line. Write something here")
         self.code.editingFinished.connect(lambda: self._change_line(code=self.code.text()))
         self.extra = Choice("What the editor shows beside it")
         for key, name in EXTRAS.items():
@@ -368,38 +244,18 @@ class CodingWindow(QDialog):
         self.note.editingFinished.connect(lambda: self._change_line(note=self.note.text().strip()))
         self.starts = TimeBox("When this line starts")
         self.starts.valueChanged.connect(self._line_moved)
+        self._starts_line = QWidget()
+        starts = beside(label("Starts at", "muted"), self.starts, stretch=(1,))
+        starts.setContentsMargins(0, 0, 0, 0)
+        self._starts_line.setLayout(starts)
         self.other = Button("Another way", "dice", tip="Writes the same words as other code")
         self.other.clicked.connect(self._another_way)
-        self.add = Button(icon_name="add", tip="A new line after this one. It is typed right after it")
+        self.add = Button("Add", "add", tip="A new line after this one. It is typed right after it")
         self.add.clicked.connect(self._add_line)
         self.remove = Button(icon_name="trash", tip="Delete this line")
         self.remove.clicked.connect(self._remove_line)
-        inside.addWidget(self.code)
-        inside.addWidget(self.extra)
-        inside.addWidget(self.note)
-        inside.addLayout(_row(label("Starts at", "muted"), self.starts, stretch=(1,)))
-        inside.addLayout(_row(self.other, self.add, self.remove))
-        column.addWidget(self.line)
-        self._pick = label("Click a line to change it.", "hint", wrap=True)
-        column.addWidget(self._pick)
-        return side
-
-    def _make_bottom(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.places = Choice("Where it goes")
-        self.places.activated.connect(lambda _: self._show_now())
-        self.use = Button("Use it", "check", primary=True)
-        self.use.clicked.connect(self._use)
-        close = Button("Close")
-        close.clicked.connect(self.reject)
-        self._about = label("", "hint")
-        row.addWidget(self._about)
-        row.addStretch()
-        row.addWidget(self.places)
-        row.addWidget(close)
-        row.addWidget(self.use)
-        return row
+        self.line = card("This line", self.code, self.extra, self.note, self._starts_line, beside(self.other, self.add, self.remove, stretch=(0, 1)))
+        return self.make_right("Lines of code", self.lines, self.line, "Click a line to change its code, its time, or what is beside it.")
 
     # Opening and closing
 
@@ -413,21 +269,31 @@ class CodingWindow(QDialog):
             if (key == "new") != bool(Arrangement(base.plan).clips):
                 self.places.addItem(name, key)
         self._showing = False
-        for part in (self.places, self._shape_card):
-            part.setVisible(old is None)
-        self.use.setText("Use it" if old is None else "Use this version")
+        self._show_places(old is None)
+        self._shape_card.setVisible(old is None)
+        self.use.setText("Put it on the timeline" if old is None else "Use this version")
         if old is not None:
             self._show_wishes(old)
         self._mine = self._three(old) if old and old.skin == OWN else None
         self.versions, self.at = [old] if old else [], 0
         self._take(item, keep=True)
-        room = self.screen().availableGeometry() if self.screen() else None
-        self.resize(min(1260, room.width() - 40) if room else 1260, min(800, room.height() - 60) if room else 800)
-        self.open()
+        self.pages.show_page("look" if old else "song")
+        self.open_as(1260, 800)
 
     def take_song(self, item: MediaItem) -> None:
         """Another song."""
         self._take(item, keep=False)
+
+    def take_path(self, path: Path) -> None:
+        """Dropped here: a song, or a text file with its words."""
+        if path.suffix.lower() in (".txt", ".md"):
+            if (text := self.text_of(path, LONGEST)) is not None:
+                self.words.setPlainText(text)
+                self.pages.show_page("words")
+        elif path.suffix.lower() in AUDIO_TYPES + VIDEO_TYPES:
+            self.path_given.emit(path)
+        else:
+            self.notice.show_text("Drop a song here, or a text file with its words.")
 
     def _take(self, item: MediaItem | None, keep: bool) -> None:
         self.notice.hide()
@@ -490,14 +356,18 @@ class CodingWindow(QDialog):
 
     # The song
 
-    def _choose_song(self) -> None:
+    def _first_step(self) -> None:
+        """The button where the picture will be."""
+        self.hear() if self.item and self.item.path.is_file() else self._choose_song(self.stage.go)
+
+    def _choose_song(self, button: Button) -> None:
         menu, songs = QMenu(self), [i for i in self._media() if i.has_audio and i.plays]
         for item in sorted(songs, key=lambda i: (i.kind != "audio", i.path.name.lower()))[:30]:
             menu.addAction(icon("music" if item.kind == "audio" else "film", theme.MUTED), item.path.name.replace("&", "&&"), lambda i=item: self.take_song(i))
         if songs:
             menu.addSeparator()
         menu.addAction(icon("open", theme.MUTED), "Open a file…", self.file_wanted.emit)
-        menu.exec(self.choose.mapToGlobal(self.choose.rect().bottomLeft()))
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
 
     def hear(self, lyrics: str = "") -> None:
         """Listens to the song. With `lyrics`, it finds when each of these words is sung."""
@@ -555,8 +425,11 @@ class CodingWindow(QDialog):
 
     def _show_song(self) -> None:
         item, work = self.item, self._analyzer.work(self.item.id) if self.item else None
-        self.song_name.setText(item.path.name if item else "No song yet")
+        self.song_name.setText(item.path.name if item else "")
+        self.song_name.setVisible(item is not None)
         self.choose.setText("Choose another song…" if item else "Choose a song…")
+        for part in (self._part_card, self._names_card):
+            part.setVisible(item is not None)
         gone = item is not None and not item.path.is_file()
         model = self._model()
         again = self.song is None or self._heard != (model.id, self.speech.currentData())  # otherwise it would hear the same
@@ -567,7 +440,7 @@ class CodingWindow(QDialog):
         self._busy.setVisible(work is not None)
         self.hint.setText(
             "The file was not found." if gone else f"The first time, this downloads the speech model ({file_size(model.size)})." if again and not model.ready and work is None
-            else "Any song on this PC. It stays here: nothing is sent to the internet." if item is None else ""
+            else "Any song or video on this PC." if item is None else ""
         )  # fmt: skip
         self.hint.setVisible(bool(self.hint.text()))
         if work:
@@ -580,10 +453,16 @@ class CodingWindow(QDialog):
         for part in (self.more, self.part, self.begin, self.end):
             part.setEnabled(self.song is not None)
         self.use.setEnabled(self.now is not None and not gone)
-        if self.now is None:
-            self.stage.say("Listening to the song…" if work else "Choose a song first." if item is None else "Listen to the song, and your first coding edit appears here.")
-        else:
+        if self.now is not None:
             self.stage.say("")
+        elif work:
+            self.stage.say("Your first coding edit appears here by itself.", "Listening to the song…", "music")
+        elif item is None:
+            self.stage.say("Choose a song, or drop it here. Its words are typed as code, in time with the singing.", "Make a coding edit", "code", "Choose a song…")
+        elif gone:
+            self.stage.say("Choose it again, or another one.", "The song was not found", "music", "Choose a song…")
+        else:
+            self.stage.say("ForgeCut finds the words, when each one is sung, and the beat. Then your first coding edit appears here.", "Now listen to the song", "words", "Listen to the song")
 
     def _words_changed(self) -> None:
         if self._showing:
@@ -777,6 +656,8 @@ class CodingWindow(QDialog):
             for name, box in self.boxes.items():
                 known = self._names[name].get(now.code.language if name == "language" else getattr(now, name), "")
                 box.setItemText(0, f"Surprise me ({known})" if known and not box.currentData() else "Surprise me")
+            seen = now.skin in THEMES and not self.boxes["skin"].currentData()
+            self.boxes["skin"].setItemIcon(0, _swatch(theme_of(now.skin)) if seen else QIcon())
 
     def _plan(self) -> EditPlan:
         """What plays here: the coding edit alone, or over the video of the user."""
@@ -796,11 +677,7 @@ class CodingWindow(QDialog):
 
     def _show_now(self, at: float | None = None) -> None:
         now = self.now
-        self._count.setText(f"Version {self.at + 1} of {len(self.versions)}" if len(self.versions) > 1 else "")
-        self.before.setVisible(len(self.versions) > 1)
-        self.after.setVisible(len(self.versions) > 1)
-        self.before.setEnabled(self.at > 0)
-        self.after.setEnabled(self.at < len(self.versions) - 1)
+        self._show_there(now is not None, len(now.code.lines) if now else 0)
         self.use.setEnabled(now is not None)
         self.play.setEnabled(now is not None)
         self._shape_card.setEnabled(self.places.currentData() not in ("end", "over"))
@@ -821,28 +698,16 @@ class CodingWindow(QDialog):
         row, rows, last = self.lines.currentIndex().row(), [], now.code.begin
         for line, made in zip(now.code.lines, typed(now.code).rows):
             last = line.words[0].start if line.words else max(last, float(made.times[0]) if len(made.times) else made.come)
-            rows.append((max(0.0, last - now.code.begin + self._offset()), "    " * line.depth + (line.code or " ")))
+            rows.append((max(0.0, last - now.code.begin + self._offset()), "    " * line.depth + (line.code or "(empty line)")))
         if rows != self.lines.rows.rows:
             self.lines.rows.reset(rows)
             if 0 <= row < len(rows):
                 self.lines.setCurrentIndex(self.lines.rows.index(row))
         self._show_line()
 
-    def _fit_picture(self) -> None:
-        if scene := self.player.scene:
-            size = self.stage.room(scene.shape.width, scene.shape.height)
-            self.player.set_size(max(2, size.width()), max(2, size.height()))
-
     def _moved(self, seconds: float) -> None:
-        long = self.player.length
-        self.time.setText(f"{clock(seconds)[:-1]} / {clock(long)[:-1]}")
-        if not self.place.isSliderDown():
-            self.place.setValue(round(seconds / long * 1000) if long else 0)
+        super()._moved(seconds)
         self.lines.follow(seconds)
-
-    def toggle(self) -> None:
-        if self.now:
-            self.player.pause() if self.player.playing else self.player.play()
 
     # One line
 
@@ -862,8 +727,8 @@ class CodingWindow(QDialog):
         self.extra.setCurrentIndex(self.extra.findData(line.extra))
         self.note.setText(line.note)
         self.note.setVisible(line.extra == "error")
-        self.starts.setEnabled(bool(line.words))
-        self.other.setEnabled(bool(line.words))
+        for part in (self._starts_line, self.other):  # an empty line comes with the one before it
+            part.setVisible(bool(line.words))
         self.starts.setValue(self.lines.rows.rows[row][0])
         self._showing = False
 
@@ -938,3 +803,7 @@ class CodingWindow(QDialog):
         self._showing = False
         self._show_now()
         self._show_song()
+
+
+def _swatch(of: Theme) -> QIcon:
+    return swatch(of.band, (*three(of), of.glow))

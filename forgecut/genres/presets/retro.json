@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "id": "retro",
+  "name": "Retro / VHS",
+  "about": "An old tape: soft colors, noise, and a picture that jumps now and then",
+  "group": "film",
+  "sample": [
+    "street",
+    "retro"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "shots": 3,
+    "ending": 1
+  },
+  "zooms": {
+    "words": true,
+    "slow": "never",
+    "strength": 1.14,
+    "every": 7
+  },
+  "transitions": {
+    "kinds": {
+      "glitch": 0.35,
+      "film": 0.3,
+      "tv_off": 0.2,
+      "burn": 0.15
+    },
+    "share": 0.6,
+    "every": 4,
+    "length": 0.4
+  },
+  "effects": {
+    "kinds": {
+      "signal": 0.4,
+      "tv": 0.3,
+      "roll": 0.3
+    },
+    "every": 9,
+    "strength": 0.8,
+    "whole": {
+      "vhs": 0.6
+    }
+  },
+  "overlays": {
+    "style": "polaroid",
+    "every": 7,
+    "enter": "flicker"
+  },
+  "colors": {
+    "look": "warm_film",
+    "intensity": 0.5,
+    "contrast": -0.05,
+    "saturation": 0.1,
+    "vignette": 0.25,
+    "grain": 0.3
+  },
+  "captions": {
+    "style": "simple"
+  },
+  "music": {
+    "moods": [
+      "retro",
+      "synthwave",
+      "80s",
+      "90s",
+      "vaporwave",
+      "disco",
+      "funk",
+      "oldies",
+      "vintage"
+    ],
+    "volume": 0.32,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.3,
+    "every": 7
+  },
+  "suits": {
+    "speech": -0.1,
+    "motion": 0.2,
+    "faces": 0.1,
+    "scenes": 0.2,
+    "words": [
+      "old",
+      "remember",
+      "childhood",
+      "years",
+      "back",
+      "80s",
+      "90s",
+      "vintage",
+      "dati",
+      "noon",
+      "bata",
+      "luma",
+      "alaala"
+    ],
+    "why": "faded colors and tape noise make it a memory"
+  }
+}

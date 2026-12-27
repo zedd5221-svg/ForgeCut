@@ -10,12 +10,12 @@ from PySide6.QtTest import QTest
 
 from forgecut.core.paths import genres_dir
 from forgecut.genres.genre import CLEAN, used
-from forgecut.genres.sample import LENGTH, SCENES, picture
+from forgecut.genres.sample import LENGTH, SCENES, picture, still
 from forgecut.genres.store import all_genres
 from forgecut.plan.effects import bars_of, color_of
 from forgecut.plan.schema import ColorSettings, MadeBy
 from forgecut.render.colors import Grader
-from forgecut.ui.genres import LEVEL_NAMES
+from forgecut.ui.genres import GROUPS, LEVEL_NAMES
 
 from .test_analysis import fake  # noqa: F401
 from .test_auto_window import auto, ready  # noqa: F401
@@ -62,7 +62,10 @@ def test_every_genre_has_its_own_film(app):
 def test_choose_a_genre_for_auto_edit(ready, dialog):  # noqa: F811
     assert dialog.genre_now.use is None and not dialog.transitions.isEnabled() and not dialog.colors.isEnabled()
     window = gallery(ready)
-    assert list(window.cards) == ["clean", "cinematic", "comedy", "horror", "hype_reel", "paper_collage", "tutorial", "vlog"] and window.shown == list(window.cards)
+    assert list(window.cards) == ["clean", *(g.id for g in all_genres())] and window.shown == list(window.cards) and len(window.cards) == 25
+    window.views.button(3 + [name for name, _ in GROUPS].index("work")).click()
+    assert window.shown == ["podcast", "product_ad", "school_project", "tutorial"]
+    window.views.button(0).click()
     card = window.cards["comedy"]
     card.click()
     assert window._name.text() == "Comedy" and window._facts.rowCount() == 9
@@ -116,6 +119,9 @@ def test_search_favorites_and_recently_used(ready, dialog):  # noqa: F811
 def test_a_card_plays_while_the_mouse_is_on_it(ready, dialog):  # noqa: F811
     window = gallery(ready)
     card = window.cards["hype_reel"]
+    assert card._still.isNull()  # it is further down, and nobody has seen it yet
+    window._scroll.ensureWidgetVisible(card)
+    wait(lambda: not card._still.isNull(), 5)
     before = card._image.copy()
     middle = QPointF(40, 40)
     card.enterEvent(QEnterEvent(middle, middle, card.mapToGlobal(middle)))
@@ -171,6 +177,22 @@ def test_an_analysis_that_fails_is_told(ready, dialog, fake):  # noqa: F811
     window.ideas.click()
     wait(lambda: window._after is None)
     assert window.notice.isVisibleTo(window) or window._suggested
+
+
+def test_a_picture_that_fails_does_not_stop_the_others(ready, dialog, monkeypatch):  # noqa: F811
+    from forgecut.ui import genres as module
+
+    def broken(genre, grader):
+        if genre.id == "action":
+            raise MemoryError
+        return still(genre, grader)
+
+    monkeypatch.setattr(module, "still", broken)
+    window = gallery(ready)
+    seen = [c for c in window.cards.values() if not c.visibleRegion().isEmpty()]
+    assert window.cards["action"] in seen and len(seen) > 3
+    wait(lambda: not any(c._still.isNull() for c in seen), 5)
+    assert window.cards["action"]._still.width() == 1 and window.cards["cinematic"]._still.width() > 1
 
 
 def test_try_on_my_video(ready, dialog):  # noqa: F811

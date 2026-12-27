@@ -19,7 +19,9 @@ from forgecut.core.paths import effects_dir
 from forgecut.fx import GROUPS, KINDS, SAFE_FLASHES, defaults, flashes, name_of
 from forgecut.fx import passing, store
 from forgecut.fx.draw import Struck, on_picture
+from forgecut.fx.keying import ground_of, stays, without_spill
 from forgecut.fx.kinds import DRAWN, FLASHING, safe_speed
+from forgecut.fx.shapes import READY as SHAPES_READY
 from forgecut.fx.sample import length, picture, still
 from forgecut.fusion.ready import ready
 from forgecut.fx.tryout import Place, for_effect, for_transition, people
@@ -83,7 +85,7 @@ def film(name="vlog", lines=PARTY, plan=None, found=None, **more):
 
 
 def test_there_are_many_and_all_are_described():
-    assert len(KINDS) >= 150 and len(passing.KINDS) >= 45 and set(passing.KINDS) == set(TransitionKind.__args__)
+    assert len(KINDS) >= 300 and len(passing.KINDS) >= 45 and set(passing.KINDS) == set(TransitionKind.__args__)
     for kinds, groups in ((KINDS, GROUPS), (passing.KINDS, passing.GROUPS)):
         assert {k.group for k in kinds.values()} == set(groups) and len({k.name for k in kinds.values()}) == len(kinds)
         for kind in kinds.values():
@@ -96,7 +98,8 @@ def test_there_are_many_and_all_are_described():
 MOTION = np.dstack([np.full((90, 160), 6, np.float32), np.zeros((90, 160), np.float32)])  # everything goes to the right
 BY_HAND = {"transform": {"zoom": 1.3}}  # it does nothing before the user moves it
 WITH = {"doc_map": "Philippines\nManila > Davao", "arrow_drawn": "Look here", "frame_drawn": "Hello", "chart_ring": "Tea 3\nMilk 5\nWater 7", "title_neon": "a b c d\ne f g h\ni j k l\nm n o p"}  # texts with which everything is seen
-PARTS = [(group, part, 3 if group in DRAWN else 1) for group in GROUPS for part in range(3 if group in DRAWN else 1)]
+MANY = {group: max(1, round(sum(k.group == group for k in KINDS.values()) / 7)) for group in GROUPS}  # so that no test takes long
+PARTS = [(group, part, parts) for group, parts in MANY.items() for part in range(parts)]
 
 
 @pytest.mark.parametrize("group", GROUPS)
@@ -121,7 +124,8 @@ def test_every_slider_does_something_and_no_value_breaks_it(group, part, parts):
     for kind in [k for k in KINDS.values() if k.group == group][part::parts]:
         for knob in (k for k in kind.knobs.values() if k.name != "media_id"):
             colors = {"color": ("#000000", "#FF3010"), "color2": ("#FFFFFF", "#1030FF"), "color3": ("#101010", "#20FF50")}
-            ends = colors | {"angle": (-180.0, -50.0, 0.0, 35.0), "text": ("A", "WOW ñ!"), "font": ("Segoe UI", "Impact", "Georgia"), "turn_x": (-50, 0, 40), "turn_y": (-70, 0, 50), "zoom": (0.5, 1.0, 3.0)}
+            ends = colors | {"angle": (-180.0, -50.0, 0.0, 35.0), "text": ("A", "WOW ñ!"), "font": ("Segoe UI", "Impact", "Georgia"), "turn_x": (-50, 0, 40), "turn_y": (-70, 0, 50), "zoom": (0.5, 1.0, 3.0), "count": (3, 5, 9)}
+            ends |= {"border": (0.0, 0.02, 0.1), "wide": (0.2, 0.6, 1.0), "high": (0.2, 0.6, 1.0)}
             ends = tuple(o for o, _ in knob.options) or ends.get(knob.name, (0.0, 0.5, 1.0))
             if knob.many_lines:
                 ends = (knob.normal, "Zed 3\nWOW ñ! 9\n> 21", "", "7")
@@ -132,7 +136,8 @@ def test_every_slider_does_something_and_no_value_breaks_it(group, part, parts):
                 more = {"zoom": 0.8, knob.name: value} if kind.id == "transform" else {knob.name: value}
                 more = {"text": WITH[kind.id]} | more if kind.id in WITH else more
                 needs = dict(kind.only).get(knob.name)  # another choice that this one needs
-                more |= {needs[0]: needs[1][0]} if needs else {}
+                more |= {needs[0].split()[0]: needs[1][0]} if needs else {}  # of several, one is enough
+                more |= {"until": 0.4} if knob.name == "shift" else {}  # a whole line looks the same when it is moved
                 assert kind.uses(knob.name, defaults(kind.id) | more)
                 long = kind.long if drawn else 1.5
                 moments = [struck(kind.id, at * long, long - at * long, **more) for at in ((0.05, 0.19, 0.45, 0.72, 0.87) if drawn else (0.03, 0.21, 0.55))]
@@ -167,6 +172,34 @@ def test_only_on_the_person_or_only_behind():
     assert not np.array_equal(on_picture(clean, struck("negative", where="behind", strength=1), None), clean)
 
 
+def test_a_green_screen_and_what_is_behind_it():
+    wall = np.full((90, 160, 3), (64, 177, 0), np.uint8)
+    wall[:, :40] = (40, 120, 0)  # a shadow on it
+    wall[30:, 60:100] = (120, 150, 205)
+    done = on_picture(wall, struck("green_screen", color2="#FF0000", color3="#FF0000"))
+    assert done[5, 150, 2] > 245 and done[5, 150, 1] < 10 and done[50, 5, 2] > 200 and np.abs(done[60, 80].astype(int) - (120, 150, 205)).max() < 12
+    film = np.zeros((40, 40, 4), np.uint8)
+    film[..., 0], film[..., 3] = 200, 255
+    behind = on_picture(wall, replace(struck("green_screen"), id="e"), films={"e": film})
+    assert behind[5, 150, 0] == 200 and behind[60, 80, 2] > 190
+    for color, value in (("#FFFFFF", 255), ("#000000", 0), ("#808080", 128)):  # a plain ground without a color
+        plain = np.full((90, 160, 3), value, np.uint8)
+        plain[30:, 60:100] = (40, 60, 220)
+        assert (stays(plain, color, 0.4, 0.3)[60, 80], stays(plain, color, 0.4, 0.3)[5, 5]) == (255, 0), color
+        assert ground_of(plain) == color
+    assert ground_of(wall)[3:5] > "70"
+    assert np.array_equal(without_spill(wall[30:, 60:100], "#00B140"), without_spill(without_spill(wall[30:, 60:100], "#00B140"), "#00B140"))
+
+
+def test_effects_that_go_away_can_come_back_or_stay():
+    clean = photo()
+    for kind in ("page_turn", "fly_apart", "split_open", "burn_away", "pixel_stretch"):
+        there = lambda way, at, k=kind: np.abs(on_picture(clean, struck(k, at, 2 - at, way=way)).astype(int) - clean).mean()  # noqa: E731
+        assert there("go", 0.0) < 1.5 < there("go", 1.9), kind
+        assert there("come", 1.95) < 1.5 < there("come", 0.0), kind
+        assert there("stay", 0.1) == there("stay", 1.7) > 1.5, kind
+
+
 def test_an_effect_of_a_newer_version_is_left_out():
     clean = photo()
     assert np.array_equal(on_picture(clean, Struck(EffectSettings(kind="from_the_future"), 1, 1)), clean)
@@ -191,7 +224,7 @@ def test_flashing_is_known_and_can_be_made_safe():
 def test_own_effects_are_kept_and_broken_ones_are_left_out():
     mine = store.save_own("effect", "  My   snow ñ ", defaults("snow") | {"amount": 0.9, "color": "#FFEEDD"})
     assert mine.own and mine.name == "My snow ñ" and mine.kind == "snow" and mine.settings["amount"] == 0.9
-    assert store.presets("effect")[0] == mine and mine not in store.presets("transition") and len(store.presets("effect")) == len(KINDS) + len(ready()) + 1
+    assert store.presets("effect")[0] == mine and mine not in store.presets("transition") and len(store.presets("effect")) == len(KINDS) - 1 + len(SHAPES_READY) + len(ready()) + 1
     store.save_own("effect", "My snow ñ", defaults("rain"))
     assert [p.kind for p in store.own("effect")] == ["rain"]  # one with the same name is replaced
     turned = store.save_own("transition", "Fast cube", passing.defaults("cube") | {"way": "up", "at": "end"})

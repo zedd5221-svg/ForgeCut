@@ -11,11 +11,13 @@ from forgecut.auto.dress import GAP, STRONG, peaks, pick, scene_changes, strong_
 from forgecut.auto.edit import Options, auto_edit, report, with_genre
 from forgecut.auto.effects import Effect, Song
 from forgecut.auto.reframe import format_for, shape_now, shaped
-from forgecut.auto.speech import find_punchlines
+from forgecut.auto.speech import find_punchlines, plain
 from forgecut.captions.look import STYLES
 from forgecut.genres.describe import told
+from forgecut.fx import KINDS
 from forgecut.genres.genre import CLEAN, Genre, mix, used, with_level
 from forgecut.genres.learn import from_plan
+from forgecut.genres.scenes import SCENES
 from forgecut.genres.store import PRESETS, all_genres, delete_own, read, resolve, save_own
 from forgecut.genres.suggest import suggest, traits
 from forgecut.genres.tryout import FPS, LONG, Video, busiest, moment_of, same_moment, try_on
@@ -26,7 +28,8 @@ from forgecut.plan.timing import Arrangement, passage_of, plays, span
 from forgecut.project.model import MediaItem
 from forgecut.render.colors import changes_nothing
 
-EVERY = ["cinematic", "comedy", "horror", "hype_reel", "paper_collage", "tutorial", "vlog"]
+EVERY = ["action", "cinematic", "comedy", "documentary", "drama", "event", "fashion", "food", "gaming", "horror", "hype_reel", "motivational", "music_video", "paper_collage", "podcast", "product_ad", "retro",
+         "romance", "school_project", "sports", "storytime", "travel", "tutorial", "vlog"]  # fmt: skip
 FITS = lambda *_: True  # noqa: E731
 
 
@@ -81,7 +84,10 @@ def test_the_genres_are_files_that_can_be_read():
     assert [g.id for g in all_genres()] == EVERY and sorted(f.stem for f in PRESETS.glob("*.json")) == EVERY
     for one in all_genres():
         assert one.about and one.suits.why and one.music.moods and one.captions.style in {s.id for s in STYLES}
-        assert Genre.model_validate_json(one.model_dump_json()) == one
+        assert one.group and Genre.model_validate_json(one.model_dump_json()) == one
+        assert all(plain(w) == w for w in one.suits.words)  # else it is never found in what is said
+        assert set(one.effects.kinds) | set(one.effects.whole) <= set(KINDS) and one.sample[-1] in SCENES
+    assert len({g.sample[-1] for g in all_genres() if g.id not in ("tutorial", "comedy")}) == len(EVERY) - 2  # the picture of a card
 
 
 @pytest.mark.parametrize("wrong", ['{"id": "bad"}', "not json", '{"id": "bad", "name": "Bad", "run": "del *"}', '{"id": "bad", "name": "B", "zooms": {"strength": 90}}', '{"id": "other", "name": "B"}'])
@@ -95,12 +101,12 @@ def test_a_broken_genre_is_left_out(wrong):
 def test_my_own_genre_becomes_a_card_and_goes_again():
     mine = save_own(genre("horror"), "  Spooky   nights! ", "Mine")
     assert mine.id == "my_spooky_nights" and mine.name == "Spooky nights!" and all_genres()[-1] == mine
-    assert save_own(genre("vlog"), "Spooky nights!").id == mine.id and len(all_genres()) == 8
+    assert save_own(genre("vlog"), "Spooky nights!").id == mine.id and len(all_genres()) == 25
     assert save_own(genre("vlog"), "夜").id.startswith("my_genre_")
     delete_own(mine.id)
     delete_own("horror")  # never one of the app
     delete_own("my_../../x")
-    assert [g.id for g in all_genres()][:7] == EVERY and len(all_genres()) == 8
+    assert [g.id for g in all_genres()][:24] == EVERY and len(all_genres()) == 25
     with pytest.raises(ValueError):
         save_own(genre("vlog"), "   ")
 
@@ -218,7 +224,7 @@ def test_transitions_are_only_where_the_scene_changes():
                 a, b = passage.before.edit, passage.after.edit
                 assert any(a.end - 0.05 <= c <= b.start + 0.05 for c in found.cuts), name
                 assert passage.end - passage.start <= min(passage.before.length, passage.after.length) + 1e-6
-        assert bool(places) == (name != "comedy")
+        assert bool(places) == (name not in ("comedy", "podcast"))
     film = made("cinematic", found, media, cut=False)
     kinds = [(l.settings.kind, l.settings.at) for l in layers(film, "transition")]
     assert kinds.count(("fade_black", "start")) == 1 and kinds.count(("fade_black", "end")) == 1 and kinds.count(("crossfade", "start")) == 5

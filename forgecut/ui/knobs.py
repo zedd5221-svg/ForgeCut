@@ -9,10 +9,12 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit,
 
 from ..fx.blend import NAMES as BLENDS
 from ..fx.kinds import CHOICES, LABELS, SLIDERS
+from ..fx.shapes import closest
 from ..fx.store import What, kinds, normal
 from ..plan.schema import EffectSettings
 from ..project.model import MediaItem
 from .fields import Field
+from .shapes import shape_icon
 from .subtitles import Choice, ColorButton, FontBox
 from .widgets import Button, OneLine, label
 
@@ -35,6 +37,20 @@ RANGES = {
     "move_x": (-3, 3, -1, 1, False, 100, " %", 1),
     "move_y": (-3, 3, -1, 1, False, 100, " %", 1),
 }
+FAR = 3600
+KIND_RANGES = {  # of one kind only
+    "shape": {
+        "angle": (-FAR, FAR, -180, 180, False, 1, "°", 1),
+        "wide": (0, 6, 0, 2, False, 100, " %", 1),
+        "high": (0, 6, 0, 2, False, 100, " %", 1),
+        "count": (3, 24, 3, 12, False, 1, "", 0),
+        "border": (0, 0.5, 0, 0.1, False, 100, " %", 1),
+        "shift": (-50, 50, -1, 1, False, 100, " %", 0),
+        "move_x": (-3, 3, -0.6, 0.6, False, 100, " %", 1),
+        "move_y": (-3, 3, -0.6, 0.6, False, 100, " %", 1),
+    }
+}
+SHAPED = ("shape", "becomes", "morph", "wide", "high", "path", "closed", "curves", "move_x", "move_y", "zoom", "angle")  # what makes a shape this one: "Normal settings" leaves it too
 BOX_RANGES = {  # of a box in a Fusion effect
     "angle": RANGES["angle"],
     "x": RANGES["move_x"],
@@ -133,6 +149,7 @@ class Knobs(QWidget):
         for name, field in self.fields.items():
             field.changed.connect(lambda value, n=name: self._say({n: value}, self._called(n)))
             column.addWidget(field)
+        self._column, self._heads, self._parts = column, {}, ()
         self.edge = Choice("What is seen around the picture")
         for edge, name in EDGES.items():
             self.edge.addItem(name, edge)
@@ -163,6 +180,34 @@ class Knobs(QWidget):
             button.setProperty("segment", True)
         column.addWidget(_line(self.other, self.reset))
 
+    def _arrange(self, parts: tuple[tuple[str, tuple[str, ...]], ...]) -> None:
+        """Under headings, when an effect has them, and else in the usual order."""
+        if parts == self._parts:
+            return
+        if not self._parts:
+            self._usual = [self._column.itemAt(n).widget() for n in range(self._column.count())]
+        for part in (*self._usual, *self._heads.values()):
+            self._column.removeWidget(part)
+        self._parts, done = parts, set()
+        for title, names in parts:
+            if title not in self._heads:
+                self._heads[title] = label(title, "cardTitle")
+                self._heads[title].setContentsMargins(0, 8, 0, 0)
+            self._column.addWidget(self._heads[title])
+            for part in (self._places(name) for name in names):
+                for one in part:
+                    self._column.addWidget(one)
+                    done.add(one)
+        for part in self._usual:
+            if part not in done:
+                self._column.addWidget(part)
+
+    def _places(self, name: str) -> list[QWidget]:
+        """What changes this setting. For a file there are two."""
+        if name == "media_id":
+            return [self.file, self._later]
+        return [({"font": self.font_box, "edge": self.edge} | self._choice_lines | self._color_lines | self.fades | self.sliders)[name]] if name not in FADES or self.fades else []
+
     def _called(self, name: str) -> str:
         known = kinds(self._what).get(self._kind)
         return known.knobs[name].label.lower() if known and name in known.knobs else name.replace("_", " ")
@@ -187,7 +232,11 @@ class Knobs(QWidget):
         known = kinds(self._what).get(kind)
         new = kind != self._kind
         if new:
+            if self._what == "effect":
+                for name in {*KIND_RANGES.get(self._kind, ()), *KIND_RANGES.get(kind, ())}:
+                    self.fields[name].set_range(*(KIND_RANGES.get(kind, {}).get(name) or RANGES.get(name, SHARE)))
             self._kind, self._normal = kind, normal(self._what, kind) if known else {}
+            self._arrange(getattr(known, "parts", ()))
         knobs = known.knobs if known else {}
         if self._what == "effect" and known:  # the color of a gold thing does nothing
             knobs = {name: knob for name, knob in knobs.items() if known.uses(name, settings)}
@@ -217,8 +266,11 @@ class Knobs(QWidget):
         for name, field in self.fades.items():
             field.normal = self._normal.get(name, 0.0)
             field.show_value(settings[name])
-        self.other.setVisible(bool(known and (self._what == "effect" or known.chance)))
-        self.reset.setEnabled(any(settings.get(name) != value for name, value in self._normal.items() if name not in ("seed", "at", "kind", *OWN)))
+        used = {title for title, names in self._parts if any(name in FADES or name in knobs for name in names)}
+        for title, head in self._heads.items():
+            head.setVisible(title in used)
+        self.other.setVisible(bool(known and (self._what == "effect" and (kind != "shape" or settings["line"] == "hand") or self._what != "effect" and known.chance)))
+        self.reset.setEnabled(any(settings.get(name) != value for name, value in self._normal.items() if name not in self._kept))
         self._showing = False
 
     def _show_texts(self, knobs: dict, settings: dict) -> None:
@@ -279,6 +331,8 @@ class Knobs(QWidget):
                 box.clear()
                 for value, text in (getattr(knobs[name], "options", ()) or WAYS.items()):
                     box.addItem(text, value)
+                    if self._kind == "shape" and name in ("shape", "becomes") and value:
+                        box.setItemIcon(box.count() - 1, shape_icon(closest(value)))
                 called = self._names(name)
                 box.setAccessibleName(called)
                 self._choice_names[name].setText(called if self._what == "effect" else "Moves")
@@ -302,5 +356,10 @@ class Knobs(QWidget):
         self.show_settings(self.settings | changes, {} if "curves" in changes else self._now | {k: v for k, v in changes.items() if k in self._now})
         self.changed.emit(changes, what)
 
+    @property
+    def _kept(self) -> tuple[str, ...]:
+        """What "Normal settings" doesn't change."""
+        return ("kind", "at", "seed", *OWN, *(SHAPED if self._kind == "shape" else ()))
+
     def _to_normal(self) -> None:
-        self._say({name: value for name, value in self._normal.items() if name not in ("kind", "at", "seed", *OWN)}, "normal settings")
+        self._say({name: value for name, value in self._normal.items() if name not in self._kept}, "normal settings")

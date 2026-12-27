@@ -3,6 +3,7 @@
   "id": "cinematic",
   "name": "Cinematic",
   "about": "Slow motion, soft fades and the colors of a film",
+  "group": "film",
   "sample": [
     "hills",
     "sea"

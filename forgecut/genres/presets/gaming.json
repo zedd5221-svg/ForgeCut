@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "id": "gaming",
+  "name": "Gaming",
+  "about": "Loud and bright: zooms on the big moments, glitches and neon",
+  "group": "topic",
+  "sample": [
+    "stage",
+    "game"
+  ],
+  "cutting": {
+    "strength": "aggressive",
+    "shots": 2.2,
+    "ending": 0.85
+  },
+  "zooms": {
+    "words": true,
+    "action": true,
+    "slow": "never",
+    "strength": 1.36,
+    "every": 3
+  },
+  "transitions": {
+    "kinds": {
+      "glitch": 0.4,
+      "pixels": 0.3,
+      "zoom_in": 0.3
+    },
+    "share": 0.6,
+    "every": 3,
+    "length": 0.3
+  },
+  "effects": {
+    "kinds": {
+      "impact": 0.3,
+      "rgb": 0.25,
+      "speed_lines": 0.2,
+      "shake": 0.15,
+      "pixels": 0.1
+    },
+    "every": 5,
+    "words": true
+  },
+  "overlays": {
+    "style": "neon",
+    "every": 4,
+    "long": 1.8,
+    "size": 0.44,
+    "enter": "slam",
+    "loop": "pulse",
+    "color": "#8CFF4D",
+    "accent": "#9B5CFF"
+  },
+  "colors": {
+    "look": "none",
+    "contrast": 0.14,
+    "saturation": 0.3
+  },
+  "captions": {
+    "style": "bold_reel"
+  },
+  "music": {
+    "moods": [
+      "gaming",
+      "edm",
+      "dubstep",
+      "electronic",
+      "chiptune",
+      "8bit",
+      "arcade",
+      "trap"
+    ],
+    "volume": 0.28,
+    "duck": 0.6
+  },
+  "sounds": {
+    "volume": 0.5,
+    "every": 2.8
+  },
+  "suits": {
+    "speech": 0.3,
+    "motion": 0.5,
+    "faces": -0.2,
+    "scenes": 0,
+    "words": [
+      "game",
+      "play",
+      "level",
+      "boss",
+      "kill",
+      "lose",
+      "player",
+      "score",
+      "enemy",
+      "laro",
+      "talo",
+      "panalo",
+      "kalaban"
+    ],
+    "why": "quick zooms on the big moments keep players watching"
+  }
+}

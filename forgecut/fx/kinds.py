@@ -11,17 +11,20 @@ from ..plan.schema import EffectSettings
 GROUPS = {
     "glitch": "Glitch and retro", "light": "Light", "camera": "Camera moves", "blur": "Blur and focus", "lens": "Lens and mirrors",
     "art": "Cartoon and art", "color": "Color", "weather": "Weather and party", "frame": "Frames and text", "person": "Around the person",
-    "title": "Titles", "graphic": "Motion graphics", "space": "3D", "story": "Documentary",
+    "studio": "Studio: bend, wrap, break",
+    "title": "Titles", "shape": "Shapes", "graphic": "Motion graphics", "space": "3D", "story": "Documentary",
 }  # fmt: skip
-DRAWN = ("title", "graphic", "space", "story")  # these are things of their own, and not a change of the picture
+DRAWN = ("title", "shape", "graphic", "space", "story")  # these are things of their own, and not a change of the picture
 POINTS = ("callout", "arrow_drawn", "circle_drawn", "burst_pop", "pointer_3d")  # of these, the ones that show a place in the picture
-SLIDERS = ("zoom", "move_x", "move_y", "strength", "size", "amount", "speed", "angle", "tilt_x", "tilt_y", "turn_x", "turn_y", "x", "y", "blur")
-CHOICES = ("shape", "skin", "way")  # settings with a list to choose from
+SLIDERS = ("zoom", "move_x", "move_y", "strength", "size", "amount", "speed", "angle", "tilt_x", "tilt_y", "turn_x", "turn_y", "x", "y", "blur",
+           "wide", "high", "count", "corner", "morph", "border", "begin", "until", "shift", "shadow", "glow")  # fmt: skip
+CHOICES = ("shape", "becomes", "skin", "line", "tip", "way")  # settings with a list to choose from
 LABELS = {
     "strength": "Strength", "amount": "How much", "size": "Size", "speed": "Speed", "angle": "Direction", "x": "Left, right", "y": "Up, down",
     "color": "Color", "color2": "Second color", "text": "Text", "zoom": "Zoom", "move_x": "Left, right", "move_y": "Up, down", "tilt_x": "Tilt back", "tilt_y": "Tilt to the side",
     "blur": "Motion blur", "edge": "Around the picture", "turn_x": "Tilt back", "turn_y": "Turn around", "color3": "Third color", "font": "Font", "way": "How it comes and goes",
-    "skin": "Made of", "shape": "Shape", "media_id": "Your file",
+    "skin": "Made of", "shape": "Shape", "media_id": "Your file", "wide": "Width", "high": "Height", "corner": "Round corners", "count": "Corners", "morph": "How far it changed",
+    "border": "Border", "begin": "Drawn from", "until": "Drawn to", "shift": "Moved along", "shadow": "Shadow", "glow": "Glow", "becomes": "Turns into", "line": "Line", "tip": "Ends",
 }  # fmt: skip
 
 
@@ -77,13 +80,17 @@ class Kind:
     alone: bool = False  # it needs to know where the person is, but is also seen when nobody is there
     where: str = "all"  # of a new one
     only: tuple[tuple[str, tuple[str, tuple[str, ...]]], ...] = ()  # settings that do something only with some choices
+    parts: tuple[tuple[str, tuple[str, ...]], ...] = ()  # its settings under headings, when there are many
+    timed: bool = False  # it comes and goes in a way of its own, in the seconds of `fade_in` and `fade_out`
 
     def uses(self, name: str, settings: dict) -> bool:
         """Whether this setting does something now. The color of a gold thing doesn't."""
         if name == "text" and settings.get("code"):  # it types the words of a song
             return False
+        if name not in self.knobs:
+            return False
         needs = dict(self.only).get(name)
-        return name in self.knobs and (needs is None or settings.get(needs[0]) in needs[1])
+        return needs is None or any(settings.get(other) in needs[1] and self.uses(other, settings) for other in needs[0].split())
 
 
 KINDS: dict[str, Kind] = {}
@@ -92,15 +99,15 @@ LONG = 3.0  # seconds of a new Fusion effect
 
 def effect(id: str, name: str, group: str, about: str, *, long: float = 2.0, whole: bool = False, mixes: bool = False, person: bool = False, sides: bool = True,
            fades: tuple[float, float] = (0.0, 0.0), words: str = "", motion: bool = False, alone: bool = False, where: str = "all",
-           only: dict[str, tuple[str, tuple[str, ...]]] | None = None, **knobs):  # fmt: skip
-    """`only` says which settings need a choice to do something, such as `{"color": ("skin", ("clay", "metal"))}`. `knobs` are the settings it uses, each with its normal value, or with that and a name of its own, and for `CHOICES` a list."""
+           only: dict[str, tuple[str, tuple[str, ...]]] | None = None, parts: dict[str, tuple[str, ...]] | None = None, timed: bool = False, **knobs):  # fmt: skip
+    """`only` says which settings need a choice to do something, such as `{"color": ("skin", ("clay", "metal"))}`. Of several names one is enough: `"shape becomes"`. `knobs` are the settings it uses, each with its normal value, or with that and a name of its own, and for `CHOICES` a list."""
 
     def add(draw: Draw) -> Draw:
         mine = {}
         for key, value in knobs.items():
             normal, label, options = (*value, {})[:3] if isinstance(value, tuple) else (value, LABELS[key], {})
             mine[key] = Knob(key, label, normal, tuple(options.items()), key == "text" and group in DRAWN)
-        KINDS[id] = Kind(id, name, group, about, draw, mine, long, whole, mixes, person, sides and not person, fades, words, motion, alone, where, tuple((only or {}).items()))
+        KINDS[id] = Kind(id, name, group, about, draw, mine, long, whole, mixes, person, sides and not person, fades, words, motion, alone, where, tuple((only or {}).items()), tuple((parts or {}).items()), timed)
         return draw
 
     return add

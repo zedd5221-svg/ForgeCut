@@ -3,7 +3,7 @@ scenes and silences it found. Clicking one jumps there in the preview."""
 
 from bisect import bisect_right
 
-from PySide6.QtCore import QAbstractListModel, QLocale, QModelIndex, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QAbstractListModel, QLocale, QModelIndex, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter
 from PySide6.QtWidgets import QButtonGroup, QComboBox, QHBoxLayout, QListView, QProgressBar, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget
 
@@ -20,6 +20,7 @@ STEPS = {
     "sound": "Listening for silences",
     "scenes": "Finding the scenes",
     "faces": "Looking for faces",
+    "seen": "Looking at its zooms, texts and colors",
     "model": "Downloading the speech model",
     "speech": "Writing down the words",
     "beats": "Finding the beat of the music",
@@ -115,9 +116,9 @@ class RowPainter(QStyledItemDelegate):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if selected or playing or option.state & QStyle.StateFlag.State_MouseOver:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(theme.ACCENT_SOFT if playing or selected else theme.RAISED))
-            painter.drawRoundedRect(option.rect.adjusted(0, 1, 0, -1), 5, 5)
+            painter.setPen(QColor(theme.BORDER_STRONG) if selected else Qt.PenStyle.NoPen)  # the chosen row, and the one that plays, look different
+            painter.setBrush(QColor(theme.ACCENT_SOFT if playing else theme.RAISED))
+            painter.drawRoundedRect(QRectF(option.rect).adjusted(0.5, 1.5, -0.5, -1.5), 5, 5)
         inside = option.rect.adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
         small = option.font
         size = small.pixelSize()

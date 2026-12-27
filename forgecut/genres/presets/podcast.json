@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "id": "podcast",
+  "name": "Podcast / Interview",
+  "about": "Good talk and nothing else: no long pauses, calm zooms, large subtitles",
+  "group": "work",
+  "sample": [
+    "cafe",
+    "podcast"
+  ],
+  "cutting": {
+    "strength": "normal",
+    "ending": 1
+  },
+  "zooms": {
+    "words": true,
+    "slow": "never",
+    "strength": 1.14,
+    "every": 8
+  },
+  "transitions": {
+    "kinds": {},
+    "share": 0,
+    "every": 2.5,
+    "length": 0.6
+  },
+  "overlays": {
+    "style": "card",
+    "every": 9,
+    "long": 3,
+    "enter": "fade"
+  },
+  "colors": {
+    "look": "warm_film",
+    "intensity": 0.2,
+    "contrast": 0.06,
+    "vignette": 0.15
+  },
+  "captions": {
+    "style": "highlight",
+    "size": 1.12
+  },
+  "music": {
+    "moods": [
+      "podcast",
+      "lofi",
+      "soft",
+      "jazz",
+      "ambient",
+      "chill",
+      "background",
+      "talk"
+    ],
+    "volume": 0.08,
+    "duck": 0.8
+  },
+  "sounds": {
+    "volume": 0.15,
+    "every": 15
+  },
+  "suits": {
+    "speech": 1,
+    "motion": -0.5,
+    "faces": 0.9,
+    "scenes": -0.4,
+    "words": [
+      "think",
+      "question",
+      "podcast",
+      "guest",
+      "interview",
+      "opinion",
+      "experience",
+      "tanong",
+      "usapan",
+      "tingin",
+      "palagay",
+      "karanasan"
+    ],
+    "why": "the pauses go, and the subtitles do the rest"
+  }
+}

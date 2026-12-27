@@ -36,7 +36,7 @@ def from_plan(plan: EditPlan, base: Genre, shape: Format) -> Genre:
 
 def _effects(layers: list, order: Arrangement, base: Genre):
     """With all of their settings, because the user may have changed any of them."""
-    layers = [l for l in layers if l.settings.kind in KINDS]
+    layers = [l for l in layers if l.settings.kind in KINDS and l.settings.kind != "shape"]  # a drawing belongs to one video
     whole, short = [l for l in layers if l.clip_id is None], [l for l in layers if l.clip_id is not None]
     counts = Counter(l.settings.kind for l in short)
     said = set(SAID.values()) - set(base.effects.kinds)  # these came with a word, and don't belong to the genre

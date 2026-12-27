@@ -77,6 +77,7 @@ def stream_tool(name: str, args: list[str | Path], size: int, messages: list[str
         finally:
             process.kill()  # when the reader stopped early; does nothing after a normal end
             process.stdout.close()
+            process.wait()  # until then it still holds its files
         errors.seek(0)
         said = errors.read().decode("utf-8", "replace").strip()
         if code != 0:

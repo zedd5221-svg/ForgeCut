@@ -238,6 +238,21 @@ def test_new_boxes_are_connected_and_the_lines_close_again():
     assert [n.kind for n in made.nodes] == ["video", "result"] and editing.comes_from(made, "result") == "video"
 
 
+def test_another_fusion_effect_comes_in_with_all_its_boxes():
+    inner = comp(box("effect:glow", "g"), box("text", "t", text="Hi"), box("merge", "m"), box("sound", "s"), lines="video>g g>m t>m.over m>result s>result.sound")
+    made, first = editing.added(editing.empty(), editing.made("effect:vhs"))
+    made, last = editing.woven(made, inner, after=first)
+    glow = editing.comes_from(made, last)
+    assert made.node(last).kind == "merge" and editing.comes_from(made, "result") == last and made.node(glow).settings.kind == "glow"
+    assert editing.comes_from(made, glow) == first and made.node(editing.comes_from(made, "result", "sound")).kind == "sound" and len(made.nodes) == 7
+    again, second = editing.woven(made, inner, line=next(l for l in made.links if l.source == "video"))  # the same one a second time, and before the others
+    assert editing.comes_from(again, first) == second and len({n.id for n in again.nodes}) == 11 and again.node("result").left > made.node("result").left
+    alone, free = editing.woven(made, inner, place=(900.0, 400.0))
+    assert editing.comes_from(alone, "result") == last and not editing.goes_to(alone, free) and min(n.left for n in alone.nodes if made.node(n.id) is None) == 900
+    assert editing.woven(made, editing.empty()) == (made, "")
+    draw(photo(), again)
+
+
 def test_random_work_in_the_panel_never_breaks_it():
     dice, picture, mask = random.Random(11), photo(96, 54), person(96, 54)
     kinds = [k for k in BOXES if k not in ("video", "result")] + ["effect:glow", "effect:blur", "effect:vhs", "effect:transform", "effect:snow"]

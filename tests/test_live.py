@@ -1,6 +1,7 @@
 """The agents: from one plan to another in real steps, in any order and at any speed, with the user in between."""
 
 import random
+from pathlib import Path
 
 import pytest
 
@@ -8,16 +9,23 @@ from forgecut.analysis.result import Analysis, Line, Transcript, Word
 from forgecut.auto.subtitles import make_captions
 from forgecut.captions.edits import restyle, set_text
 from forgecut.captions.look import look_for
+from forgecut.coding import make
+from forgecut.coding.make import Wishes
+from forgecut.documentary import make as documentary
 from forgecut.live.queue import Queue
 from forgecut.live.run import INSTANT, Run
-from forgecut.live.steps import CUTS, Layers, Move, Put, _Whole, conflict, find_steps, same_edit
+from forgecut.live.steps import CUTS, Layers, Move, Put, Tune, _Whole, conflict, find_steps, same_edit
 from forgecut.plan.describe import TRANSITIONS
 from forgecut.plan.edits import bring_back, move, remove_parts, set_clips, split, take_away
 from forgecut.plan.effects import set_bars, set_color, transition_at
 from forgecut.plan.schema import Agent, Cleanup, Clip, EditPlan, Format, Graphic, FramePoint, MadeBy, Music, MusicSettings, Overlay, Reframe, ReframeSettings, Sound, SoundSettings, Zoom
 from forgecut.plan.timing import Arrangement, plays
+from forgecut.project.model import MediaItem
 
+from .test_coding import song
+from .test_documentary import ground
 from .test_edits import WIDE, fits
+from .test_look import shown
 
 pytestmark = pytest.mark.usefixtures("app")
 KINDS = ("silence", "filler", "boring", "mistake")
@@ -400,3 +408,122 @@ def test_what_the_agents_say_about_effects():
     assert (Agent.SOUND, "Adding a sound effect", "sounds") in said and (Agent.SOUND, "Cleaning up the sound", "voice") in said
     back = [s.text for s in find_steps(reel(cut), cut)]
     assert "Removing the framing" in back and "Back to the shape of the original" in back
+
+
+# A coding edit and a documentary
+
+
+def coded(seed=1, place="new", plan=EditPlan(), **wishes):
+    made = make.made(song(), Wishes(0.0, 20.0, **wishes), seed)
+    return make.put(plan, made, place, Format(width=270, height=480, fps=30))
+
+
+@pytest.mark.parametrize("place", ("new", "end", "over", "instead"))
+def test_a_coding_edit_is_typed_line_by_line(place):
+    before = EditPlan() if place == "new" else titled(EditPlan(format=Format(width=270, height=480, fps=30), video=(whole(),)))
+    for seed in range(4):
+        after, effect = coded(seed, place, before)
+        steps = find_steps(before, after)
+        assert not any(isinstance(s, _Whole) for s in steps) and same_edit(carried_out(before, after), after)
+        typing = [s for s in steps if isinstance(s, Tune) and s.typed]
+        lines = next(l for l in after.layers if l.id == effect).settings.code.lines
+        assert tuple(line for s in typing for line in s.typed) == lines and 4 < len(typing) <= 26 and all(s.agent == Agent.SUBTITLE for s in typing)
+        assert len({s.agent for s in steps}) >= 4
+        plan, at = before, []
+        for step in steps:
+            plan = step.do(plan)
+            if step in typing:
+                at.append(step.spot(plan).shown)
+        assert at == sorted(at) and at[-1] <= Arrangement(plan).length + 0.01 and at[-1] > at[0] + 5  # the preview goes along with the song
+        run = finish(make_run(before, after), random.Random(seed))
+        assert run.box[0] == after and not any(e.skipped for e in run.log)
+
+
+def test_the_order_of_a_coding_edit_does_not_matter():
+    after, _ = coded(5)
+    for seed in range(12):
+        dice = random.Random(seed)
+        steps = find_steps(EditPlan(), after)
+        queue, plan = Queue(steps), EditPlan()
+        while queue.open:
+            number = next(n for a in dice.sample(list(Agent), len(Agent)) if (n := queue.take(a)) is not None)
+            plan = steps[number].do(plan)
+            queue.finish(number)
+        assert same_edit(plan, after)
+
+
+def test_another_version_of_a_coding_edit():
+    before, effect = coded(1, language="rust", skin="neon")
+    now = next(l for l in before.layers if l.id == effect).settings
+    said = lambda new: [s.text for s in find_steps(before, make.changed(before, effect, new))]  # noqa: E731
+    assert said(now.model_copy(update={"skin": "rose"})) == ["Coloring the code: rose gold"]
+    lines = list(now.code.lines)
+    lines[2] = lines[2].model_copy(update={"code": "something else"})
+    assert said(make.with_lines(now, lines)) == ["Changing 1 line of code"]
+    assert said(now.model_copy(update={"font": "Consolas"})) == ["Changing the coding edit"]
+    other, _ = coded(9, language="python", skin="ice")
+    new = next(l for l in other.layers if l.type == "effect").settings
+    after = make.changed(before, effect, new)
+    assert said(new)[0] == "Starting again, in Python" and same_edit(carried_out(before, after), after)
+    assert finish(make_run(before, after)).box[0] == after
+
+
+def test_the_user_changes_the_code_while_it_is_typed():
+    after, effect = coded(3)
+    run = make_run(EditPlan(), after)
+    while not any(l.type == "effect" and len(l.settings.code.lines) > 3 for l in run.box[0].layers):
+        run.tick(0.1)
+    plan = run.box[0]
+    mine = next(l for l in plan.layers if l.id == effect)
+    first = mine.settings.code.lines[0].model_copy(update={"code": "my own line"})
+    settings = make.with_lines(mine.settings, (first, *mine.settings.code.lines[1:])).model_copy(update={"skin": "candy"})
+    run.box[0] = plan.changed(layers=tuple(l.model_copy(update={"settings": settings}) if l.id == effect else l for l in plan.layers))
+    run.user_changed()
+    finish(run)
+    done, wanted = (next(l for l in p.layers if l.id == effect).settings for p in (run.box[0], after))
+    assert done.skin in ("candy", wanted.skin) and done.code.lines[0].code == "my own line" and done.code.lines[1:] == wanted.code.lines[1:]  # it goes on typing
+    run = make_run(EditPlan(), after)
+    while not run.box[0].layers:
+        run.tick(0.1)
+    run.box[0] = run.box[0].changed(layers=())  # it was deleted
+    run.user_changed()
+    finish(run)
+    assert not run.box[0].layers
+
+
+def test_every_moment_of_the_typing_can_be_seen():
+    after, _ = coded(2, shape="rain")
+    plan, seen = EditPlan(), []
+    item = MediaItem(id="song", path=Path("song.mp3"), kind="audio", duration=40, size=1, modified=1, audio_codec="mp3", sample_rate=44100, channels=2)
+    for step in find_steps(EditPlan(), after):
+        plan = step.do(plan)
+        if plan.layers:
+            seen.append(shown(plan, [item], [round(min(step.spot(plan).shown, 19.9) * 30)], plan.format)[0].astype(float).mean())
+    assert len(seen) > 8 and min(seen) > 0.05 and seen[-1] > 1
+
+
+def test_a_documentary_is_made_scene_by_scene():
+    _, there = ground()
+    wishes = documentary.Wishes(seed=4)
+    scenes, design = documentary.scenes_for(there, wishes), documentary.design_of(wishes, there.plan.format)
+    after = documentary.put(there.plan, scenes, design, {"pop": ("pop", 0.3), "whoosh": ("whoosh", 0.4)}, "music")
+    steps = find_steps(EditPlan(), after)
+    made = [s for s in steps if s.agent == Agent.EFFECTS]
+    assert steps[0].text == "Putting what is said on the timeline" and len(made) == len([s for s in scenes if s.kind != "speaker"]) and len(made) >= 4
+    assert any(len(s.new) > 1 for s in made) and all("“" in s.text for s in made)
+    assert [s.new[0][0].start for s in made] == sorted(s.new[0][0].start for s in made)
+    plan = EditPlan()
+    for step in steps:
+        plan = step.do(plan)
+        spot = step.spot(plan)
+        if step in made:
+            assert spot.start < spot.shown < spot.end
+    assert finish(make_run(EditPlan(), after), random.Random(1)).box[0] == after
+    again = documentary.put(after, scenes[:3], documentary.design_of(documentary.Wishes(seed=8), after.format))
+    assert any(s.text.startswith("Removing") and "old scene" in s.text for s in find_steps(after, again))
+    assert finish(make_run(after, again)).box[0] == again
+    part = next(l for l in after.layers if l.type == "effect" and l.settings.kind != "doc_page")
+    other = after.changed(layers=tuple(l.model_copy(update={"settings": l.settings.model_copy(update={"strength": 0.31})}) if l is part else l for l in after.layers))
+    assert [s.text.partition(" ")[0] for s in find_steps(after, other)] == ["Changing"] and same_edit(carried_out(after, other), other)  # one part, by hand or by the AI
+    fewer = after.changed(layers=tuple(l for l in after.layers if l is not part))
+    assert len(find_steps(after, fewer)) == 1 and "old scene" not in find_steps(after, fewer)[0].text and same_edit(carried_out(after, fewer), fewer)

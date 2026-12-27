@@ -3,6 +3,7 @@
   "id": "tutorial",
   "name": "Tutorial",
   "about": "Clear and calm: readable words, and nothing in the way",
+  "group": "work",
   "sample": [
     "desk",
     "room"

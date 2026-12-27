@@ -3,6 +3,7 @@
   "id": "horror",
   "name": "Horror",
   "about": "Slow and dark, few words, and one sudden cut on the scare",
+  "group": "film",
   "sample": [
     "forest",
     "hall"

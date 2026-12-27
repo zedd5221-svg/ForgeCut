@@ -3,6 +3,7 @@
   "id": "comedy",
   "name": "Comedy",
   "about": "Fast cuts, sudden zooms and big captions, with a pause before the punchline",
+  "group": "social",
   "sample": [
     "cafe",
     "room"

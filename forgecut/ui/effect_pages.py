@@ -6,12 +6,14 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QL
 
 from ..plan.describe import GRAPHICS, LOOKS, LOOPS, OVERLAYS, TRANSITIONS, WAYS
 from ..fx import KINDS as EFFECTS, SAFE_FLASHES, flashes
+from ..fx.shapes import called
 from ..fx.store import save_own
 from ..plan.effects import PASSING, frame_at, longest_transition
 from ..plan.schema import BarsSettings, ColorSettings, EditPlan, EffectSettings, GraphicText, LayerEdit, OverlaySettings, SoundSettings, ZoomSettings
 from ..plan.timing import Arrangement, passage_of, span
 from ..project.model import MediaItem
 from ..render.colors import imported
+from ..render.room import draws
 from .commands import Commands
 from .effects import FLASHES, SaveOwn
 from .fields import Field, Section
@@ -21,6 +23,15 @@ from .subtitles import Choice, ColorButton, TimeBox
 from .widgets import Button, OneLine, label
 
 PERCENT = dict(show_as=100, unit=" %")
+
+
+def in_room(commands: Commands, page: "LayerPage", tilts: bool):
+    from .room_pages import InRoom  # it needs the pages from here
+
+    room = InRoom(commands, page, tilts)
+    page.add_fields(**room.fields)
+    page.with_marks(room.fields, tuple(room.fields))
+    return room
 
 
 class LayerPage(Page):
@@ -197,6 +208,10 @@ class EffectPage(LayerPage):
         self.other.clicked.connect(lambda: commands.code_wanted.emit(self.ids[0], True))
         self.column.insertWidget(1, self.other)
         self.column.insertWidget(1, self.code)
+        self.points = Button("Change its points", "pen", tip="Drag every point of the shape on the preview, and make bends")
+        self.points.clicked.connect(lambda: commands.shape_points(self.ids[0]))
+        self.column.insertWidget(1, self.points)
+        commands.drawing_changed.connect(self._show_points)
         self.name = QLineEdit(maxLength=60)
         self.name.setAccessibleName("Name of the Fusion effect")
         self.name.editingFinished.connect(self._named)
@@ -205,17 +220,27 @@ class EffectPage(LayerPage):
         self.combine.clicked.connect(lambda: commands.combine(self.ids))
         self.knobs = Knobs("effect", media=commands.media)
         self.knobs.file_wanted.connect(commands.effect_file_wanted)
-        self.knobs.changed.connect(lambda changes, what: commands.set_layers(self.ids, changes, what))
+        self.knobs.changed.connect(self._changed)
         self.with_marks(self.knobs.sliders | self.knobs.fades, EffectSettings.MOVES)
         self.point = label("Or drag the point on the preview.", "hint", wrap=True)
         self.whole = QCheckBox("Over the whole video")
         self.whole.clicked.connect(lambda on: commands.spread_effect(self.ids, on))
         self.warning = label(FLASHES, "alert", wrap=True)
+        self.room = in_room(commands, self, False)
         self.own = SaveOwn("effect")
         self.own.saved.connect(lambda name: save_own("effect", name, self.knobs.settings))
-        for part in (self.knobs, self.point, self.warning, self.whole, self.own, self.combine):
+        for part in (self.knobs, self.point, self.warning, self.whole, self.room, self.own, self.combine):
             self.column.addWidget(part)
         self.finish()
+
+    def _changed(self, changes: dict, what: str) -> None:
+        if "becomes" in changes and self.knobs.settings["kind"] == "shape":
+            self._do.turn_into(self.ids, changes["becomes"])
+        else:
+            self._do.set_layers(self.ids, changes, what)
+
+    def _show_points(self) -> None:
+        self.points.setText("The points are done" if self._do.drawing == "points" else "Change its points")
 
     def _named(self) -> None:
         now, text = self._do.edits(self.ids), " ".join(self.name.text().split())
@@ -226,10 +251,13 @@ class EffectPage(LayerPage):
         now, same = chosen[0].settings, len({l.settings.kind for l in chosen}) == 1
         known, whole = EFFECTS.get(now.kind), all(l.clip_id is None for l in chosen)
         fused = len(chosen) == 1 and now.comp is not None
-        title = (known.name if known else "Fusion effect" if now.comp else "Unknown effect") if same else f"{len(chosen)} effects"
-        self.show_layers(plan, chosen, title, known.about if known and same else f"Made of {len(now.comp.nodes) - 2} boxes" if fused else "")
+        title = (called(now) if now.kind == "shape" else known.name if known else "Fusion effect" if now.comp else "Unknown effect") if same else f"{len(chosen)} effects"
+        self.show_layers(plan, chosen, title, known.about if known and same else "Made of one box" if fused and len(now.comp.nodes) == 3 else f"Made of {len(now.comp.nodes) - 2} boxes" if fused else "")
         for part in (self.open, self.name):
             part.setVisible(fused)
+        shaped = same and now.kind == "shape"
+        self.points.setVisible(shaped and len(chosen) == 1)
+        self._show_points()
         typed = len(chosen) == 1 and now.code is not None
         for part in (self.code, self.other):
             part.setVisible(typed)
@@ -244,7 +272,9 @@ class EffectPage(LayerPage):
         self.own.suggest(now.text if fused else "")
         if same and known or fused:
             self.knobs.show_settings(now.model_dump())
-        self.point.setVisible(bool(same and known and "x" in known.knobs and "y" in known.knobs))
+        self.point.setText("Or drag it on the preview: its corners, its sides, and the round handle that turns it." if shaped else "Or drag the point on the preview.")
+        self.point.setVisible(shaped or bool(same and known and "x" in known.knobs and "y" in known.knobs))
+        self.room.show_for(chosen, all(draws(l.settings) for l in chosen))
         self.warning.setVisible(any(flashes(l.settings) > SAFE_FLASHES for l in chosen))
         self.whole.setChecked(whole)
         self.show_moment(always=True)
@@ -437,7 +467,14 @@ class OverlayPage(LayerPage):
         self.edge_color.picked.connect(lambda color: commands.set_layers(self.ids, {"edge_color": color}, "color of the edge"))
         self.mirror = QCheckBox("Left is right")
         self.mirror.clicked.connect(lambda on: commands.set_layers(self.ids, {"mirror": on}, "mirror the overlay"))
+        self.key = QCheckBox("Take out its background (green screen)")
+        self.key.setToolTip("Works with any even color behind it: green, blue, white or black")
+        self.key.clicked.connect(lambda on: commands.take_out_ground(self.ids, on))
+        self.key_color = ColorButton("Color to take out")
+        self.key_color.picked.connect(lambda color: commands.set_layers(self.ids, {"key_color": color}, "color of the green screen"))
         self.add_fields(
+            key_amount=Field("How exactly", 0, 1, 0.4, **PERCENT),
+            key_soft=Field("Soft edge", 0, 1, 0.3, **PERCENT),
             x=Field("Left, right", 0, 1, 0.5, **PERCENT),
             y=Field("Up, down", 0, 1, 0.3, **PERCENT),
             size=Field("Size", 0.08, 2, 0.42, far=1, **PERCENT),
@@ -464,9 +501,19 @@ class OverlayPage(LayerPage):
         row.addWidget(self.look, 1)
         row.addWidget(self.edge_color)
         self.column.addWidget(Section("Look", self.look_line, f["edge"], f["shadow"], f["opacity"], self.blend, self.mirror))
+        line = QWidget()
+        row = QHBoxLayout(line)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        row.addWidget(self.key, 1)
+        row.addWidget(self.key_color)
+        self.ground = Section("Background", line, f["key_amount"], f["key_soft"])
+        self.column.addWidget(self.ground)
         self.column.addWidget(Section("Movement", self.enter, f["come"], self.leave, f["go"], self.loop, f["loop_speed"], f["loop_strength"]))
+        self.room = in_room(commands, self, True)
         self.drag = label("Or drag it on the preview. Its corners change the size.", "hint", wrap=True)
         self.column.addWidget(Section("Place", f["x"], f["y"], f["size"], f["turn"], f["source_start"], self.drag))
+        self.column.addWidget(self.room)
         self.same = Button("Use this look for all overlays", tip="Every overlay looks, comes and goes like this one")
         self.same.clicked.connect(self._for_all)
         self.finish(self.same)
@@ -494,6 +541,11 @@ class OverlayPage(LayerPage):
         self.mirror.setChecked(now.mirror)
         self.blend.setCurrentIndex(self.blend.findData(now.blend))
         self.mirror.setVisible(not waiting)
+        self.ground.setVisible(not waiting)
+        self.key.setChecked(now.key)
+        self.key_color.set_color(now.key_color)
+        for part in (self.key_color, self.fields["key_amount"], self.fields["key_soft"]):
+            part.setVisible(now.key)
         self.edge_color.set_color(now.edge_color)
         self.edge_color.setVisible(now.look in self.COLORED)
         f = self.fields
@@ -508,6 +560,7 @@ class OverlayPage(LayerPage):
             self.fields[name].setVisible(not whole)
         self.drag.setVisible(not whole)
         self.fields["source_start"].setVisible(bool(item and item.kind == "video"))
+        self.room.show_for(chosen)
         self.same.setVisible(one and sum(l.type == "overlay" for l in plan.layers) > 1)
         self.show_moment(always=True)
 

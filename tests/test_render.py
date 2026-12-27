@@ -192,7 +192,7 @@ def test_subtitles_are_burned_in_and_written_beside_the_video(app, numbered, tmp
     plan = EditPlan(video=(clip(item, 0.5, 2.5),))
     plan = plan.model_copy(update={"layers": (Caption(clip_id=plan.video[0].id, start=1, end=2, settings=CaptionSettings(words=words, size=0.2)),)})
     shape = Format(width=320, height=180, fps=30)
-    out = make(plan, [item], tmp_path / "x", shape, ass=write_ass(shown_captions(Arrangement(plan)), 320, 180, 30), srt=srt(plan))
+    out = make(plan, [item], tmp_path / "x", shape, ass=write_ass(shown_captions(Arrangement(plan)), 320, 180, 30), srt=srt(shown_captions(Arrangement(plan))))
     pictures = frames_in(out, 320, 180)
     white = [(p[100:, :60] > 200).sum() + (p[100:, 260:] > 200).sum() for p in pictures]  # left and right of the video there is only black
     shown = [n for n, count in enumerate(white) if count > 20]
@@ -310,3 +310,22 @@ def test_music_and_cleanup_are_in_the_export_as_in_the_preview(numbered, tmp_pat
     meter = Meter()
     meter.feed(np.repeat(theirs[:, :1], 2, axis=1) / scale if theirs.shape[1] == 1 else theirs / scale)
     assert meter.loudness() == pytest.approx(-16, abs=0.7)
+
+
+def test_a_part_of_the_video_is_the_same_as_in_the_whole(numbered, tmp_path):
+    """Also when it begins in the middle of a clip, of a transition or of a slower part."""
+    from forgecut.plan.effects import transition_at
+
+    item = probe(numbered)
+    plan = EditPlan(video=(clip(item, 1, 3), clip(item, 5, 6.5, settings=ClipSettings(speed=0.5)), clip(item, 8, 9), clip(item, 9.5, 11)))
+    plan = transition_at(plan, plan.video[2].id, "crossfade", long=0.8)[0]
+    whole = make(plan, [item], tmp_path / "whole")
+    pictures, sound, total = frames_in(whole), sound_in(whole), frames_of(Arrangement(plan), 30)[-1]
+    for number, (first, last) in enumerate(((0, 20), (31, 75), (145, 170), (152, total), (total - 1, total))):
+        part = make(plan, [item], tmp_path / f"part {number}", first=first, last=last)
+        now = frames_in(part)
+        assert len(now) == last - first
+        assert np.abs(now.astype(int) - pictures[first:last]).max(axis=(1, 2)).mean() < 14, (first, last)
+        heard, wanted_sound = sound_in(part)[: (last - first) * 1600], sound[first * 1600 : last * 1600]
+        size = min(len(heard), len(wanted_sound))
+        assert size > (last - first) * 1600 * 0.9 and abs(np.abs(heard[:size].astype(int)).mean() - np.abs(wanted_sound[:size].astype(int)).mean()) < 400

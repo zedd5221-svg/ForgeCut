@@ -13,9 +13,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
-from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QHBoxLayout, QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QIcon, QImage
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QVBoxLayout, QWidget
 
 from ..analysis.analyzer import Analyzer
 from ..analysis.models import SpeechModel
@@ -26,10 +26,10 @@ from ..auto.overlays import Own, over_items, own_of, said_names
 from ..captions.layout import fits
 from ..core.ffmpeg import FFmpegError
 from ..core.paths import app_dir, temp_dir
-from ..core.process import Run, python_exe
+from ..core.process import Run, program
 from ..core.settings import Settings
 from ..documentary import make, sounds
-from ..documentary.director import KINDS, LOOKS, Scene, main_text, replaced
+from ..documentary.director import KINDS, LOOKS, Look, Scene, main_text, replaced
 from ..documentary.getting import Stopped, get_voices, whole_size
 from ..documentary.make import MOST, SHAPES, Ground, Wishes
 from ..documentary.speak import LONGEST, SILENT, WINDOWS, SpeakJob, windows_voices
@@ -41,17 +41,17 @@ from ..media.probe import AUDIO_TYPES, IMAGE_TYPES, VIDEO_TYPES, MediaError, pro
 from ..plan.schema import EditPlan, Format
 from ..plan.timing import Arrangement
 from ..playback.pictures import Scene as Shown
-from ..playback.player import EditPlayer
 from ..project.model import MediaItem
 from ..render.sound import open_sound, unpack
 from . import theme
 from .analysis import STEPS, LanguageBox, TimeList
-from .coding import SHAPE_NAMES, Base, Stage, _card, _row
+from .coding import SHAPE_NAMES, Base
 from .fields import Field
 from .icons import icon
-from .subtitles import Choice, ColorButton, FontBox, Slide
+from .subtitles import Choice, ColorButton, FontBox
 from .templates import FREE, Kinds, Pictures, TemplateGallery, Thumb
-from .widgets import Button, Notice, OneLine, clock, file_size, label
+from .widgets import Button, OneLine, clock, file_size, label
+from .workshop import SWATCH, Paper, Workshop, beside, card, swatch
 
 log = logging.getLogger(__name__)
 PLACES = {"new": "As a new video", "over": "Over my video", "instead": "Instead of my video", "end": "After my video"}
@@ -87,26 +87,7 @@ class Version:
     touched: dict[int, Scene] = field(default_factory=dict)  # the scenes that the user changed
 
 
-class Paper(QPlainTextEdit):
-    """Text only. A file that is pasted or dropped here is opened."""
-
-    files = Signal(object)  # Path
-
-    def insertFromMimeData(self, source: QMimeData) -> None:
-        if path := _file_in(source):
-            self.files.emit(path)
-        else:
-            self.insertPlainText(source.text())
-
-    def canInsertFromMimeData(self, source: QMimeData) -> bool:
-        return source.hasText() or _file_in(source) is not None
-
-
-def _file_in(source: QMimeData) -> Path | None:
-    return next((Path(url.toLocalFile()) for url in source.urls() if url.isLocalFile()), None) if source.hasUrls() else None
-
-
-class DocumentaryWindow(QDialog):
+class DocumentaryWindow(Workshop):
     used = Signal(object)  # Wanted
     file_wanted = Signal(object)  # the file types: something that is not in the project yet
     path_given = Signal(object)  # Path, dropped or pasted here
@@ -122,9 +103,7 @@ class DocumentaryWindow(QDialog):
 
     def __init__(self, settings: Settings, analyzer: Analyzer, model: Callable[[], SpeechModel], card: Callable[[], bool], media: Callable[[], list[MediaItem]], parent: QWidget | None = None):
         """`model` and `card` are asked when it starts to listen, because the user can change them."""
-        super().__init__(parent)
-        self.setWindowTitle("Documentary")
-        self.setAcceptDrops(True)
+        super().__init__("Documentary", parent)
         self._settings, self._analyzer, self._model, self._card_on, self._media = settings, analyzer, model, card, media
         self.base = Base(EditPlan(), {})
         self.item: MediaItem | None = None  # what is heard: a file of the user, or what the narrator read
@@ -159,38 +138,21 @@ class DocumentaryWindow(QDialog):
         self._got.connect(self._voices_here)
         analyzer.changed.connect(self._analysis_changed)
         analyzer.failed.connect(self._analysis_failed)
-        self.player = EditPlayer(self)
-        self.player.picture.connect(lambda image: self.stage.show_picture(image))
-        self.player.moved.connect(self._moved)
-        self.player.playing_changed.connect(lambda on: self.play.setIcon(icon("pause" if on else "play")))
-        self._later = QTimer(self, singleShot=True, interval=350)  # while a text is typed
+        self._later.setInterval(350)  # while a text is typed
         self._later.timeout.connect(self._scene_written)
-
-        sides = QHBoxLayout()
-        sides.setSpacing(14)
-        sides.addWidget(self._make_choices())
-        sides.addLayout(self._make_middle(), 1)
-        sides.addWidget(self._make_scenes())
-        column = QVBoxLayout(self)
-        column.setContentsMargins(16, 14, 16, 14)
-        column.setSpacing(12)
-        column.addLayout(sides, 1)
-        column.addLayout(self._make_bottom())
-        for button in self.findChildren(Button):  # Enter in a line of text presses no button
-            button.setAutoDefault(False)
+        self._make_source(self.pages.add("text", "Text", "note", "What the documentary is made from, and who reads it"))
+        self._make_look(self.pages.add("look", "Look", "color", "The template, colors, maps and scenes"))
+        self._make_extras(self.pages.add("extras", "Extras", "music", "Title, subtitles, your pictures, music and sounds"))
+        middle = self.make_middle("Your documentary", "The same words with other scenes, and another look when it is left to chance")
+        bottom = self.make_bottom("Made on this PC, without internet and without an AI service.")
+        self.put_together(self.make_left(self.read, self.listen), middle, self._make_scenes(), bottom)
+        self.stage.go.clicked.connect(lambda: self._open_gallery() if self.from_text else self._choose_file(self.stage.go))
+        self.places.activated.connect(lambda _: self._arrange())
         self._load()
 
     # Building the window
 
-    def _make_choices(self) -> QWidget:
-        inside = QWidget()
-        column = QVBoxLayout(inside)
-        column.setContentsMargins(0, 0, 8, 0)
-        column.setSpacing(10)
-        self.notice = Notice()
-        column.addWidget(self.notice)
-        self._make_template(column)
-
+    def _make_source(self, column: QVBoxLayout) -> None:
         self.source = Choice("Made from")
         self.source.addItem("A text or information", "text")
         self.source.addItem("A video or a sound", "file")
@@ -198,15 +160,15 @@ class DocumentaryWindow(QDialog):
         self.text = Paper()
         self.text.setAccessibleName("Text of the documentary")
         self.text.setPlaceholderText("Paste or write what the video is about. Names of places, years and numbers become maps and charts. A short line without a full stop becomes a title.")
-        self.text.setFixedHeight(190)
+        self.text.setMinimumHeight(120)
         self.text.setTabChangesFocus(True)
         self.text.textChanged.connect(self._text_changed)
         self.text.files.connect(self.take_path)
         self.long = label("", "hint", wrap=True)
-        self.voice = Choice("Voice")
-        self.voice.activated.connect(lambda _: self._voice_chosen())
         self.example = Button("Example text", "note", tip="Puts in the text of the template. Ctrl+Z in the text brings yours back")
         self.example.clicked.connect(self._put_example)
+        self.voice = Choice("Voice")
+        self.voice.activated.connect(lambda _: self._voice_chosen())
         self.get = Button(f"Get the natural voices ({file_size(whole_size())})", "download", tip="Ten voices that sound like people. They are downloaded once, from GitHub and PyPI, and then work without internet")
         self.get.clicked.connect(self._get_voices)
         self._get_bar = QProgressBar(maximum=1000, textVisible=False)
@@ -217,52 +179,52 @@ class DocumentaryWindow(QDialog):
         getting.setContentsMargins(0, 0, 0, 0)
         getting.setSpacing(5)
         getting.addWidget(label("Getting the natural voices. You can go on meanwhile.", "muted", wrap=True))
-        getting.addLayout(_row(self._get_bar, cancel))
-        self.speed = Field("Speed of the voice", 0.7, 1.35, 1.0, 100, " %", long_name=True)
+        getting.addLayout(beside(self._get_bar, cancel))
+        self.speed = Field("Speed", 0.7, 1.35, 1.0, 100, " %", tip="How fast the text is read")
         self.speed.changed.connect(lambda _: self._text_changed())
-        self.read = Button("Make my documentary", "magic", primary=True, tip="Reads the text aloud and makes a picture for every sentence")
-        self.read.clicked.connect(self.speak)
         self._texts = QWidget()
         texts = QVBoxLayout(self._texts)
         texts.setContentsMargins(0, 0, 0, 0)
-        texts.setSpacing(7)
-        texts.addWidget(self.text)
-        texts.addLayout(_row(self.long, self.example))
-        for part in (self.voice, self.get, self._getting_line, self.speed, self.read):
+        texts.setSpacing(8)
+        texts.addWidget(self.text, 1)
+        texts.addLayout(beside(self.long, self.example))
+        texts.addLayout(beside(label("Voice", "muted"), self.voice, stretch=(1,)))
+        for part in (self.speed, self.get, self._getting_line):
             texts.addWidget(part)
 
-        self.file_name = OneLine("muted")
+        self.file_name = OneLine()
         self.choose = Button("Choose a video or sound…", "film", tip="A file of the project or from this PC. You can also drop it here")
-        self.choose.clicked.connect(self._choose_file)
+        self.choose.clicked.connect(lambda: self._choose_file(self.choose))
         self.speech = LanguageBox()
-        self.listen = Button("Make my documentary", "magic", primary=True, tip="Listens to what is said and makes pictures for it")
-        self.listen.clicked.connect(self.hear)
         self.cut = QCheckBox("Cut out silences and mistakes")
         self.cut.clicked.connect(lambda: self._arrange())
+        self.hint = label("", "hint", wrap=True)
         self._files = QWidget()
         files = QVBoxLayout(self._files)
         files.setContentsMargins(0, 0, 0, 0)
-        files.setSpacing(7)
-        for part in (self.file_name, self.choose, self.speech, self.cut, self.listen):
+        files.setSpacing(8)
+        for part in (self.file_name, self.choose, self.speech, self.cut, self.hint):
             files.addWidget(part)
+        files.addStretch()
+        both = QWidget()
+        inside = QVBoxLayout(both)
+        inside.setContentsMargins(0, 0, 0, 0)
+        inside.addWidget(self._texts)
+        inside.addWidget(self._files)
+        card("What it is made from", self.source, both, column=column, grows=both)
+        # Always seen, below the pages
+        self.read = Button("Make my documentary", "magic", primary=True, tip="Reads the text aloud and makes a picture for every sentence")
+        self.read.clicked.connect(self.speak)
+        self.listen = Button("Make my documentary", "magic", primary=True, tip="Listens to what is said and makes pictures for it")
+        self.listen.clicked.connect(self.hear)
 
-        self._step = OneLine("muted")
-        self._bar = QProgressBar(maximum=1000, textVisible=False)
-        self.stop = Button("Cancel")
-        self.stop.clicked.connect(self._cancel)
-        self._busy = QWidget()
-        busy = QVBoxLayout(self._busy)
-        busy.setContentsMargins(0, 0, 0, 0)
-        busy.setSpacing(5)
-        busy.addWidget(self._step)
-        busy.addLayout(_row(self._bar, self.stop))
-        self.hint = label("", "hint", wrap=True)
-        _card("What it is made from", self.source, self._texts, self._files, self._busy, self.hint, column=column)
-
+    def _make_look(self, column: QVBoxLayout) -> None:
+        self._make_template(column)
         self.look = Choice("Look")
+        self.look.setIconSize(SWATCH)
         self.look.addItem("Surprise me", "")
         for key, look in LOOKS.items():
-            self.look.addItem(look.name, key)
+            self.look.addItem(_swatch(look), look.name, key)
         self.look.activated.connect(lambda _: self._wish(look=self.look.currentData()))
         self.accent = ColorButton("Strong color")
         self.accent.picked.connect(lambda color: self._wish(accent=color))
@@ -275,29 +237,34 @@ class DocumentaryWindow(QDialog):
         self.more_look = Button("More of the look", "down", tip="Pages, maps, letters, and which scenes you want")
         self.more_look.setCheckable(True)
         self.more_look.toggled.connect(self._show_finer)
-        _card("Look", self.look, _row(label("Strong color", "muted"), self.accent, self.usual), self.shapes, self.more_look, self._make_finer(), column=column)
+        strong, shape = beside(label("Strong color", "muted"), self.accent, self.usual), beside(label("Shape", "muted"), self.shapes, stretch=(1,))
+        card("Look", self.look, strong, shape, self.more_look, self._make_finer(), column=column)
+        column.addStretch(1)
 
+    def _make_extras(self, column: QVBoxLayout) -> None:
         self.title, self.credit = QLineEdit(maxLength=90), QLineEdit(maxLength=90)
         for box, name, text in ((self.title, "Title", "Title at the beginning, or nothing"), (self.credit, "Source", "Where the numbers are from, or nothing")):
             box.setAccessibleName(name)
             box.setPlaceholderText(text)
         self.title.editingFinished.connect(lambda: self._wish(title=self.title.text().strip()))
         self.credit.editingFinished.connect(lambda: self._wish(source=self.credit.text().strip()))
-        _card("Names", self.title, self.credit, column=column)
+        card("Title and source", self.title, self.credit, column=column)
 
         self.captions = QCheckBox("Subtitles")
         self.captions.clicked.connect(lambda: self._arrange())
+        self.mine = QCheckBox("Use my pictures and clips")
+        self.mine.setToolTip("Files of the project and of your pictures folder that are called like something that is said")
+        self.mine.clicked.connect(lambda: self._arrange())
         self.cover = Choice("How much of the video is covered")
         for key, name in COVER.items():
             self.cover.addItem(name, key)
         self.cover.activated.connect(lambda _: self._wish(cover=self.cover.currentData()))
         self._cover_line = QWidget()
-        cover = _row(label("Pictures", "muted"), self.cover, stretch=(1,))
+        cover = beside(label("Cover the video", "muted"), self.cover, stretch=(1,))
         cover.setContentsMargins(0, 0, 0, 0)
         self._cover_line.setLayout(cover)
-        self.mine = QCheckBox("Use my pictures and clips")
-        self.mine.setToolTip("Files of the project and of your pictures folder that are called like something that is said")
-        self.mine.clicked.connect(lambda: self._arrange())
+        card("In the picture", self.captions, self.mine, self._cover_line, column=column)
+
         self.music = Choice("Music")
         for key, name in MUSIC.items():
             self.music.addItem(name, key)
@@ -307,14 +274,8 @@ class DocumentaryWindow(QDialog):
         self.effects = QCheckBox("Small sounds")
         self.effects.clicked.connect(lambda: self._show_now())
         made = label("ForgeCut makes the music and the sounds itself, so they are free to use.", "hint", wrap=True)
-        _card("With it", self.captions, self._cover_line, self.mine, _row(self.music, self.tune), self.effects, made, column=column)
-        column.addStretch()
-        scroll = QScrollArea(widgetResizable=True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        scroll.setWidget(inside)
-        scroll.setFixedWidth(376)
-        return scroll
+        card("Music and sounds", beside(self.music, self.tune), self.effects, made, column=column)
+        column.addStretch(1)
 
     def _make_template(self, column: QVBoxLayout) -> None:
         """What everything begins with, and saving your own."""
@@ -325,8 +286,9 @@ class DocumentaryWindow(QDialog):
         texts.addWidget(self.template_name)
         texts.addWidget(self.template_about)
         texts.addStretch()
-        top = _row(self.thumb, stretch=())
+        top = QHBoxLayout()
         top.setSpacing(10)
+        top.addWidget(self.thumb, 0, Qt.AlignmentFlag.AlignTop)
         top.addLayout(texts, 1)
         self.choose_template = Button("Choose…", "grid", tip="Ready-made templates, yours, and those of others")
         self.choose_template.clicked.connect(self._open_gallery)
@@ -346,10 +308,10 @@ class DocumentaryWindow(QDialog):
         naming = QVBoxLayout(self._naming)
         naming.setContentsMargins(0, 0, 0, 0)
         naming.setSpacing(6)
-        naming.addLayout(_row(self.own_name, save, cancel))
+        naming.addLayout(beside(self.own_name, save, cancel))
         naming.addWidget(self.own_text)
         self._naming.hide()
-        _card("Template", top, _row(self.choose_template, self.save_template, self.back), self._naming, column=column)
+        card("Template", top, beside(self.choose_template, self.save_template, self.back), self._naming, column=column)
 
     def _make_finer(self) -> QWidget:
         self.finer = QWidget()
@@ -362,18 +324,18 @@ class DocumentaryWindow(QDialog):
             button.picked.connect(lambda color, k=key: self._wish(**{k: color}))
             usual.clicked.connect(lambda _=False, k=key: self._wish(**{k: ""}))
             self.colors[key] = button, usual
-            column.addLayout(_row(label(name, "muted"), button, usual))
+            column.addLayout(beside(label(name, "muted"), button, usual))
         self.maps, self.pattern, self.print = Choice("Maps"), Choice("Pattern of the page"), Choice("Pictures are printed")
         for box, key, name, usual, choices in ((self.maps, "map", "Maps", "As in the look", MAPS), (self.pattern, "pattern", "Pattern", "Left to chance", PATTERNS), (self.print, "print", "Pictures", "Left to chance", PRINTS)):
             box.addItem(usual, "")
             for value, shown in choices.items():
                 box.addItem(shown, value)
             box.activated.connect(lambda _, b=box, k=key: self._wish(**{k: b.currentData()}))
-            column.addLayout(_row(label(name, "muted"), box, stretch=(1,)))
+            column.addLayout(beside(label(name, "muted"), box, stretch=(1,)))
         self.font_box, self.usual_font = FontBox("Letters"), Button(icon_name="reset", tip="The usual letters")
         self.font_box.activated.connect(lambda _: self._wish(font=self.font_box.currentText()))
         self.usual_font.clicked.connect(lambda: self._wish(font=""))
-        column.addLayout(_row(label("Letters", "muted"), self.font_box, self.usual_font, stretch=(1,)))
+        column.addLayout(beside(label("Letters", "muted"), self.font_box, self.usual_font, stretch=(1,)))
         self.kinds = Kinds()
         self.kinds.changed.connect(lambda often, never: self._wish(often=often, never=never))
         column.addWidget(label("Scenes: a star comes more often, a cross never. Click to change.", "hint", wrap=True))
@@ -385,56 +347,18 @@ class DocumentaryWindow(QDialog):
         self.finer.setVisible(on)
         self.more_look.setText("Less" if on else "More of the look")
 
-    def _make_middle(self) -> QVBoxLayout:
-        column = QVBoxLayout()
-        column.setSpacing(8)
-        self.stage = Stage()
-        self.stage.setAccessibleName("Your documentary")
-        self.stage.clicked.connect(self.toggle)
-        self.stage.resized.connect(self._fit_picture)
-        self.play = Button(icon_name="play", tip="Play or pause")
-        self.play.clicked.connect(self.toggle)
-        self.place = Slide("Place in the documentary", 0, 1000)
-        self.place.sliderMoved.connect(lambda value: self.player.seek(value / 1000 * self.player.length))
-        self.time = label("0:00 / 0:00", "muted")
-        column.addWidget(self.stage, 1)
-        column.addLayout(_row(self.play, self.place, self.time, stretch=(1,)))
-        self.before = Button(icon_name="back", tip="The version before")
-        self.before.clicked.connect(lambda: self._go_to(self.at - 1))
-        self.after = Button(icon_name="next", tip="The next version")
-        self.after.clicked.connect(lambda: self._go_to(self.at + 1))
-        self._count = label("", "muted")
-        self.more = Button("Make another one", "dice", tip="The same words with other scenes, and another look when it is left to chance")
-        self.more.clicked.connect(self.another)
-        row = _row(self.before, self._count, self.after, self.more, stretch=())
-        row.insertStretch(3, 1)
-        column.addLayout(row)
-        return column
-
     def _make_scenes(self) -> QWidget:
-        side = QWidget()
-        side.setFixedWidth(330)
-        column = QVBoxLayout(side)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(7)
-        column.addWidget(label("Scenes", "cardTitle"))
         self.list = TimeList()
         self.list.setAccessibleName("Scenes")
         self.list.jump.connect(self._jump)
         self.list.selectionModel().currentChanged.connect(lambda *_: self._show_scene())
-        column.addWidget(self.list, 1)
-        self.scene = QFrame()
-        self.scene.setObjectName("card")
-        inside = QVBoxLayout(self.scene)
-        inside.setContentsMargins(12, 10, 12, 11)
-        inside.setSpacing(7)
         self.said = label("", "hint", wrap=True)
         self.kind = Choice("What is shown")
         self.kind.setMaxVisibleItems(20)
         self.kind.activated.connect(lambda _: self._change(kind=self.kind.currentData()))
         self.words = QPlainTextEdit()
         self.words.setAccessibleName("Text of this scene")
-        self.words.setFixedHeight(92)
+        self.words.setFixedHeight(84)
         self.words.setTabChangesFocus(True)
         self.words.textChanged.connect(lambda: None if self._showing else self._later.start())
         self.how = label("", "hint", wrap=True)
@@ -446,33 +370,9 @@ class DocumentaryWindow(QDialog):
         self.other.clicked.connect(lambda: self._change(seed=random.randrange(1, 9999)))
         self.page = Button("Other page", "color", tip="Changes between the light and the dark page")
         self.page.clicked.connect(lambda: (row := self._row()) >= 0 and self._change(other=not self.now.scenes[row].other))
-        inside.addWidget(self.said)
-        inside.addWidget(self.kind)
-        inside.addWidget(self.words)
-        inside.addWidget(self.how)
-        inside.addLayout(_row(self.picture, self.no_picture))
-        inside.addLayout(_row(self.other, self.page, stretch=(0, 1)))
-        column.addWidget(self.scene)
-        self._pick = label("Click a scene to change it. After “Use it”, every part of it is a layer on the timeline.", "hint", wrap=True)
-        column.addWidget(self._pick)
-        return side
-
-    def _make_bottom(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.places = Choice("Where it goes")
-        self.places.activated.connect(lambda _: self._arrange())
-        self.use = Button("Use it", "check", primary=True)
-        self.use.clicked.connect(self._use)
-        close = Button("Close")
-        close.clicked.connect(self.reject)
-        self._about = label("Made on this PC, without internet and without an AI service.", "hint")
-        row.addWidget(self._about)
-        row.addStretch()
-        row.addWidget(self.places)
-        row.addWidget(close)
-        row.addWidget(self.use)
-        return row
+        details = beside(self.other, self.page, stretch=(0, 1))
+        self.scene = card("", self.said, self.kind, self.words, self.how, beside(self.picture, self.no_picture), details)
+        return self.make_right("Scenes", self.list, self.scene, "Click a scene to change what it shows and its words.")
 
     # Opening and closing
 
@@ -484,9 +384,7 @@ class DocumentaryWindow(QDialog):
         if self._windows is None:
             self._windows = []
             threading.Thread(target=lambda: _tell(self._voices_found, windows_voices()), daemon=True, name="voices").start()
-        room = self.screen().availableGeometry() if self.screen() else None
-        self.resize(min(1300, room.width() - 40) if room else 1300, min(820, room.height() - 60) if room else 820)
-        self.open()
+        self.open_as(1260, 800)
         if self.from_text:
             self.text.setFocus()
         if item is None and self.item is None and not self.text.toPlainText().strip():
@@ -520,26 +418,16 @@ class DocumentaryWindow(QDialog):
         self._stop_voice(wait=True)
         self.player.close()
 
-    def dragEnterEvent(self, event) -> None:
-        if _file_in(event.mimeData()):
-            event.acceptProposedAction()
-
-    def dropEvent(self, event) -> None:
-        if path := _file_in(event.mimeData()):
-            event.acceptProposedAction()
-            self.take_path(path)
-
     def take_path(self, path: Path) -> None:
         """Dropped or pasted here: a video, a sound, or a text file."""
         if path.suffix.lower() == ".json":
             self._open_gallery()
             self.gallery.take(path)
         elif path.suffix.lower() in (".txt", ".md"):
-            try:
-                self.text.setPlainText(path.read_text(encoding="utf-8-sig", errors="replace")[: LONGEST + 1])
-            except OSError:
-                self.notice.show_text("This file can't be read.")
+            if (text := self.text_of(path, LONGEST)) is None:
                 return
+            self.text.setPlainText(text)
+            self.pages.show_page("text")
             self.source.setCurrentIndex(0)
             self._show_source()
         elif path.suffix.lower() in FILES:
@@ -668,14 +556,14 @@ class DocumentaryWindow(QDialog):
         self._spoken, self.versions, self.at, self._arranging, self._began = "", [], 0, False, False
         self.notice.hide()
 
-    def _choose_file(self) -> None:
+    def _choose_file(self, button: Button) -> None:
         menu, files = QMenu(self), [i for i in self._media() if i.has_audio and i.plays]
         for item in sorted(files, key=lambda i: (i.kind != "video", i.path.name.lower()))[:30]:
             menu.addAction(icon("music" if item.kind == "audio" else "film", theme.MUTED), item.path.name.replace("&", "&&"), lambda i=item: self.take(i))
         if files:
             menu.addSeparator()
         menu.addAction(icon("open", theme.MUTED), "Open a file…", lambda: self.file_wanted.emit(FILES))
-        menu.exec(self.choose.mapToGlobal(self.choose.rect().bottomLeft()))
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
 
     def _show_source(self) -> None:
         text, item = self.from_text, self.item
@@ -687,11 +575,12 @@ class DocumentaryWindow(QDialog):
         self.stop.setVisible(reads or work is not None)
         mine = item if item and not self._is_read(item) else None
         gone = mine is not None and not mine.path.is_file()
-        self.file_name.setText(mine.path.name if mine else "No file yet")
+        self.file_name.setText(mine.path.name if mine else "")
+        self.file_name.setVisible(mine is not None)
         self.choose.setText("Choose another file…" if mine else "Choose a video or sound…")
         known = mine is not None and self.found is not None and make.spoken([self.found])
         for part in (self.speech, self.listen):
-            part.setVisible(mine is not None and work is None and not known)
+            part.setVisible(not text and mine is not None and work is None and not known)
         self.listen.setEnabled(not gone)
         self.cut.setVisible(mine is not None and self.places.currentData() != "over")
         model = self._model()
@@ -710,13 +599,26 @@ class DocumentaryWindow(QDialog):
             self._step.setText("Making the scenes")
             self._bar.setRange(0, 0)
         self._text_changed()
-        if self.now is None:
-            self.stage.say(
-                "Reading your text…" if reads else "Listening to what is said…" if work else "Making the scenes…" if self._arranging
-                else "Write or paste a text, and press Make my documentary." if text else "Choose a video or a sound first." if mine is None else "Press Make my documentary."
-            )  # fmt: skip
-        else:
+        self._say()
+
+    def _say(self) -> None:
+        """What to do first, where the picture will be."""
+        mine = self.item if self.item and not self._is_read(self.item) else None
+        if self.now is not None:
             self.stage.say("")
+        elif self.run is not None:
+            self.stage.say("Every sentence gets its own scene: a map, a chart, a number or a page.", "Reading your text…", "note")
+        elif mine and self._analyzer.work(mine.id):
+            self.stage.say("Every sentence gets its own scene: a map, a chart, a number or a page.", "Listening to what is said…", "sound")
+        elif self._arranging:
+            self.stage.say("It takes a moment.", "Making the scenes…", "map")
+        elif not self.from_text:
+            ready = "Now press Make my documentary." if mine else "Every sentence in it gets its own scene. You can also drop a file here."
+            self.stage.say(ready, "Make a documentary", "film", "" if mine else "Choose a video or sound…")
+        elif self.text.toPlainText().strip():
+            self.stage.say("Now press Make my documentary. Every sentence gets its own scene, and you can change each one.", "Make a documentary", "map")
+        else:
+            self.stage.say("Write or paste a text on the left, or begin with a template and its example.", "Make a documentary", "map", "Choose a template…")
 
     def _is_read(self, item: MediaItem) -> bool:
         """The narrator made this file."""
@@ -740,10 +642,13 @@ class DocumentaryWindow(QDialog):
             else f"{words} words, about {clock(seconds)[:-3]} minutes" if words else "Nothing is sent to the internet."
         )  # fmt: skip
         same = self._job().model_dump_json() == self._spoken
+        self.read.setVisible(self.from_text and self.run is None and not (same and self.versions))
         self.read.setEnabled(bool(re.search(r"\w", text)) and not link and len(text) <= LONGEST and self.run is None and not (same and self.versions))
         self.read.setText("Make it with this text" if self.versions and self._spoken else "Make my documentary")
         self.speed.setEnabled(self.voice.currentData() is not None)
         self._show_template()
+        if self.now is None:
+            self._say()
 
     def speak(self) -> None:
         """Reads the text aloud in a program of its own."""
@@ -762,7 +667,7 @@ class DocumentaryWindow(QDialog):
         self._bar.setRange(0, 1000)
         self._bar.setValue(0)
         self._step.setText("Reading the text aloud" if job.voice != SILENT else "Measuring how long it takes to read")
-        self.run = Run([python_exe(), "-X", "utf8", "-u", "-m", "forgecut.documentary.speak", str(file)], app_dir(), self._voice_line.emit, lambda run, code, text: (file.unlink(missing_ok=True), self._voice_ended.emit(run, code, text)), background=True)
+        self.run = Run(program("forgecut.documentary.speak", str(file)), app_dir(), self._voice_line.emit, lambda run, code, text: (file.unlink(missing_ok=True), self._voice_ended.emit(run, code, text)), background=True)
         self._show_source()
         self._show_now()
 
@@ -944,7 +849,7 @@ class DocumentaryWindow(QDialog):
         self.places.setCurrentIndex(max(0, self.places.findData(now)))
         if there and now in (None, "new"):
             self.places.setCurrentIndex(self.places.findData("over"))
-        self.places.setVisible(self.places.count() > 1)
+        self._show_places(self.places.count() > 1)
 
     def _arrange(self) -> None:
         """The clips and subtitles for what was chosen, and what is said when. In the background."""
@@ -1128,11 +1033,7 @@ class DocumentaryWindow(QDialog):
 
     def _show_now(self, at: float | None = None) -> None:
         now = self.now if self.ground else None
-        self._count.setText(f"Version {self.at + 1} of {len(self.versions)}" if len(self.versions) > 1 else "")
-        self.before.setVisible(len(self.versions) > 1)
-        self.after.setVisible(len(self.versions) > 1)
-        self.before.setEnabled(self.at > 0)
-        self.after.setEnabled(self.at < len(self.versions) - 1)
+        self._show_there(now is not None, len(now.scenes) if now else 0)
         for part in (self.use, self.play, self.more):
             part.setEnabled(now is not None)
         self.tune.setEnabled(bool(self.music.currentData()))
@@ -1177,23 +1078,13 @@ class DocumentaryWindow(QDialog):
         self.usual_font.setEnabled(bool(self._fine["font"]))
         self.kinds.show_kinds(self._fine["often"], self._fine["never"])
         self._show_template()
-        self.look.setItemText(0, f"Surprise me ({LOOKS[look].name})" if self.now and not wishes.look else "Surprise me")
-
-    def _fit_picture(self) -> None:
-        if scene := self.player.scene:
-            size = self.stage.room(scene.shape.width, scene.shape.height)
-            self.player.set_size(max(2, size.width()), max(2, size.height()))
+        by_chance = self.now is not None and not wishes.look
+        self.look.setItemText(0, f"Surprise me ({LOOKS[look].name})" if by_chance else "Surprise me")
+        self.look.setItemIcon(0, _swatch(LOOKS[look]) if by_chance else QIcon())
 
     def _moved(self, seconds: float) -> None:
-        long = self.player.length
-        self.time.setText(f"{clock(seconds)[:-3]} / {clock(long)[:-3]}")
-        if not self.place.isSliderDown():
-            self.place.setValue(round(seconds / long * 1000) if long else 0)
+        super()._moved(seconds)
         self.list.follow(seconds)
-
-    def toggle(self) -> None:
-        if self.now:
-            self.player.pause() if self.player.playing else self.player.play()
 
     # One scene
 
@@ -1347,6 +1238,10 @@ def _tell(signal, *what) -> None:
         signal.emit(*what)
     except RuntimeError:
         log.info("The window of the documentary is gone")
+
+
+def _swatch(look: Look) -> QIcon:
+    return swatch(look.page, (look.accent, look.land, look.marker))
 
 
 def _as_file(name: str, seconds: float) -> MediaItem:

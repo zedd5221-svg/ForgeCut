@@ -14,6 +14,7 @@ import time
 from pydantic import BaseModel
 
 from ..core.ffmpeg import FFmpegError
+from ..core.pc import NO_MEMORY, short_of_memory
 from ..project.model import MediaItem
 from . import result
 from .models import AnalysisError, download, find_model
@@ -29,6 +30,7 @@ class Job(BaseModel):
     card: bool  # whether the graphics card may be used
     music: bool = False  # only its loudness and its beat
     song: bool = False  # what is sung, its beat and its energy
+    style: bool = False  # how a finished video looks: its cuts, zooms, texts and colors. Nobody listens to its words
     lyrics: str = ""  # for a song, when the user knows them
 
 
@@ -57,6 +59,8 @@ def needed(job: Job, found: Analysis) -> list[str]:
     item, parts = job.item, []
     if job.song:
         return _for_song(job, found)
+    if job.style:
+        return ["sound"] * (item.has_audio and found.sound is None) + ["scenes"] * (found.cuts is None or found.motion is None or found.black is None) + ["seen"] * (found.seen is None)
     text = found.transcript
     listen = item.has_audio and not job.music and (text is None or text.model != READ and (text.model, text.asked) != (job.model, job.language))
     if listen or (item.has_audio and found.sound is None):
@@ -95,7 +99,7 @@ def analyze(job: Job, report: Reporter) -> None:
         result.save(key, found)
 
     parts = needed(job, found)
-    model = None if job.music else find_model(job.model)
+    model = None if job.music or job.style else find_model(job.model)
     report.send(steps=parts)
     for part in parts:
         progress = report.stage(part)
@@ -114,6 +118,10 @@ def analyze(job: Job, report: Reporter) -> None:
             from .faces import find_faces
 
             keep(faces=find_faces(job.item, progress))
+        elif part == "seen":
+            from .style import look_at
+
+            keep(seen=look_at(job.item, found.cuts, progress))
         elif part == "model":
             download(model, progress)
         elif part == "speech":
@@ -150,10 +158,13 @@ def main() -> int:
         report.send(error=str(e))
     except FFmpegError as e:
         log.error("FFmpeg: %s", e)
-        report.send(error="This file could not be read to the end. It may be damaged.")
+        report.send(error=NO_MEMORY if short_of_memory(e) else "This file could not be read to the end. It may be damaged.")
     except OSError as e:
         log.exception("Analysis stopped")
-        report.send(error="The file could not be read, or the drive is full." if e.errno else "Something went wrong. The log has details.")
+        report.send(error=NO_MEMORY if short_of_memory(e) else "The file could not be read, or the drive is full." if e.errno else "Something went wrong. The log has details.")
+    except Exception as e:
+        log.exception("Analysis stopped")
+        report.send(error=NO_MEMORY if short_of_memory(e) else "Something went wrong. The log has details.")
     return 2
 
 

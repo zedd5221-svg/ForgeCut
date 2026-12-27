@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from . import APP_NAME, __version__
 from .core.ffmpeg import missing_tools
 from .core.log import start_logging
-from .core.paths import log_dir, settings_file
+from .core.paths import app_dir, log_dir, settings_file
 from .core.settings import Settings
 from .ui.icons import logo
 from .ui.main_window import MainWindow
@@ -26,7 +26,12 @@ def _report_crash(kind, error, trace) -> None:
 
 
 def main() -> int:
-    start_logging()
+    try:
+        start_logging()
+    except OSError:  # it has to keep its files somewhere
+        QApplication(sys.argv)
+        QMessageBox.warning(None, APP_NAME, f"{APP_NAME} can't save its files in\n{app_dir()}\n\nMove the whole folder to a place where you may save, such as Documents or another drive, then start it again.")
+        return 1
     sys.excepthook = _report_crash
     log.info("%s %s started", APP_NAME, __version__)
     if sys.platform == "win32":  # so the taskbar shows our icon, not Python's

@@ -138,9 +138,8 @@ def _goes_on(last: tuple[Placed, Caption], now: tuple[Placed, Caption], before: 
     )
 
 
-def srt(plan: EditPlan, lines: list[list[str]] | None = None) -> str:
+def srt(shown: list[Shown], lines: list[list[str]] | None = None) -> str:
     """A subtitle file for other players. `lines` has the text of each caption, already divided into lines."""
-    shown = shown_captions(Arrangement(plan))
     parts = []
     for number, line in enumerate(shown):
         text = "\n".join(lines[number]) if lines else line.text

@@ -1,8 +1,11 @@
 """The export window: name, size and subtitles, then the progress, then where the video is."""
 
+import logging
 import re
 import shutil
+import threading
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, Qt, QUrl, Signal
@@ -10,65 +13,54 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QProgressBar, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import APP_NAME
-from ..captions.ass import write_ass
-from ..captions.layout import lay_out_shown
-from ..captions.look import written
-from ..captions.shown import on_picture, shown_captions, srt
+from ..captions.shown import shown_captions
 from ..core.settings import Settings
 from ..plan.schema import EditPlan, Format
 from ..plan.timing import Arrangement, format_of
 from ..project.model import MediaItem
-from ..render.exporter import Exporter, megabits, new_folder
-from ..render.worker import ExportJob
+from ..render.exporter import Exporter, megabits
+from ..render.job import free_name, make_job, safe_name
+from ..render.presets import PRESETS, QUALITIES, RATES, SIZES, file_factor, preset_of, scaled, shape_for
 from .widgets import Button, Notice, OneLine, clock, file_size, label, show_in_folder
 
+log = logging.getLogger(__name__)
 SUBTITLES = (("burned", "On the video"), ("both", "On the video, and as an .srt file"), ("srt", "Only as an .srt file"), ("none", "No subtitles"))
-SIZES = (2160, 1080, 720)  # the short side
+NAMES = {2160: "4K", 1440: "1440p", 1080: "1080p", 720: "720p", 480: "480p"}
 MB = 1024**2
 
 
-def scaled(shape: Format, short: int) -> Format:
-    factor = short / min(shape.width, shape.height)
-    return Format(width=round(shape.width * factor / 2) * 2, height=round(shape.height * factor / 2) * 2, fps=shape.fps)
+def seconds_of(text: str) -> float | None:
+    """What the user typed: 90, 1:30 or 0:01:30.5."""
+    if not re.fullmatch(r"\s*(\d+:){0,2}\d+([.,]\d+)?\s*", text):
+        return None
+    total = 0.0
+    for part in text.strip().replace(",", ".").split(":"):
+        total = total * 60 + float(part)
+    return total
 
 
-def free_name(folder: Path, name: str) -> str:
-    """Never proposes the name of a video that is there already."""
-    names, number = name, 2
-    while (folder / f"{names}.mp4").exists():
-        names, number = f"{name} {number}", number + 1
-    return names
-
-
-def safe_name(text: str) -> str:
-    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", text).strip(" .")[:150]
-
-
-def make_job(plan: EditPlan, media: dict[str, MediaItem], shape: Format, out: Path, subtitles: str, card: bool) -> ExportJob:
-    """Written with the text layout of the preview, so the subtitles come out the same."""
-    lines, burned = shown_captions(Arrangement(plan)), on_picture(Arrangement(plan))
-    ass = write_ass(burned, shape.width, shape.height, shape.fps) if burned and subtitles in ("burned", "both") else None
-    text = None
-    if lines and subtitles in ("srt", "both"):
-        rows = [[" ".join(written(line.words[n].text, line.settings) for n in row.words) for row in lay_out_shown(line, shape.width, shape.height).lines] for line in lines]
-        text = srt(plan, rows)
-    used = plan.media_ids()
-    return ExportJob(folder=new_folder(), out=out, plan=plan, media=[m for m in media.values() if m.id in used], shape=shape, ass=ass, srt=text, card=card)
+def as_time(seconds: float) -> str:
+    tenths = round(seconds * 10)
+    return f"{tenths // 600}:{tenths // 10 % 60:02}.{tenths % 10}"
 
 
 class ExportWindow(QDialog):
     look_clicked = Signal()  # at the problems that were found
+    _made = Signal(int, object, str)  # number of the try, ExportJob, problem
 
     OPTIONS, WORKING, DONE = range(3)
 
     def __init__(self, settings: Settings, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowTitle("Export")
-        self.setFixedWidth(480)
+        self.setFixedWidth(500)
         self._settings = settings
         self._plan: EditPlan | None = None
         self._media: dict[str, MediaItem] = {}
-        self._shape: Format | None = None
+        self._shape: Format | None = None  # of the edit
+        self._upright: Callable[[EditPlan], EditPlan] | None = None
+        self._try = 0
+        self._made.connect(self._job_ready)
         self.exporter = Exporter(self)
         self.exporter.progress.connect(self._show_progress)
         self.exporter.encoder.connect(lambda name: self._with.setText(f"Using: {name}"))
@@ -90,7 +82,7 @@ class ExportWindow(QDialog):
         column.setSpacing(14)
         self.notice = Notice()
         column.addWidget(self.notice)
-        form = QFormLayout()
+        form = self._form = QFormLayout()
         form.setVerticalSpacing(12)
         form.setHorizontalSpacing(16)
         self.name = QLineEdit()
@@ -101,15 +93,46 @@ class ExportWindow(QDialog):
         place = QHBoxLayout()
         place.addWidget(self._folder_text, 1)
         place.addWidget(change)
-        self.size = QComboBox()
-        self.size.setAccessibleName("Size of the video")
-        self.size.currentIndexChanged.connect(self._show_facts)
+        self.preset = QComboBox()
+        self.preset.setAccessibleName("What the video is for")
+        for preset in PRESETS:
+            self.preset.addItem(preset.name, preset.id)
+        self.preset.currentIndexChanged.connect(self._preset_chosen)
+        self._preset_about = label(name="hint", wrap=True)
+        self.upright = QCheckBox("Make it vertical. The frame follows the face")
+        self.upright.setToolTip("Only in this file. Your edit keeps its shape.")
+        self.upright.toggled.connect(self._show_facts)
+        self.size, self.rate, self.quality = QComboBox(), QComboBox(), QComboBox()
+        for box, name in ((self.size, "Size of the video"), (self.rate, "Frame rate"), (self.quality, "Quality")):
+            box.setAccessibleName(name)
+            box.currentIndexChanged.connect(self._show_facts)
+        for code, name, _, _ in QUALITIES:
+            self.quality.addItem(name, code)
+        self._custom = QWidget()
+        own = QHBoxLayout(self._custom)
+        own.setContentsMargins(0, 0, 0, 0)
+        own.addWidget(self.size, 2)
+        own.addWidget(self.rate, 1)
+        own.addWidget(self.quality, 1)
+        self.whole = QComboBox()
+        self.whole.setAccessibleName("How much of the video")
+        self.whole.currentIndexChanged.connect(self._part_chosen)
+        self.begins, self.ends = QLineEdit(), QLineEdit()
+        for field, name in ((self.begins, "From"), (self.ends, "To")):
+            field.setAccessibleName(name)
+            field.setToolTip("Minutes and seconds, such as 1:30")
+            field.textChanged.connect(self._show_facts)
+        self._part = QWidget()
+        times = QHBoxLayout(self._part)
+        times.setContentsMargins(0, 0, 0, 0)
+        for part in (label("From", "muted"), self.begins, label("to", "muted"), self.ends):
+            times.addWidget(part)
         self.subtitles = QComboBox()
         self.subtitles.setAccessibleName("Subtitles")
         for code, name in SUBTITLES:
             self.subtitles.addItem(name, code)
         self.card = QCheckBox("Use the graphics card when it can (faster)")
-        for name, part in (("Name", self.name), ("Folder", place), ("Size", self.size), ("Subtitles", self.subtitles), ("", self.card)):
+        for name, part in (("Name", self.name), ("Folder", place), ("For", self.preset), ("", self._preset_about), ("", self.upright), ("", self._custom), ("Part", self.whole), ("", self._part), ("Subtitles", self.subtitles), ("", self.card)):
             form.addRow(label(name, "muted") if name else label(), part)
         column.addLayout(form)
         self._facts = label(name="hint", wrap=True)
@@ -175,7 +198,8 @@ class ExportWindow(QDialog):
         videos = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)
         return Path(self._settings.get("export_folder") or Path(videos) / APP_NAME / "Exports")
 
-    def show_for(self, plan: EditPlan, media: dict[str, MediaItem], name: str) -> None:
+    def show_for(self, plan: EditPlan, media: dict[str, MediaItem], name: str, part: tuple[float, float] | None = None, upright: Callable[[EditPlan], EditPlan] | None = None) -> None:
+        """`part` are the seconds that the user has selected. `upright` makes a vertical video of an edit."""
         if self.exporter.busy:
             self.show()
             self.raise_()
@@ -184,15 +208,32 @@ class ExportWindow(QDialog):
         self._shape = format_of(plan, media.get)
         self._length = Arrangement(plan).length
         self._folder = self._default_folder()
-        self.size.blockSignals(True)
-        self.size.clear()
-        short = min(self._shape.width, self._shape.height)
-        self.size.addItem(f"Same as the video ({self._shape.width} × {self._shape.height})", self._shape)
-        for side in SIZES:
-            if side < short:
-                small = scaled(self._shape, side)
-                self.size.addItem(f"{'4K' if side == 2160 else f'{side}p'} ({small.width} × {small.height})", small)
-        self.size.blockSignals(False)
+        self._upright = upright
+        for box in (self.size, self.rate, self.whole):
+            box.blockSignals(True)
+            box.clear()
+        for side in sorted({*SIZES, min(self._shape.width, self._shape.height)}, reverse=True):
+            now = scaled(self._shape, side)
+            self.size.addItem(f"{NAMES.get(side, 'As it is')} ({now.width} × {now.height})", side)
+        self.rate.addItem(f"{self._shape.fps:.4g} fps, as it is", None)
+        for rate in RATES:
+            if abs(rate - self._shape.fps) > 0.1:
+                self.rate.addItem(f"{rate} fps", rate)
+        self.whole.addItem("The whole video", False)
+        self.whole.addItem("Only a part", True)
+        saved = self._settings.get("export_custom", {})
+        self.size.setCurrentIndex(max(0, self.size.findData(saved.get("size", min(self._shape.width, self._shape.height)))))
+        self.rate.setCurrentIndex(max(0, self.rate.findData(saved.get("rate"))))
+        self.quality.setCurrentIndex(max(0, self.quality.findData(saved.get("quality", "normal"))))
+        for box in (self.size, self.rate, self.whole):
+            box.blockSignals(False)
+        begin, end = part or (0.0, self._length)
+        self.begins.setText(as_time(begin))
+        self.ends.setText(as_time(min(self._length, end)))
+        self._form.setRowVisible(self._part, False)
+        self.upright.setChecked(True)
+        self.preset.setCurrentIndex(max(0, self.preset.findData(self._settings.get("export_preset", "same"))))
+        self._preset_chosen()
         has_captions = bool(shown_captions(Arrangement(plan)))
         self.subtitles.setEnabled(has_captions)
         self.subtitles.setCurrentIndex(max(0, self.subtitles.findData(self._settings.get("export_subtitles", "burned"))) if has_captions else len(SUBTITLES) - 1)
@@ -242,16 +283,82 @@ class ExportWindow(QDialog):
             self.name.setText(free_name(self._folder, self.name.text()))
             self._show_facts()
 
+    @property
+    def makes_upright(self) -> bool:
+        """The edit is wide, and this file becomes vertical."""
+        return bool(preset_of(self.preset.currentData()).tall and self._upright and not self._is_upright() and self.upright.isChecked())
+
+    def _is_upright(self) -> bool:
+        return self._shape.height * 9 >= self._shape.width * 15
+
+    @property
+    def shape(self) -> Format:
+        """Of the file."""
+        preset = preset_of(self.preset.currentData())
+        if preset.id == "custom":
+            return scaled(self._shape, self.size.currentData(), self.rate.currentData())
+        own = Format(width=1080, height=1920, fps=self._shape.fps) if self.makes_upright else self._shape
+        return shape_for(preset, own)
+
+    @property
+    def file_quality(self) -> str:
+        preset = preset_of(self.preset.currentData())
+        return self.quality.currentData() if preset.id == "custom" else preset.quality
+
+    @property
+    def part(self) -> tuple[float, float] | None:
+        """The seconds that are exported. None is the whole video, or times that make no sense."""
+        if not self.whole.currentData():
+            return None
+        begin, end = seconds_of(self.begins.text()), seconds_of(self.ends.text())
+        if begin is None or end is None or end - begin < 0.1 or begin >= self._length:
+            return None
+        return begin, min(self._length, end)
+
+    def _preset_chosen(self, *_) -> None:
+        if self._plan is None:
+            return
+        preset = preset_of(self.preset.currentData())
+        self._form.setRowVisible(self._custom, preset.id == "custom")
+        self._form.setRowVisible(self.upright, bool(preset.tall and self._upright and not self._is_upright()))
+        self._show_facts()
+
+    def _part_chosen(self, *_) -> None:
+        self._form.setRowVisible(self._part, bool(self.whole.currentData()))
+        if self.whole.currentData():
+            self.begins.setFocus()
+            self.begins.selectAll()
+        self._show_facts()
+
     def _bytes(self) -> int:
-        shape = self.size.currentData() or self._shape
-        return round(megabits(shape.width, shape.height, shape.fps) * 1e6 / 8 * self._length)
+        shape, part = self.shape, self.part
+        return round(megabits(shape.width, shape.height, shape.fps) * file_factor(self.file_quality) * 1e6 / 8 * (part[1] - part[0] if part else self._length))
 
     def _show_facts(self, *_) -> None:
         if self._plan is None:
             return
         self._folder_text.setText(str(self._folder))
-        self._facts.setText(f"{clock(self._length)} long, about {file_size(self._bytes())}. MP4 (H.264 and AAC), which plays everywhere.")
-        self.start.setEnabled(bool(safe_name(self.name.text())))
+        preset, shape, part = preset_of(self.preset.currentData()), self.shape, self.part
+        largest = max((min(i.width, i.height) for e in self._plan.video if (i := self._media.get(e.media_id))), default=0)
+        more = f" Your video itself is {NAMES.get(largest, f'{largest}p')}, so it will not get sharper." if preset.id == "youtube_4k" and largest < 2000 else ""
+        if preset.tall and not self.makes_upright and not self._is_upright():
+            more = " Your edit is not vertical, so phones show it small."
+        elif preset.id.startswith("youtube") and shape.height > shape.width:
+            more = " Your edit is vertical, so YouTube shows it as a Short."
+        self._preset_about.setText(preset.about + more)
+        wrong = bool(self.whole.currentData()) and part is None
+        long = part[1] - part[0] if part else self._length
+        self._facts.setText("Write the times like 0:05 and 1:30, the first one before the second." if wrong else f"{shape.width} × {shape.height}, {shape.fps:.4g} fps. {clock(long)} long, about {file_size(self._bytes())}. MP4 (H.264 and AAC), which plays everywhere.")
+        self.start.setEnabled(bool(safe_name(self.name.text())) and not wrong)
+        self._fit()
+
+    def _fit(self) -> None:
+        """As high as the texts and rows need. Qt doesn't work that out for pages in a stack."""
+        edge, page = self.layout().contentsMargins(), self.pages.widget(self.OPTIONS).layout()
+        page.invalidate()
+        page.activate()
+        self.pages.setMinimumHeight(page.totalHeightForWidth(self.width() - edge.left() - edge.right()))
+        self.adjustSize()
 
     def begin(self) -> None:
         if self._problems is None:  # it goes on by itself when nothing is found
@@ -279,11 +386,36 @@ class ExportWindow(QDialog):
             return
         self._settings.set("export_subtitles", self.subtitles.currentData()) if self.subtitles.isEnabled() else None
         self._settings.set("export_card", self.card.isChecked())
+        self._settings.set("export_preset", self.preset.currentData())
+        if self.preset.currentData() == "custom":
+            self._settings.set("export_custom", {"size": self.size.currentData(), "rate": self.rate.currentData(), "quality": self.quality.currentData()})
         self._out = out
         self._with.setText("")
         self._show_progress("sound", 0, -1)
         self.pages.setCurrentIndex(self.WORKING)
-        self.exporter.start(make_job(self._plan, self._media, self.size.currentData(), out, self.subtitles.currentData(), self.card.isChecked()))
+        self._try += 1
+        args = (self._media, self.shape, out, self.subtitles.currentData(), self.card.isChecked(), self.file_quality, self.part)
+        if self.makes_upright:
+            self._step.setText("Following the face")
+            threading.Thread(target=self._make_upright, args=(self._try, self._plan, args), daemon=True, name="upright").start()
+        else:
+            self.exporter.start(make_job(self._plan, *args))
+
+    def _make_upright(self, this: int, plan: EditPlan, args: tuple) -> None:
+        try:
+            self._made.emit(this, make_job(self._upright(plan), *args), "")
+        except Exception:
+            log.exception("Could not make it vertical")
+            self._made.emit(this, None, "It could not be made vertical. The log has details (Help > Open log folder).")
+
+    def _job_ready(self, this: int, job, problem: str) -> None:
+        if this != self._try or self.pages.currentIndex() != self.WORKING:
+            if job:
+                shutil.rmtree(job.folder, ignore_errors=True)
+        elif problem:
+            self._failed(problem)
+        else:
+            self.exporter.start(job)
 
     # Working
 
@@ -309,6 +441,7 @@ class ExportWindow(QDialog):
         self.show()
 
     def cancel(self) -> None:
+        self._try += 1
         self.exporter.cancel()
         self.setWindowTitle("Export")
         self.pages.setCurrentIndex(self.OPTIONS)
